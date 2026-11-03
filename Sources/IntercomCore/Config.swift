@@ -48,12 +48,21 @@ public struct IntercomConfig: Codable, Sendable, Equatable {
     public var locale: String
     public var silenceSeconds: Double
     public var cancelSeconds: Double
+    public var listenSeconds: Double
+    public var wakeDevice: String
     public var agents: [Agent]
 
-    public init(locale: String = "en-US", silenceSeconds: Double = 1.5, cancelSeconds: Double = 3, agents: [Agent]) {
+    public static let defaultWakeDevice = "/dev/cu.usbmodem*"
+
+    public init(
+        locale: String = "en-US", silenceSeconds: Double = 1.5, cancelSeconds: Double = 3, listenSeconds: Double = 10,
+        wakeDevice: String = defaultWakeDevice, agents: [Agent]
+    ) {
         self.locale = locale
         self.silenceSeconds = silenceSeconds
         self.cancelSeconds = cancelSeconds
+        self.listenSeconds = listenSeconds
+        self.wakeDevice = wakeDevice
         self.agents = agents
     }
 
@@ -62,6 +71,8 @@ public struct IntercomConfig: Codable, Sendable, Equatable {
         locale = try values.decodeIfPresent(String.self, forKey: .locale) ?? "en-US"
         silenceSeconds = try values.decodeIfPresent(Double.self, forKey: .silenceSeconds) ?? 1.5
         cancelSeconds = try values.decodeIfPresent(Double.self, forKey: .cancelSeconds) ?? 3
+        listenSeconds = try values.decodeIfPresent(Double.self, forKey: .listenSeconds) ?? 10
+        wakeDevice = try values.decodeIfPresent(String.self, forKey: .wakeDevice) ?? Self.defaultWakeDevice
         agents = try values.decode([Agent].self, forKey: .agents)
     }
 
@@ -69,7 +80,11 @@ public struct IntercomConfig: Codable, Sendable, Equatable {
 
     public static func load(path: String = defaultPath) throws -> IntercomConfig {
         let config = try JSONDecoder().decode(IntercomConfig.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
-        let problems = config.problems()
+        // Sessions live in the database only, so one name has one source of truth.
+        let misplaced = config.enabledAgents.filter { $0.tool == .claude || $0.tool == .codex }.map {
+            "\($0.name): save Claude and Codex sessions with Name a session."
+        }
+        let problems = misplaced + config.problems()
         guard problems.isEmpty else { throw IntercomError.invalidConfig(problems) }
         return config
     }
@@ -111,12 +126,14 @@ public enum IntercomError: LocalizedError, Equatable {
     case invalidConfig([String])
     case toolNotFound(String)
     case speechUnavailable(String)
+    case sessionCheckFailed(String)
 
     public var errorDescription: String? {
         switch self {
         case .invalidConfig(let problems): problems.joined(separator: " ")
         case .toolNotFound(let name): "Could not find \(name) on this Mac."
         case .speechUnavailable(let reason): reason
+        case .sessionCheckFailed(let reason): "Could not check for open Claude sessions: \(reason)"
         }
     }
 }

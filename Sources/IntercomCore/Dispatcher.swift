@@ -49,14 +49,28 @@ public struct DeliveryResult: Sendable, Equatable {
 public actor Dispatcher {
     private static let timeoutSeconds = 30.0 * 60
     private var lastTask: [String: Task<DeliveryResult, Never>] = [:]
+    private let openClaudeSessions: @Sendable () async throws -> [OpenClaudeSession]
 
-    public init() {}
+    public init(
+        openClaudeSessions: @escaping @Sendable () async throws -> [OpenClaudeSession] = {
+            try await Task.detached { try ClaudeActivity.open() }.value
+        }
+    ) {
+        self.openClaudeSessions = openClaudeSessions
+    }
 
     public func send(_ text: String, to agent: Agent) async -> DeliveryResult {
         let previous = lastTask[agent.name]
+        let openClaudeSessions = self.openClaudeSessions
         let task = Task {
             _ = await previous?.value
             do {
+                // claude -p on an open session runs a hidden branch in auto mode, and the open window never shows it.
+                // If the check fails, the send stops, because a lost send costs less than a hidden run.
+                if agent.tool == .claude, try await openClaudeSessions().contains(where: { $0.sessionId == agent.session }) {
+                    return DeliveryResult(
+                        succeeded: false, output: "Not sent. This session is open in a window. Close it, then say it again.")
+                }
                 switch try agent.delivery(for: text) {
                 case .process(let tool, let arguments, let folder):
                     return try await Self.runProcess(tool: tool, arguments: arguments, folder: folder)

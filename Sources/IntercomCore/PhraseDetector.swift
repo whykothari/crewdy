@@ -68,7 +68,20 @@ public struct PhraseDetector {
         matcher = try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators])
     }
 
-    public mutating func ingest(text: String, isFinal: Bool, start: Double, end: Double, now: Date) -> [PhraseEvent] {
+    public var isIdle: Bool {
+        if case .idle = state { return true }
+        return false
+    }
+
+    public mutating func ingest(_ heard: HeardText, now: Date) -> [PhraseEvent] {
+        latestAudioEnd = max(latestAudioEnd, heard.end)
+        let newText = heard.text(after: ignoreBefore)
+        guard !newText.isEmpty else { return [] }
+        return ingest(
+            text: newText, isFinal: heard.isFinal, start: max(heard.start, ignoreBefore), end: heard.end, now: now)
+    }
+
+    mutating func ingest(text: String, isFinal: Bool, start: Double, end: Double, now: Date) -> [PhraseEvent] {
         latestAudioEnd = max(latestAudioEnd, end)
         // The transcriber can revise audio from before the last send. That audio is already used.
         guard (start + end) / 2 >= ignoreBefore else { return [] }

@@ -36,6 +36,15 @@ expect "hey before the name" "Hey Juno, write the release notes." "^send Juno: .
 expect "two word name" "Grok bot, what is new today?" "^send Grok bot: .*new"
 expect "cancel stops the send" "Atlas, delete the old branch. [[slnc 2500]] Cancel." "^cancelled Atlas"
 
+say -o "$work/twice.aiff" "Atlas, write the first note. [[slnc 7000]] Atlas, write the second note. [[slnc 7000]]"
+second=$("$check" --config "$work/config.json" listen "$work/twice.aiff" | grep '^send ' | tail -1)
+if grep -qi 'second' <<<"$second" && ! grep -qi 'first' <<<"$second"; then
+  echo "PASS second command has no old words"
+else
+  echo "FAIL second command: $second"
+  failures=$((failures + 1))
+fi
+
 say -o "$work/quiet.aiff" "I read an old atlas at the library yesterday. [[slnc 7000]]"
 if "$check" --config "$work/config.json" listen "$work/quiet.aiff" | grep -qE '^(heard|send) '; then
   echo "FAIL false start on a name inside a sentence"

@@ -3,7 +3,8 @@ import IntercomCore
 
 // Runs the same code as the app with no menu bar and no live microphone.
 // listen: print what the detector does with an audio file.
-// send: deliver one command to one agent from the config.
+// send: deliver one command to one agent from the config or the session database.
+// sessions: list, find, add, rename, or remove saved session names.
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data((message + "\n").utf8))
@@ -17,11 +18,33 @@ if let flag = arguments.firstIndex(of: "--config"), arguments.indices.contains(f
     arguments.removeSubrange(flag...(flag + 1))
 }
 
-let usage = "Usage: intercom-check [--config path] listen <audio-file> | send <agent> <text>"
+var databasePath = SessionStore.defaultPath
+if let flag = arguments.firstIndex(of: "--db"), arguments.indices.contains(flag + 1) {
+    databasePath = arguments[flag + 1]
+    arguments.removeSubrange(flag...(flag + 1))
+}
+
+let usage = """
+    Usage: intercom-check [--config path] [--db path] <command>
+      listen <audio-file>
+      send <agent> <text>
+      sessions list
+      sessions find
+      sessions add <name> <claude|codex> <session-id> <folder>
+      sessions rename <name> <new-name>
+      sessions remove <name>
+    """
 guard let mode = arguments.first else { fail(usage) }
 
 do {
-    let config = try IntercomConfig.load(path: configPath)
+    let store = try SessionStore(path: databasePath)
+    if mode == "sessions" {
+        try manageSessions(Array(arguments.dropFirst()), store: store)
+        exit(0)
+    }
+    let config = try IntercomConfig.load(path: configPath).adding(sessions: store.all())
+    let problems = config.problems()
+    guard problems.isEmpty else { throw IntercomError.invalidConfig(problems) }
     switch mode {
     case "listen" where arguments.count == 2:
         try await listen(path: arguments[1], config: config)
@@ -32,6 +55,31 @@ do {
     }
 } catch {
     fail("error: \(error.localizedDescription)")
+}
+
+func manageSessions(_ arguments: [String], store: SessionStore) throws {
+    switch arguments.first {
+    case "list" where arguments.count == 1:
+        for session in try store.all() { print("\(session.name)\t\(session.tool.rawValue)\t\(session.folder)") }
+    case "find" where arguments.count == 1:
+        // Prints counts only, because titles and folders are private.
+        let found = SessionFinder.markingActive(SessionFinder.recent(), open: try ClaudeActivity.open(), now: Date())
+        for tool in [AgentTool.claude, .codex] {
+            let sessions = found.filter { $0.tool == tool }
+            print("\(tool.rawValue): \(sessions.count), active: \(sessions.filter(\.isActive).count)")
+        }
+    case "add" where arguments.count == 5:
+        guard let tool = AgentTool(rawValue: arguments[2]), tool == .claude || tool == .codex else { fail(usage) }
+        try store.save(NamedSession(name: arguments[1], tool: tool, sessionID: arguments[3], folder: arguments[4]))
+    case "rename" where arguments.count == 3:
+        guard let session = try store.all().first(where: { $0.name.caseInsensitiveCompare(arguments[1]) == .orderedSame })
+        else { fail("error: no session is named \(arguments[1])") }
+        try store.rename(session.name, to: arguments[2], aliases: session.aliases)
+    case "remove" where arguments.count == 2:
+        try store.remove(name: arguments[1])
+    default:
+        fail(usage)
+    }
 }
 
 func listen(path: String, config: IntercomConfig) async throws {
@@ -59,10 +107,7 @@ func listen(path: String, config: IntercomConfig) async throws {
     for try await heard in session.results() {
         if heard.isFinal { print("transcript: \(heard.text)") }
         show(detector.tick(now: Date(timeIntervalSince1970: heard.start)))
-        show(
-            detector.ingest(
-                text: heard.text, isFinal: heard.isFinal, start: heard.start, end: heard.end,
-                now: Date(timeIntervalSince1970: heard.end)))
+        show(detector.ingest(heard, now: Date(timeIntervalSince1970: heard.end)))
         lastEnd = max(lastEnd, heard.end)
     }
     let settle = config.silenceSeconds + config.cancelSeconds + 10

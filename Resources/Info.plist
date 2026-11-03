@@ -19,7 +19,7 @@
     <key>LSUIElement</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Intercom listens for the names of your agents. Speech stays on this Mac until it hears a name.</string>
+    <string>Intercom opens the microphone for a short time after a wake signal. Speech stays on this Mac until it hears an agent name.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>Intercom turns speech into text on this Mac to find the names of your agents.</string>
 </dict>

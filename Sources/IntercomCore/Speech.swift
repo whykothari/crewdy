@@ -3,10 +3,37 @@ import Foundation
 @preconcurrency import Speech
 
 public struct HeardText: Sendable {
+    public struct Span: Sendable {
+        public let text: String
+        public let end: Double?
+
+        public init(text: String, end: Double?) {
+            self.text = text
+            self.end = end
+        }
+    }
+
     public let text: String
     public let isFinal: Bool
     public let start: Double
     public let end: Double
+    public let spans: [Span]
+
+    public init(text: String, isFinal: Bool, start: Double, end: Double, spans: [Span] = []) {
+        self.text = text
+        self.isFinal = isFinal
+        self.start = start
+        self.end = end
+        self.spans = spans
+    }
+
+    /// The transcriber can join new speech to a segment that it has not closed.
+    /// Only the words after `time` are new. The result is empty when no word is new.
+    func text(after time: Double) -> String {
+        guard spans.contains(where: { $0.end != nil }) else { return end > time ? text : "" }
+        guard let first = spans.firstIndex(where: { ($0.end ?? 0) > time }) else { return "" }
+        return spans[first...].map(\.text).joined()
+    }
 }
 
 /// Apple's on-device transcriber. Audio does not leave the Mac at this stage.
@@ -24,7 +51,7 @@ public final class SpeechSession: @unchecked Sendable {
         }
         transcriber = SpeechTranscriber(
             locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults],
-            attributeOptions: [])
+            attributeOptions: [.audioTimeRange])
         if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
             try await request.downloadAndInstall()
         }
@@ -59,10 +86,15 @@ public final class SpeechSession: @unchecked Sendable {
             let task = Task {
                 do {
                     for try await result in transcriber.results {
+                        let spans = result.text.runs.map { run in
+                            HeardText.Span(
+                                text: String(result.text[run.range].characters),
+                                end: run.audioTimeRange?.end.seconds)
+                        }
                         continuation.yield(
                             HeardText(
                                 text: String(result.text.characters), isFinal: result.isFinal,
-                                start: result.range.start.seconds, end: result.range.end.seconds))
+                                start: result.range.start.seconds, end: result.range.end.seconds, spans: spans))
                     }
                     continuation.finish()
                 } catch {
