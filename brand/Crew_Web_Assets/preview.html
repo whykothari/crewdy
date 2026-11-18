@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Crew Web Assets</title>
+<link rel="icon" href="assets/icons/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/crew-tokens.css">
+<link rel="stylesheet" href="assets/voice/crew-voice.css">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:var(--crew-surface);color:var(--crew-text);font:16px/1.5 "Avenir Next",system-ui,sans-serif}
+main,header{width:min(1080px,calc(100% - 56px));margin:auto}
+header{display:flex;align-items:center;justify-content:space-between;min-height:82px;border-bottom:1px solid var(--crew-border);gap:16px}
+header img{display:block;width:162px;height:auto}
+button{cursor:pointer;border:1px solid var(--crew-border);border-radius:100px;background:var(--crew-panel);color:var(--crew-text);font:inherit;padding:8px 16px}
+button:focus-visible{outline:2px solid var(--crew-focus);outline-offset:3px}
+.hero{display:grid;grid-template-columns:1fr 1.12fr;align-items:center;gap:40px;padding:64px 0 58px}
+h1,h2,p{margin:0}
+h1{font-weight:700;letter-spacing:-.055em;line-height:1.02;font-size:clamp(44px,7vw,76px)}
+p{color:var(--crew-muted);max-width:34ch;margin-top:15px}
+.hero img{width:100%;height:auto;display:block}
+h2{font-size:21px;letter-spacing:-.025em}
+.samples{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:16px 0 36px}
+.sample{display:grid;align-content:center;justify-items:center;gap:20px;min-height:160px;border:1px solid var(--crew-border);border-radius:18px;background:var(--crew-panel);padding:22px 12px}
+.sample img{display:block;width:auto;height:32px;max-width:90%}
+.sample:first-child img{height:66px}.sample:nth-child(2) img{height:39px}
+.sample span{color:var(--crew-muted);font-size:14px}
+.states{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0 44px}
+.state{display:inline-flex;align-items:center;gap:7px;padding:7px 12px;border:1px solid var(--crew-border);border-radius:100px;background:var(--crew-panel);font-size:14px}
+.state svg{width:19px;height:19px}
+@media(max-width:620px){
+ main,header{width:calc(100% - 32px)}
+ .hero{grid-template-columns:1fr;gap:27px;padding:38px 0}
+ .hero img{max-width:420px;justify-self:center}
+ .samples{grid-template-columns:1fr;gap:8px}
+ .sample{min-height:100px}
+}
+</style>
+</head>
+<body>
+<header>
+  <img data-light="assets/brand/crew-horizontal-plush-light.webp" data-dark="assets/brand/crew-horizontal-plush-dark.webp" src="assets/brand/crew-horizontal-plush-light.webp" alt="Crew">
+  <button type="button" id="theme" aria-pressed="false">Dark preview</button>
+</header>
+<main>
+  <section class="hero" aria-labelledby="title">
+    <div><h1 id="title">Crew web<br>assets</h1><p>Marks, artwork, and voice icons for your personal AI team.</p></div>
+    <img src="assets/artwork/crew-huddle-800.webp" srcset="assets/artwork/crew-huddle-400.webp 400w, assets/artwork/crew-huddle-800.webp 800w, assets/artwork/crew-huddle-1280.webp 1280w" sizes="(max-width: 620px) 90vw, 540px" width="800" alt="Three felt agents in raspberry, marigold, and blue leaning together">
+  </section>
+  <section aria-labelledby="brand"><h2 id="brand">Brand marks</h2>
+    <div class="samples">
+      <div class="sample"><img src="assets/brand/crew-mark-color.svg" alt="Flat color huddle"><span>Standalone mark</span></div>
+      <div class="sample"><img src="assets/brand/crew-wordmark-ink.svg" data-light="assets/brand/crew-wordmark-ink.svg" data-dark="assets/brand/crew-wordmark-cream.svg" alt="Crew"><span>Wordmark</span></div>
+      <div class="sample"><img src="assets/brand/crew-horizontal-mono-ink.svg" data-light="assets/brand/crew-horizontal-mono-ink.svg" data-dark="assets/brand/crew-horizontal-gray-dark.svg" alt="Crew mascot and wordmark"><span>Monochrome or gray lockup</span></div>
+    </div>
+  </section>
+  <section aria-labelledby="voice"><h2 id="voice">Voice states</h2>
+    <div class="states">
+      <span class="state"><svg class="crew-voice-icon" data-state="talk" aria-hidden="true" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.75" width="6" height="12" rx="3"/><path d="M5.5 11.5v.7a6.5 6.5 0 0 0 13 0v-.7M12 18.75v2.5m-3.5 0h7"/></g></svg>Talk</span>
+      <span class="state"><svg class="crew-voice-icon" data-state="listening" aria-hidden="true" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4m4-7v10m4-13v16m4-13v10m4-7v4"/></g></svg>Listening</span>
+      <span class="state"><svg class="crew-voice-icon" data-state="working" aria-hidden="true" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1.55" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.55" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.55" fill="currentColor" stroke="none"/></g></svg>Working</span>
+      <span class="state"><svg class="crew-voice-icon" data-state="speaking" aria-hidden="true" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4.1l4.4 3.2V5.8L8.1 9H4Zm12.2.2a4 4 0 0 1 0 5.6m2.7-8a7.5 7.5 0 0 1 0 10.4"/></g></svg>Speaking</span>
+      <span class="state"><svg class="crew-voice-icon" data-state="muted" aria-hidden="true" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l18 18M9 9v3a3 3 0 0 0 5.1 2.15M9.15 5.8A3 3 0 0 1 15 6v4.5M5.5 11.5v.7a6.5 6.5 0 0 0 11.2 4.48m1.8-5.18v.7c0 .36-.03.71-.08 1.05M12 18.75v2.5m-3.5 0h7"/></g></svg>Muted</span>
+    </div>
+  </section>
+</main>
+<script>
+const toggle = document.querySelector('#theme');
+toggle.addEventListener('click', () => {
+  const dark = document.documentElement.dataset.theme !== 'dark';
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  toggle.setAttribute('aria-pressed', String(dark));
+  toggle.textContent = dark ? 'Light preview' : 'Dark preview';
+  document.querySelectorAll('img[data-dark]').forEach(img => {
+    img.src = dark ? img.dataset.dark : img.dataset.light;
+  });
+});
+</script>
+</body>
+</html>

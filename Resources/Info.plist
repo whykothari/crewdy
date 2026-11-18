@@ -3,24 +3,22 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key>
-    <string>Intercom</string>
+    <string>Crewdy</string>
+    <key>CFBundleIconFile</key>
+    <string>Crewdy</string>
     <key>CFBundleIdentifier</key>
-    <string>com.whykothari.intercom</string>
+    <string>com.whykothari.crewdy</string>
     <key>CFBundleName</key>
-    <string>Intercom</string>
+    <string>Crewdy</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1</string>
+    <string>0.2</string>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
-    <string>26.0</string>
-    <key>LSUIElement</key>
-    <true/>
+    <string>14.0</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Intercom opens the microphone for a short time after a wake signal. Speech stays on this Mac until it hears an agent name.</string>
-    <key>NSSpeechRecognitionUsageDescription</key>
-    <string>Intercom turns speech into text on this Mac to find the names of your agents.</string>
+    <string>Crewdy listens for your wake words on this Mac. Only the text of your prompt leaves this Mac.</string>
 </dict>
 </plist>

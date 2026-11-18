@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Crewdy</title>
+  <link rel="icon" href="brand/favicon.svg" type="image/svg+xml">
+  <meta name="color-scheme" content="light dark">
+  <link rel="stylesheet" href="app.css">
+  <script src="markdown.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar" data-tauri-drag-region>
+    <button id="sidebar-toggle" class="icon" type="button" aria-label="Collapse or expand the sidebar" title="Toggle Sidebar">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2.5"/><path d="M8 4v12"/></svg>
+    </button>
+    <button id="back" class="icon" type="button" aria-label="Back" title="Back" disabled>
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 5-5 5 5 5"/></svg>
+    </button>
+    <button id="forward" class="icon" type="button" aria-label="Forward" title="Forward" disabled>
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg>
+    </button>
+    <span class="side-tools">
+      <button id="side-search" class="icon round" type="button" aria-label="Find a bot or command" title="Find a bot or command">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+      </button>
+      <button id="side-add" class="icon round" type="button" aria-label="Add a bot" title="Add a bot">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+    </span>
+    <span class="grow" data-tauri-drag-region></span>
+    <button id="listen-toggle" class="listen-pill" type="button" aria-pressed="true">
+      <span class="dot" aria-hidden="true"></span><span class="label">Listening</span>
+    </button>
+    <button id="details-toggle" class="icon" type="button" aria-label="Show or hide the details" title="Toggle Details">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2.5"/><path d="M12 4v12"/></svg>
+    </button>
+  </header>
+  <div class="columns">
+    <aside class="sidebar">
+      <nav id="assistants" aria-label="Assistants"></nav>
+      <div class="connect">
+        <button id="connect-apps" class="connect-apps" type="button" aria-haspopup="dialog" aria-label="Connect apps" title="Connect apps">
+          <span class="app-icons" aria-hidden="true">
+            <span class="app-icon mail"><svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="2"/><path d="m4.5 7 7.5 6 7.5-6"/></svg></span>
+            <span class="app-icon calendar"><svg viewBox="0 0 24 24"><rect x="4.5" y="5.5" width="15" height="14" rx="2"/><path d="M4.5 10h15M9 3.5v4M15 3.5v4"/></svg></span>
+            <span class="app-icon files"><svg viewBox="0 0 24 24"><path d="M4 7.5a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/></svg></span>
+          </span>
+          <svg class="apps-grid" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="4.5" width="6" height="6" rx="1.5"/><rect x="13.5" y="4.5" width="6" height="6" rx="1.5"/><rect x="4.5" y="13.5" width="6" height="6" rx="1.5"/><rect x="13.5" y="13.5" width="6" height="6" rx="1.5"/></svg>
+          <span class="text">Connect apps</span>
+        </button>
+      </div>
+      <footer class="status">
+        <button id="account" class="account" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="account-menu" aria-label="Account menu" title="Account menu">
+          <span class="avatar me"></span>
+        </button>
+        <div class="lines">
+          <p id="status">Starting</p>
+          <p id="crew-size" class="muted"></p>
+        </div>
+      </footer>
+      <div id="sidebar-resizer" class="resizer right" role="separator" aria-orientation="vertical" aria-label="Resize the sidebar" tabindex="0"></div>
+    </aside>
+    <main class="chat">
+      <header class="bar">
+        <button id="title" class="pill" type="button" title="Show the details"></button>
+        <button id="share" class="share" type="button" title="Copy this chat as text">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0L8 8m4-4 4 4M6 12v6a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-6"/></svg>Share
+        </button>
+      </header>
+      <section id="messages" class="messages" aria-live="polite"></section>
+      <button id="jump" class="jump" type="button" hidden aria-label="Jump to the latest message" title="Jump to the latest message">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14m0 0-6-6m6 6 6-6"/></svg>
+      </button>
+      <form id="composer" class="composer">
+        <div id="attachments" class="attachments" hidden></div>
+        <div class="composer-row">
+          <button id="plus" class="tool plus" type="button" aria-label="Add to the prompt" aria-haspopup="menu" aria-expanded="false" aria-controls="plus-menu" title="Attach files or teach a task">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <textarea id="prompt" rows="1" aria-label="Prompt" placeholder="Ask anything"></textarea>
+          <button id="dictate" class="tool round-tool" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+          </button>
+          <button id="voice" class="voice" type="button" aria-pressed="true">
+            <svg class="wave" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4m4-7v10m4-13v16m4-13v10m4-7v4"/></svg>
+            <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m0 0-6 6m6-6 6 6"/></svg>
+          </button>
+        </div>
+        <div id="plus-menu" class="popover plus-menu" role="menu" hidden>
+          <button id="attach" type="button" role="menuitem">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 7.5 9 14a2 2 0 0 0 2.8 2.8l7-7a4 4 0 0 0-5.6-5.6l-7 7a6 6 0 0 0 8.5 8.5l6-6"/></svg>Attach files
+          </button>
+          <button id="teach-task" type="button" role="menuitem">
+            <svg class="record" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4.5"/></svg>Teach a task
+          </button>
+        </div>
+        <input id="attach-file" type="file" multiple hidden accept=".txt,.md,.markdown,.csv,.tsv,.json,.yaml,.yml,.toml,.xml,.html,.css,.js,.ts,.tsx,.jsx,.py,.rs,.go,.java,.rb,.sh,.sql,.log,text/*">
+      </form>
+    </main>
+    <aside id="details" class="details">
+      <div id="details-resizer" class="resizer left" role="separator" aria-orientation="vertical" aria-label="Resize the details" tabindex="0"></div>
+      <div id="profile"></div>
+    </aside>
+  </div>
+  <dialog id="teach" class="sheet" aria-labelledby="teach-title">
+    <form method="dialog">
+      <h2 id="teach-title"></h2>
+      <p id="teach-text" class="muted"></p>
+      <ol id="teach-takes" class="takes" aria-label="Takes"></ol>
+      <p id="teach-status" class="status-line" role="status"></p>
+      <div class="buttons">
+        <button id="teach-cancel" type="button" class="push">Cancel</button>
+        <button id="teach-start" type="button" class="push default">Start</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="sync" class="sheet" aria-labelledby="sync-title">
+    <form method="dialog">
+      <h2 id="sync-title">Sync Bots</h2>
+      <p class="muted">Crewdy asks each connected bot for its name and picture. A new bot shows here after you paste a setup prompt into it.</p>
+      <p class="section">New bots</p>
+      <ul id="sync-list" class="sync-list"></ul>
+      <p class="section">Add a bot</p>
+      <div id="sync-hosts" class="sync-hosts"></div>
+      <p id="sync-status" class="status-line" role="status"></p>
+      <div class="buttons">
+        <button id="sync-cancel" type="button" class="push">Cancel</button>
+        <button id="sync-import" type="button" class="push default">Done</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="add-bot" class="sheet" aria-labelledby="add-title">
+    <form method="dialog">
+      <p class="step-count muted" id="add-step"></p>
+      <h2 id="add-title">Add a bot</h2>
+      <p id="add-text" class="muted"></p>
+      <div id="add-body"></div>
+      <p id="add-status" class="status-line" role="status"></p>
+      <div class="buttons">
+        <button id="add-back" type="button" class="push">Cancel</button>
+        <button id="add-next" type="button" class="push default">Continue</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="settings" class="sheet wide" aria-labelledby="settings-title">
+    <form method="dialog" class="settings">
+      <nav id="settings-nav" class="settings-nav" role="tablist" aria-label="Settings"></nav>
+      <section class="settings-pane">
+        <h2 id="settings-title"></h2>
+        <div id="settings-body"></div>
+        <p id="settings-status" class="status-line left" role="status"></p>
+        <div class="buttons"><button id="settings-done" type="submit" class="push default">Done</button></div>
+      </section>
+    </form>
+  </dialog>
+  <dialog id="sign-in" class="sheet" aria-labelledby="auth-title">
+    <form method="dialog" id="auth-form">
+      <div class="segmented" role="tablist" aria-label="Account">
+        <button type="button" role="tab" data-mode="log-in">Log In</button>
+        <button type="button" role="tab" data-mode="sign-up">Sign Up</button>
+      </div>
+      <h2 id="auth-title"></h2>
+      <p id="auth-text" class="muted"></p>
+      <label class="field"><span>Email</span><input id="auth-email" type="email" autocomplete="email" placeholder="you@example.com" required></label>
+      <label class="field"><span>Password</span><input id="auth-password" type="password" minlength="8" required></label>
+      <button id="auth-submit" type="submit" class="push default wide"></button>
+      <p class="or muted"><span>or</span></p>
+      <button id="auth-link" type="button" class="push wide">Email Me a Sign-In Link</button>
+      <button type="button" class="push wide" data-provider="apple">Continue with Apple</button>
+      <button type="button" class="push wide" data-provider="google">Continue with Google</button>
+      <p id="auth-status" class="status-line" role="status"></p>
+      <div class="buttons"><button id="auth-cancel" type="button" class="push">Cancel</button></div>
+    </form>
+  </dialog>
+  <dialog id="shortcuts" class="sheet shortcuts" aria-labelledby="shortcuts-title">
+    <form method="dialog">
+      <header class="sheet-head">
+        <h2 id="shortcuts-title">Keyboard shortcuts</h2>
+        <button type="submit" class="close" aria-label="Close"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
+      </header>
+      <div id="shortcut-list" class="shortcut-list"></div>
+    </form>
+  </dialog>
+  <div id="bot-menu" class="popover bot-menu" role="menu" hidden></div>
+  <div id="hover-card" class="hover-card" role="tooltip" hidden></div>
+  <dialog id="confirm" class="sheet confirm" aria-labelledby="confirm-title">
+    <form method="dialog">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-text" class="muted"></p>
+      <div class="buttons">
+        <button type="submit" value="cancel" class="push">Cancel</button>
+        <button id="confirm-ok" type="submit" value="ok" class="push danger"></button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="connect" class="sheet connect-sheet" aria-labelledby="connect-title">
+    <form method="dialog">
+      <h2 id="connect-title">Connect apps</h2>
+      <p class="muted">Your bots use the apps that you connect on their host, such as mail, calendar, and files. Crewdy does not see these app accounts.</p>
+      <div id="connect-body"></div>
+      <div class="buttons"><button type="submit" class="push default">Done</button></div>
+    </form>
+  </dialog>
+  <dialog id="palette" class="palette" aria-label="Go to a bot or run a command">
+    <div class="palette-field">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+      <input id="palette-input" type="text" role="combobox" aria-controls="palette-list" aria-expanded="true" aria-autocomplete="list" placeholder="Go to a bot or run a command" autocomplete="off" spellcheck="false">
+    </div>
+    <ul id="palette-list" class="palette-list" role="listbox" aria-label="Results"></ul>
+  </dialog>
+  <dialog id="about" class="sheet about" aria-labelledby="about-title">
+    <form method="dialog">
+      <picture>
+        <source srcset="brand/crewdy-horizontal-dark.svg" media="(prefers-color-scheme: dark)">
+        <img class="lockup" src="brand/crewdy-horizontal-light.svg" alt="Crewdy">
+      </picture>
+      <h2 id="about-title" class="visually-hidden">About Crewdy</h2>
+      <p class="tagline">Direct your AI agents by voice.</p>
+      <p id="about-version" class="muted"></p>
+      <p class="muted small">Prompts go to your bots. Replies and wake names stay on this computer.</p>
+      <div class="buttons center">
+        <button type="button" class="push" data-command="help">Help Center</button>
+        <button type="submit" class="push default">Done</button>
+      </div>
+    </form>
+  </dialog>
+  <div id="account-menu" class="popover" role="menu" aria-label="Crewdy" hidden>
+    <div class="menu-head">
+      <span class="avatar me"></span>
+      <span class="text"><p id="menu-name" class="name"></p><p id="menu-email" class="muted"></p></span>
+    </div>
+    <hr>
+    <button type="button" role="menuitem" data-command="add-bot"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>Add Bot…</button>
+    <button type="button" role="menuitem" data-command="sync"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 8A5.8 5.8 0 0 0 5 6.2L3.5 8m1 4A5.8 5.8 0 0 0 15 13.8l1.5-1.8M3.5 4v4h4m9 8v-4h-4"/></svg>Sync Bots…</button>
+    <hr>
+    <button type="button" role="menuitem" id="support-item" aria-haspopup="menu" aria-expanded="false" aria-controls="support-menu" data-submenu="support-menu"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 4.5A1.5 1.5 0 0 1 6 3h9.5v12H6a1.5 1.5 0 0 0-1.5 1.5zm0 12A1.5 1.5 0 0 0 6 18h9.5"/></svg>Support<span class="chevron" aria-hidden="true">›</span></button>
+    <button type="button" role="menuitem" data-command="settings"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="2.5"/><path d="M10 2.5v2m0 11v2M2.5 10h2m11 0h2M4.7 4.7l1.4 1.4m7.8 7.8 1.4 1.4M4.7 15.3l1.4-1.4m7.8-7.8 1.4-1.4"/></svg>Settings…<kbd data-mac="⌘,"></kbd></button>
+    <hr>
+    <button type="button" role="menuitem" data-command="log-in" data-signed="out"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8 10h9m-3-3 3 3-3 3M11 4H5.5A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H11"/></svg>Log In…</button>
+    <button type="button" role="menuitem" data-command="sign-up" data-signed="out"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="7" r="3"/><path d="M2.5 16c.9-2.6 2.9-4 5.5-4 1.2 0 2.3.3 3.2.9M15 11v5m-2.5-2.5h5"/></svg>Sign Up…</button>
+    <button type="button" role="menuitem" data-command="log-out" data-signed="in" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M17 10H8m3-3-3 3 3 3M9 4H5.5A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H9"/></svg>Log Out</button>
+    <button type="button" role="menuitem" data-command="quit"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v6m4.2-3.5a6 6 0 1 1-8.4 0"/></svg>Quit Crewdy<kbd data-mac="⌘Q"></kbd></button>
+  </div>
+  <div id="support-menu" class="popover submenu" role="menu" aria-label="Support" hidden>
+    <button type="button" role="menuitem" data-command="help"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M8 8a2 2 0 1 1 2.8 1.8c-.5.3-.8.7-.8 1.2v.5M10 14v.1"/></svg>Help Center</button>
+    <button type="button" role="menuitem" data-command="shortcuts"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="5" width="15" height="10" rx="2"/><path d="M6 8.5h.1M9 8.5h.1M12 8.5h.1M15 8.5h-.9M7 11.5h6"/></svg>Keyboard Shortcuts<kbd data-mac="⌘/"></kbd></button>
+    <button type="button" role="menuitem" data-command="setup"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 6 1.5 1.5L8 5m-4 7 1.5 1.5L8 11m3-4.5h5m-5 6h5"/></svg>Setup Checklist</button>
+    <button type="button" role="menuitem" data-command="feedback"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4.5" width="15" height="11" rx="2"/><path d="m3 5.5 7 5 7-5"/></svg>Send Feedback</button>
+    <button type="button" role="menuitem" data-command="about"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 9v5M10 6.3v.1"/></svg>About Crewdy</button>
+  </div>
+  <input id="image-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
+  <div id="avatar-editor" class="avatar-editor" role="dialog" aria-label="Edit avatar" hidden></div>
+  <p id="toast" class="toast" role="status" hidden></p>
+</body>
+</html>

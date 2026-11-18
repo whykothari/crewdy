@@ -1,0 +1,250 @@
+//! Runs the real models on speech from the macOS `say` command.
+//! Run scripts/fetch-models.sh first.
+
+use crewdy::bpe::Bpe;
+use crewdy::data_dir;
+use crewdy::speech::{Engine, Event, Listener, VOICE_MATCH, cosine};
+use crewdy::state::{State, Word};
+use sherpa_onnx::{LinearResampler, Wave};
+use std::process::Command;
+use std::sync::{Mutex, OnceLock};
+
+const RATE: i32 = 16_000;
+const SENTENCE: &str = "The quick brown fox jumps over the lazy dog, and then the team reviews the plan for next week.";
+const SPEEDS: [&str; 5] = ["140", "170", "200", "160", "185"];
+const PROMPT: &str = "Nova. Please check the launch list for today.";
+
+fn engine() -> &'static Engine {
+    static ENGINE: OnceLock<Engine> = OnceLock::new();
+    ENGINE.get_or_init(|| Engine::load(&data_dir().join("models")).unwrap())
+}
+
+fn temp_dir() -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join("crewdy-flow-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn say(voice: &str, speed: &str, text: &str) -> Vec<f32> {
+    let hash = text
+        .bytes()
+        .fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b)));
+    let path = temp_dir().join(format!("{voice}-{speed}-{hash:x}.wav"));
+    // The tests run in parallel, and say fails when two runs write one file.
+    static SAY: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = SAY.lock().unwrap();
+    if !path.exists() {
+        let status = Command::new("/usr/bin/say")
+            .args(["-v", voice, "-r", speed, "--data-format=LEI16@16000", "-o"])
+            .arg(&path)
+            .arg(text)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    Wave::read(path.to_str().unwrap())
+        .unwrap()
+        .samples()
+        .to_vec()
+}
+
+fn enrolled(name: &str) -> (Word, Vec<f32>) {
+    let takes: Vec<Vec<f32>> = SPEEDS.iter().map(|s| say("Samantha", s, name)).collect();
+    let mut voice_audio = takes.concat();
+    voice_audio.extend(say("Samantha", "175", SENTENCE));
+    (
+        engine().enroll(name, &takes, RATE).unwrap(),
+        engine().embedding(RATE, &voice_audio).unwrap(),
+    )
+}
+
+fn run(profile: (Word, Vec<f32>), audio: &[f32]) -> Vec<Event> {
+    run_at(RATE, profile, audio)
+}
+
+fn run_at(rate: i32, profile: (Word, Vec<f32>), audio: &[f32]) -> Vec<Event> {
+    let mut listener = Listener::new(engine(), rate).unwrap();
+    listener.set_profile(&[profile.0], profile.1).unwrap();
+    let lead = vec![0.0; RATE as usize / 2];
+    let silence = vec![0.0; RATE as usize * 4];
+    let all: Vec<f32> = lead.iter().chain(audio).chain(&silence).copied().collect();
+    let all = match rate {
+        RATE => all,
+        _ => LinearResampler::create(RATE, rate)
+            .unwrap()
+            .resample(&all, true),
+    };
+    all.chunks(rate as usize / 50)
+        .filter_map(|chunk| listener.push(chunk).unwrap())
+        .collect()
+}
+
+#[test]
+fn encodes_names_with_tokens_the_model_knows() {
+    let dir = data_dir().join("models/sherpa-onnx-streaming-zipformer-en-2023-06-26");
+    let bpe = Bpe::load(&dir.join("bpe.model")).unwrap();
+    let tokens = std::fs::read_to_string(dir.join("tokens.txt")).unwrap();
+    let known: Vec<&str> = tokens.lines().filter_map(|l| l.split(' ').next()).collect();
+    for name in ["DUCK", "DOT", "GROK", "NOVA", "MISS NOVA"] {
+        for token in bpe.encode(name).unwrap().split(' ') {
+            assert!(known.contains(&token), "{name}: unknown token {token}");
+        }
+    }
+    assert!(bpe.encode("").is_err());
+    assert!(bpe.encode("D0t!").is_err());
+}
+
+#[test]
+fn one_bad_take_does_not_fail_a_good_name() {
+    let mut takes: Vec<Vec<f32>> = SPEEDS
+        .iter()
+        .map(|s| say("Samantha", s, "Domino"))
+        .collect();
+    takes[2] = vec![0.0; RATE as usize * 3];
+    assert!(engine().enroll("Domino", &takes, RATE).is_ok());
+    takes[4] = vec![0.0; RATE as usize * 3];
+    assert!(engine().enroll("Domino", &takes, RATE).is_err());
+}
+
+#[test]
+fn a_new_name_works_with_no_training() {
+    let events = run(enrolled("Nova"), &say("Samantha", "175", PROMPT));
+    let [Event::Woke(bot), Event::Prompt { text, voice, .. }] = events.as_slice() else {
+        panic!("unexpected events: {events:?}");
+    };
+    assert_eq!(bot, "NOVA");
+    // Only the edges matter here: the name must go, and the first words must stay.
+    assert!(text.starts_with("PLEASE CHECK THE"), "prompt: {text}");
+    assert!(text.ends_with("FOR TO DAY"), "prompt: {text}");
+    assert!(*voice >= VOICE_MATCH, "voice score: {voice}");
+}
+
+#[test]
+fn wakes_at_the_usual_mac_microphone_rate() {
+    let events = run_at(48_000, enrolled("Nova"), &say("Samantha", "175", PROMPT));
+    let [Event::Woke(bot), Event::Prompt { text, .. }] = events.as_slice() else {
+        panic!("unexpected events: {events:?}");
+    };
+    assert_eq!(bot, "NOVA");
+    assert!(text.starts_with("PLEASE CHECK THE"), "prompt: {text}");
+}
+
+#[test]
+fn a_near_miss_gives_the_same_name_a_second_chance() {
+    let (word, voice) = enrolled("Nova");
+    let first = say("Samantha", "175", PROMPT);
+    let again = say("Samantha", "140", PROMPT);
+    let mut both = first.clone();
+    both.extend(vec![0.0; RATE as usize]);
+    both.extend(&again);
+    let with = |threshold| {
+        (
+            Word {
+                threshold,
+                ..word.clone()
+            },
+            voice.clone(),
+        )
+    };
+    // At some limit each try alone is a near miss, but the two tries together wake.
+    let second_chance = [0.8, 0.6, 0.5, 0.4, 0.3, 0.25, 0.2, 0.15, 0.1]
+        .into_iter()
+        .find(|&t| {
+            run(with(t), &first).is_empty()
+                && run(with(t), &again).is_empty()
+                && matches!(run(with(t), &both).first(), Some(Event::Woke(bot)) if bot == "NOVA")
+        });
+    assert!(second_chance.is_some(), "no limit gave a second chance");
+}
+
+#[test]
+fn crewdy_knows_while_it_reads_aloud() {
+    crewdy::platform::speak("Nova, this is a reply.", None, 1.0).unwrap();
+    assert!(crewdy::platform::is_speaking());
+    let start = std::time::Instant::now();
+    while crewdy::platform::is_speaking() {
+        assert!(start.elapsed().as_secs() < 10, "reading aloud never ended");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn another_speaker_fails_voice_match() {
+    let events = run(enrolled("Nova"), &say("Daniel", "175", PROMPT));
+    let [Event::Woke(_), Event::Prompt { voice, .. }] = events.as_slice() else {
+        panic!("unexpected events: {events:?}");
+    };
+    assert!(*voice < VOICE_MATCH, "voice score: {voice}");
+}
+
+#[test]
+fn speech_without_the_name_does_nothing() {
+    let text = "Please check the launch list for today and send me the summary after lunch.";
+    assert!(run(enrolled("Nova"), &say("Samantha", "175", text)).is_empty());
+}
+
+#[test]
+fn state_keeps_words_and_averages_the_voice() {
+    let path = temp_dir().join("state.json");
+    let _ = std::fs::remove_file(&path);
+    let mut state = State::load(&path).unwrap();
+    state.add_word(
+        Word {
+            name: "DOT".into(),
+            threshold: 0.3,
+        },
+        vec![1.0, 0.0],
+    );
+    state.add_word(
+        Word {
+            name: "DOT".into(),
+            threshold: 0.2,
+        },
+        vec![0.0, 1.0],
+    );
+    assert_eq!(state.record_send(), 1);
+    state.save(&path).unwrap();
+    let state = State::load(&path).unwrap();
+    assert_eq!(
+        state.words,
+        [Word {
+            name: "DOT".into(),
+            threshold: 0.2
+        }]
+    );
+    assert_eq!(state.voice, [0.5, 0.5]);
+    assert!((cosine(&[1.0, 0.0], &[1.0, 0.0]) - 1.0).abs() < 1e-6);
+}
+
+/// Prints the cost of one minute of room noise and talk with no wake name. Run with --ignored --nocapture.
+#[test]
+#[ignore]
+fn wake_listening_cost() {
+    let mut seed = 1u32;
+    let mut hiss = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as f32 / (1u32 << 24) as f32 * 0.006 - 0.003
+    };
+    let noise: Vec<f32> = (0..RATE * 30).map(|_| hiss()).collect();
+    let talk = say("Daniel", "175", &[SENTENCE; 6].join(" "));
+    let talk: Vec<f32> = talk
+        .iter()
+        .cycle()
+        .take(RATE as usize * 30)
+        .copied()
+        .collect();
+    let mut listener = Listener::new(engine(), RATE).unwrap();
+    let (word, voice) = enrolled("Nova");
+    listener.set_profile(&[word], voice).unwrap();
+    for (label, audio) in [("noise", &noise), ("talk", &talk)] {
+        let start = std::time::Instant::now();
+        for chunk in audio.chunks(320) {
+            listener.push(chunk).unwrap();
+        }
+        let took = start.elapsed().as_secs_f32();
+        println!(
+            "{label}: {took:.2} s of work for 30 s of audio ({:.1}% of one core)",
+            took / 30.0 * 100.0
+        );
+    }
+}
