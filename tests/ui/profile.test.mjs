@@ -1,0 +1,154 @@
+// Profiles the Crewdy page with the Chrome DevTools Protocol, and checks speed and memory budgets.
+// Run: ./scripts/test-ui.sh. Set SHOTS to a folder to keep the trace and CPU profile for the DevTools Performance panel.
+import { createRequire } from "node:module";
+import { readFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import path from "node:path";
+import assert from "node:assert/strict";
+
+// scripts/test-ui.sh puts the npx copy of Playwright on NODE_PATH, which only require reads.
+const require = createRequire(import.meta.url);
+const { chromium } = require("playwright");
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, "../..");
+const pageUrl = pathToFileURL(path.join(root, "Resources/ui/index.html")).href;
+const appJs = pathToFileURL(path.join(root, "Resources/ui/app.js")).href;
+const mock = readFileSync(path.join(here, "mock.js"), "utf8");
+const out = process.env.SHOTS;
+// A 4 times slower CPU stands in for an older laptop.
+const SLOW_CPU = 4;
+const LONG_TASK_MS = 50;
+
+const browser = await chromium.launch();
+const results = [];
+const report = [];
+
+async function open({ clock = false } = {}) {
+  const context = await browser.newContext({ viewport: { width: 1180, height: 720 } });
+  const page = await context.newPage();
+  if (clock) await page.clock.install();
+  await page.addInitScript(mock);
+  await page.goto(pageUrl);
+  await page.waitForSelector("#assistants button");
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("Performance.enable");
+  return { context, page, cdp };
+}
+
+async function metrics(cdp) {
+  const { metrics: list } = await cdp.send("Performance.getMetrics");
+  return Object.fromEntries(list.map(({ name, value }) => [name, value]));
+}
+
+function delta(before, after, names) {
+  return Object.fromEntries(names.map((name) => [name, +(after[name] - before[name]).toFixed(4)]));
+}
+
+async function trace(cdp, file, body) {
+  const events = [];
+  cdp.on("Tracing.dataCollected", ({ value }) => events.push(...value));
+  const done = new Promise((resolve) => cdp.once("Tracing.tracingComplete", resolve));
+  await cdp.send("Tracing.start", { categories: "devtools.timeline,disabled-by-default-devtools.timeline,v8.execute", transferMode: "ReportEvents" });
+  await body();
+  await cdp.send("Tracing.end");
+  await done;
+  if (out) writeFileSync(path.join(out, file), JSON.stringify({ traceEvents: events }));
+  return events;
+}
+
+const longTasks = (events) => events
+  .filter((event) => event.name === "RunTask" && event.ph === "X" && event.dur / 1000 > LONG_TASK_MS)
+  .map((event) => Math.round(event.dur / 1000));
+
+async function test(name, body) {
+  try {
+    await body();
+    results.push(["pass", name]);
+  } catch (error) {
+    results.push(["FAIL", name, error.message.split("\n")[0]]);
+  }
+}
+
+async function drag(page, id, xs) {
+  const box = await page.locator(`#${id}`).boundingBox();
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width / 2, y);
+  await page.mouse.down();
+  for (const x of xs) await page.mouse.move(x, y);
+  await page.mouse.up();
+}
+
+await test("the 3 s refresh does no layout and no style work while nothing changes", async () => {
+  const { context, page, cdp } = await open({ clock: true });
+  await page.clock.runFor(3000);
+  const views = () => page.evaluate(() => calls.filter(([cmd]) => cmd === "view").length);
+  const firstViews = await views();
+  const before = await metrics(cdp);
+  await page.clock.runFor(30000);
+  const change = delta(before, await metrics(cdp), ["LayoutCount", "RecalcStyleCount", "ScriptDuration"]);
+  report.push(["Idle, 10 refreshes", change]);
+  assert.equal(await views() - firstViews, 10, "the refresh did not run 10 times");
+  assert.equal(change.LayoutCount, 0, `layouts: ${change.LayoutCount}`);
+  assert.equal(change.RecalcStyleCount, 0, `style passes: ${change.RecalcStyleCount}`);
+  await context.close();
+});
+
+await test(`a sidebar drag on a ${SLOW_CPU}x slower CPU has no task over ${LONG_TASK_MS} ms`, async () => {
+  const { context, page, cdp } = await open();
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: SLOW_CPU });
+  const xs = Array.from({ length: 80 }, (_, step) => 240 + 160 * Math.sin((step / 79) * Math.PI));
+  const before = await metrics(cdp);
+  const events = await trace(cdp, "profile-drag.trace.json", () => drag(page, "sidebar-resizer", xs));
+  const change = delta(before, await metrics(cdp), ["LayoutCount", "LayoutDuration", "RecalcStyleDuration", "ScriptDuration", "TaskDuration"]);
+  const slow = longTasks(events);
+  report.push(["Sidebar drag, 80 moves", { ...change, longTasks: slow.length }]);
+  assert.deepEqual(slow, [], `long tasks (ms): ${slow.join(", ")}`);
+  await context.close();
+});
+
+await test(`switching pages 200 times keeps memory and DOM nodes flat`, async () => {
+  const { context, page, cdp } = await open();
+  await cdp.send("HeapProfiler.enable");
+  const settle = async () => { await cdp.send("HeapProfiler.collectGarbage"); return metrics(cdp); };
+  for (let round = 0; round < 10; round += 1) {
+    await page.click("nav button:has-text('Grok')");
+    await page.click("nav button:has-text('Nova')");
+  }
+  const before = await settle();
+  await cdp.send("Profiler.enable");
+  await cdp.send("Profiler.start");
+  for (let round = 0; round < 100; round += 1) {
+    await page.click("nav button:has-text('Grok')");
+    await page.click("nav button:has-text('Nova')");
+  }
+  const { profile } = await cdp.send("Profiler.stop");
+  if (out) writeFileSync(path.join(out, "profile-switch.cpuprofile"), JSON.stringify(profile));
+  const after = await settle();
+  const heapKb = Math.round((after.JSHeapUsedSize - before.JSHeapUsedSize) / 1024);
+  const nodes = after.Nodes - before.Nodes;
+  const listeners = after.JSEventListeners - before.JSEventListeners;
+  report.push(["Page switch, 200 times", { heapKb, nodes, listeners }]);
+  assert.ok(heapKb < 512, `heap grew ${heapKb} KB`);
+  assert.ok(nodes <= 0, `DOM grew ${nodes} nodes`);
+  assert.ok(listeners <= 0, `listeners grew ${listeners}`);
+
+  const ticks = new Map();
+  const interval = (profile.endTime - profile.startTime) / profile.samples.length / 1000;
+  const byId = new Map(profile.nodes.map((node) => [node.id, node]));
+  for (const id of profile.samples) {
+    const { callFrame } = byId.get(id);
+    if (callFrame.url !== appJs) continue;
+    const name = callFrame.functionName || "(top level)";
+    ticks.set(name, (ticks.get(name) ?? 0) + interval);
+  }
+  const top = [...ticks].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name, ms]) => `${name} ${ms.toFixed(1)} ms`);
+  report.push(["Top app.js functions, self time", top.join(", ") || "none sampled"]);
+  await context.close();
+});
+
+await browser.close();
+for (const [name, value] of report) console.log(`${name}: ${typeof value === "string" ? value : JSON.stringify(value)}`);
+for (const [status, name, why] of results) console.log(`${status}  ${name}${why ? `: ${why}` : ""}`);
+const failed = results.filter(([status]) => status === "FAIL").length;
+console.log(`profile: ${results.length - failed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

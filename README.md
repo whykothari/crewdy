@@ -207,6 +207,18 @@ This test opens a real public tunnel to the bridge.
 cargo test --test bridge -- --ignored
 ```
 
+This test opens `Resources/ui` in Chromium and WebKit with a fake Tauri bridge (`tests/ui/mock.js`). It also checks the speed and memory of the page. It needs Node.js and gets Playwright with `npx`. Set `SHOTS` to a folder to keep the screenshots, the trace, and the CPU profile.
+
+```bash
+./scripts/test-ui.sh
+```
+
+This check builds the app and its tests on Debian in Docker, to find Linux build errors from a Mac. It needs a running Docker engine, for example `colima start` and `docker context use colima`. The first run takes about 10 minutes.
+
+```bash
+./scripts/check-linux.sh
+```
+
 ## Fonts
 
 Crewdy ships Inter 4.1 (`Resources/ui/fonts/InterVariable.woff2`) under the SIL Open Font License 1.1, in `Resources/ui/fonts/Inter-LICENSE.txt`. macOS uses SF Pro. Linux uses Inter.
