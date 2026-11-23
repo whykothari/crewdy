@@ -1,9 +1,11 @@
-pub mod account;
+//! Crewdy without a window. The desktop app in crates/app is one host for this crate. It does not depend on Tauri,
+//! so `cargo test -p crewdy-core` tests it alone, and a server can use it later.
+
 pub mod bpe;
-pub mod bridge;
+pub mod harness;
+pub mod history;
 pub mod platform;
 pub mod settings;
-pub mod setup;
 pub mod speech;
 pub mod state;
 
@@ -25,6 +27,14 @@ pub fn data_dir() -> PathBuf {
     data_dir_named("Crewdy", "crewdy")
 }
 
+pub fn state_path() -> PathBuf {
+    data_dir().join("state.json")
+}
+
+pub fn models_dir() -> PathBuf {
+    data_dir().join("models")
+}
+
 /// The app was named Crew, and Intercom before that. The old folder holds the models and the voice print, so it
 /// moves once.
 pub fn move_old_data() -> std::io::Result<()> {
@@ -39,5 +49,15 @@ pub fn move_old_data() -> std::io::Result<()> {
     match old {
         Some(old) => std::fs::rename(old, new),
         None => Ok(()),
+    }?;
+    // Avatars were alias icons when Crewdy imported other products' bots.
+    let (old, new) = (data_dir().join("alias-icons"), avatars_dir());
+    if old.exists() && !new.exists() {
+        std::fs::rename(old, new)?;
     }
+    Ok(())
+}
+
+pub fn avatars_dir() -> PathBuf {
+    data_dir().join("avatars")
 }

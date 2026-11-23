@@ -30,57 +30,39 @@ function element(tag, props = {}, ...children) {
   return node;
 }
 
-// The host and the bot state, the same text in the sidebar and in the Original row.
-function hostLine(assistant) {
-  return `${assistant.name}, ${botState(assistant).toLowerCase()}`;
-}
-
 function tint(bot) {
   const sum = [...bot].reduce((total, char) => total + char.charCodeAt(0), 0);
   return TINTS[sum % TINTS.length];
 }
 
-// Icons load once for each change, then stay in memory.
+// An avatar loads once for each change, then stays in memory. avatar is the time of the last change.
 const photos = new Map();
-const ICON_COMMANDS = { alias: "alias_icon", host: "host_icon" };
 
-function picture(bot, kind, version) {
+function photoOf(assistant) {
+  const version = assistant.avatar;
   if (!version) return null;
-  const key = `${bot}:${kind}`;
-  const photo = photos.get(key);
+  const photo = photos.get(assistant.id);
   if (photo?.version === version) return photo.url;
   if (photo?.loading !== version) {
-    photos.set(key, { ...photo, loading: version });
-    invoke(ICON_COMMANDS[kind], { bot })
-      .then((url) => { photos.set(key, { version, url }); redraw(); })
-      .catch(() => photos.delete(key));
+    photos.set(assistant.id, { ...photo, loading: version });
+    invoke("avatar", { bot: assistant.id })
+      .then((url) => { photos.set(assistant.id, { version, url }); redraw(); })
+      .catch(() => photos.delete(assistant.id));
   }
   return photo?.url ?? null;
 }
 
-// The alias icon if there is one, else the icon from the host.
-function photoOf(assistant) {
-  return picture(assistant.bot, "alias", assistant.alias_icon) ?? picture(assistant.bot, "host", assistant.icon);
-}
-
+// With no avatar, the first letter of the name shows on the tint.
 function avatar(assistant, size = "") {
   const url = photoOf(assistant);
   const node = element("span", { className: `avatar ${size}` },
-    url ? element("img", { src: url, alt: "" }) : assistant.word[0]);
-  node.style.setProperty("--tint", tint(assistant.bot));
-  return node;
-}
-
-function hostAvatar(assistant) {
-  const url = picture(assistant.bot, "host", assistant.icon);
-  const node = element("span", { className: "avatar", ariaHidden: "true" },
-    url ? element("img", { src: url, alt: "" }) : assistant.host_name[0]);
-  node.style.setProperty("--tint", tint(assistant.bot));
+    url ? element("img", { src: url, alt: "" }) : assistant.name[0]);
+  node.style.setProperty("--tint", tint(assistant.id));
   return node;
 }
 
 function historyOf(assistant) {
-  return view.history[assistant.bot] ?? [];
+  return view.history[assistant.id] ?? [];
 }
 
 function exchangeOf(assistant) {
@@ -96,7 +78,7 @@ function preview(assistant) {
   const exchange = exchangeOf(assistant);
   if (exchange.answer) return exchange.answer;
   if (exchange.prompt) return exchange.prompt;
-  return hostLine(assistant);
+  return "No messages yet";
 }
 
 function toast(text) {
@@ -127,21 +109,21 @@ function moreButton(assistant) {
 }
 
 function sidebarButton(assistant, kind) {
-  const label = `${assistant.word}${assistant.primary ? ", primary bot" : ""}${assistant.unread ? ", unread" : ""}`;
+  const label = `${assistant.name}${assistant.primary ? ", primary bot" : ""}${assistant.unread ? ", unread" : ""}`;
   const button = kind === "tile"
     ? element("button", { type: "button", className: "tile", ariaLabel: label },
-        markedAvatar(assistant, "tile-size"), element("p", { className: "name" }, assistant.word))
+        markedAvatar(assistant, "tile-size"), element("p", { className: "name" }, assistant.name))
     : element("button", { type: "button", className: `row${assistant.unread ? " is-unread" : ""}`, ariaLabel: label },
         markedAvatar(assistant),
         element("span", { className: "text" },
           element("span", { className: "row-head" },
-            element("p", { className: "name" }, assistant.word),
+            element("p", { className: "name" }, assistant.name),
             lastTime(assistant) ? element("span", { className: "age" }, age(lastTime(assistant))) : ""),
           element("p", { className: "preview" }, preview(assistant))),
         moreButton(assistant));
-  button.dataset.bot = assistant.bot;
-  if (assistant.bot === view.page) button.setAttribute("aria-current", "page");
-  button.addEventListener("click", () => openPage(assistant.bot));
+  button.dataset.bot = assistant.id;
+  if (assistant.id === view.page) button.setAttribute("aria-current", "page");
+  button.addEventListener("click", () => openPage(assistant.id));
   button.addEventListener("contextmenu", (event) => botMenu(event, assistant));
   button.addEventListener("mouseenter", () => { hoverTimer = setTimeout(() => showHoverCard(button, assistant), HOVER_DELAY_MS); });
   button.addEventListener("mouseleave", hideHoverCard);
@@ -152,7 +134,7 @@ function sidebarButton(assistant, kind) {
 
 // The order that ⌘1–9 and ⌥↑/⌥↓ follow: what the sidebar shows, top to bottom.
 function sidebarBots() {
-  return (view?.setup.assistants ?? []).filter((assistant) => !assistant.hidden);
+  return (view?.bots ?? []).filter((assistant) => !assistant.hidden);
 }
 
 // Each refresh builds a region again. These two helpers find the focused control again by a key,
@@ -186,12 +168,12 @@ function renderSidebar() {
   const shown = sidebarBots();
   const top = shown.filter((a) => a.primary || a.pinned);
   const rest = shown.filter((a) => !a.primary && !a.pinned);
-  const hidden = view.setup.assistants.filter((a) => a.hidden);
+  const hidden = view.bots.filter((a) => a.hidden);
   const nodes = [];
   if (top.length) nodes.push(element("div", { className: "pins", role: "group", ariaLabel: "Pinned bots" }, ...top.map((a) => sidebarButton(a, "tile"))));
   if (top.length && rest.length) nodes.push(element("hr", { className: "rail-divider" }));
   nodes.push(...rest.map((a) => sidebarButton(a, "row")));
-  if (!view.setup.assistants.length) nodes.push(addFirstButton());
+  if (!view.bots.length) nodes.push(addFirstButton());
   if (hidden.length) {
     const head = element("button", { type: "button", className: "section-head", ariaExpanded: String(hiddenOpen), dataset: { key: "hidden-head" } },
       element("span", {}, "Hidden Bots"), element("span", { className: "count" }, String(hidden.length)));
@@ -202,7 +184,7 @@ function renderSidebar() {
   const list = document.getElementById("assistants");
   keepFocus(list, () => list.replaceChildren(...nodes));
   document.getElementById("status").textContent = view.lines[STATUS];
-  document.getElementById("crew-size").textContent = crewSize(view.setup.assistants.length);
+  document.getElementById("crew-size").textContent = crewSize(view.bots.length);
 }
 
 const PLUS = '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>';
@@ -214,8 +196,8 @@ function addFirstButton() {
   const button = element("button", { type: "button", className: "row add-first", ariaLabel: "Add your first bot" }, icon,
     element("span", { className: "text" },
       element("p", { className: "name" }, "Add your first bot"),
-      element("p", { className: "preview" }, "Connect a bot on Dot or Grok Bot")));
-  button.addEventListener("click", openAddBot);
+      element("p", { className: "preview" }, "Give it a name and teach the name")));
+  button.addEventListener("click", () => openAddBot());
   return button;
 }
 
@@ -230,7 +212,7 @@ function showHoverCard(button, assistant) {
   const railOrTile = button.classList.contains("tile") || document.body.classList.contains("sidebar-rail");
   if (!railOrTile || !button.isConnected) return;
   hoverCard.replaceChildren(
-    element("p", { className: "hover-head" }, avatar(assistant, "small"), element("span", {}, assistant.word)),
+    element("p", { className: "hover-head" }, avatar(assistant, "small"), element("span", {}, assistant.name)),
     element("p", { className: "hover-text" }, preview(assistant)));
   hoverCard.hidden = false;
   const box = button.getBoundingClientRect();
@@ -361,14 +343,12 @@ function waitingNode(assistant, since) {
   const clock = element("span", { className: "elapsed" });
   clock.dataset.since = String(since);
   tickClock(clock);
-  // A bot that is not connected gets the prompt when it connects, so the line says so at once.
-  const note = assistant.signed_in ? "No reply yet. Check the bot connection." : `${assistant.word} is not connected yet. It gets the prompt when it connects.`;
-  return element("div", { className: `reply waiting${assistant.signed_in ? "" : " is-slow"}`, role: "status" },
+  return element("div", { className: "reply waiting", role: "status" },
     element("span", { className: "dots", ariaHidden: "true" }, element("i"), element("i"), element("i")),
-    `Waiting for ${assistant.word}`, clock, element("span", { className: "slow" }, note));
+    `Waiting for ${assistant.name}`, clock, element("span", { className: "slow" }, `No reply yet. Check the harness of ${assistant.name}.`));
 }
 
-// After this long, the waiting line says how to check the bot.
+// After this long, the waiting line says what to check.
 const SLOW_REPLY_S = 60;
 
 function tickClock(clock) {
@@ -405,7 +385,7 @@ function thread(assistant) {
         element("div", { className: "reply" }, ...markdown(body, MARKDOWN_ACTIONS)),
         element("div", { className: "acts" },
           actionButton("copy", "Copy", (button) => copyText(exchange.answer, button)),
-          actionButton("speak", "Read aloud", () => invoke("speak_text", { bot: assistant.bot, text: exchange.answer }).catch((error) => toast(String(error)))))));
+          actionButton("speak", "Read aloud", () => invoke("speak_text", { bot: assistant.id, text: exchange.answer }).catch((error) => toast(String(error)))))));
     } else if (!exchange.answer && final) {
       nodes.push(waitingNode(assistant, exchange.time));
     }
@@ -418,11 +398,6 @@ function thread(assistant) {
 const STARTERS = ["Plan my day", "Draft a message"];
 
 function emptyChat(assistant) {
-  const hello = element("button", { type: "button", className: "starter" }, `Ask ${assistant.word} to say hello`);
-  hello.addEventListener("click", async () => {
-    hello.disabled = true;
-    try { await invoke("ask_intro", { bot: assistant.bot }); toast(`Asked ${assistant.word} to say hello`); } catch (error) { toast(String(error)); hello.disabled = false; }
-  });
   // Starters fill the text box and do not send, so the person can change the words first.
   const starters = STARTERS.map((text) => {
     const button = element("button", { type: "button", className: "starter" }, text);
@@ -437,14 +412,14 @@ function emptyChat(assistant) {
   });
   return element("div", { className: "empty" },
     avatar(assistant, "large"),
-    element("p", { className: "empty-name" }, assistant.word),
-    element("p", {}, `Say "${assistant.word}", then your prompt. Or type it below.`),
-    element("div", { className: "starters" }, ...(assistant.signed_in ? [hello] : []), ...starters));
+    element("p", { className: "empty-name" }, assistant.name),
+    element("p", {}, `Say "${assistant.name}", then your prompt. Or type it below.`),
+    element("div", { className: "starters" }, ...starters));
 }
 
 function renderWelcome() {
   const box = document.getElementById("messages");
-  const first = !view.setup.assistants.length;
+  const first = !view.bots.length;
   const signature = first ? "welcome" : "choose";
   if (box.dataset.signature === signature) return;
   box.dataset.signature = signature;
@@ -452,11 +427,10 @@ function renderWelcome() {
   const icon = element("span", { className: "avatar large add-avatar", ariaHidden: "true" });
   icon.innerHTML = PLUS;
   const add = element("button", { type: "button", className: "push default" }, first ? "Add Your First Bot" : "Add a Bot");
-  add.addEventListener("click", openAddBot);
+  add.addEventListener("click", () => openAddBot());
   const steps = [
-    ["Choose a provider", "Dot or Grok Bot."],
-    ["Paste the setup prompt into your bots", "One prompt works for each bot that you want."],
-    ["Import them together", "Each bot shows in the list when it answers."],
+    ["Give your bot a name", "Use a short name that is easy to say."],
+    ["Teach the name", "Say the name 5 times, so Crewdy knows it."],
     ["Say the bot name, then your prompt", "Crewdy sends it and reads the reply aloud."],
   ];
   box.replaceChildren(first
@@ -480,12 +454,12 @@ function atEnd(box) {
 }
 
 function renderChat(assistant) {
-  document.getElementById("title").replaceChildren(avatar(assistant, "small"), assistant.word);
+  document.getElementById("title").replaceChildren(avatar(assistant, "small"), assistant.name);
   const box = document.getElementById("messages");
-  const changedBot = chatBot !== assistant.bot;
+  const changedBot = chatBot !== assistant.id;
   const keep = box.scrollTop;
   // An unchanged thread stays as it is, so a refresh keeps a text selection and the hover actions.
-  const signature = JSON.stringify([assistant.bot, assistant.word, assistant.icon, assistant.alias_icon, assistant.signed_in, sending, historyOf(assistant)]);
+  const signature = JSON.stringify([assistant.id, assistant.name, assistant.avatar, photoOf(assistant), sending, historyOf(assistant)]);
   if (signature !== box.dataset.signature) {
     box.dataset.signature = signature;
     keepFocus(box, () => box.replaceChildren(...(historyOf(assistant).length ? thread(assistant) : [emptyChat(assistant)])));
@@ -496,7 +470,7 @@ function renderChat(assistant) {
   document.getElementById("jump").hidden = stickToEnd || atEnd(box);
   document.getElementById("share").disabled = !historyOf(assistant).length;
   renderComposer(assistant, changedBot);
-  chatBot = assistant.bot;
+  chatBot = assistant.id;
 }
 
 document.getElementById("messages").addEventListener("scroll", (event) => {
@@ -525,7 +499,7 @@ function renderComposer(assistant, changedBot) {
   const box = promptBox();
   if (changedBot) {
     if (chatBot) drafts.set(chatBot, { text: box.value, files: attached.files });
-    const draft = drafts.get(assistant.bot) ?? { text: "", files: [] };
+    const draft = drafts.get(assistant.id) ?? { text: "", files: [] };
     box.value = draft.text;
     attached.files = draft.files;
     renderAttachments();
@@ -542,9 +516,9 @@ function renderComposer(assistant, changedBot) {
   voice.title = label;
   voice.ariaLabel = hasText ? "Send" : "Listening";
   const asks = historyOf(assistant).at(-1)?.choices?.length > 0;
-  box.placeholder = asks ? "Type your answer, or talk about something else" : `Ask ${assistant.word} anything`;
+  box.placeholder = asks ? "Type your answer, or talk about something else" : `Ask ${assistant.name} anything`;
   const dictate = document.getElementById("dictate");
-  dictate.title = `Talk to ${assistant.word} now, with no wake word`;
+  dictate.title = `Talk to ${assistant.name} now, with no wake word`;
   dictate.ariaLabel = dictate.title;
 }
 
@@ -554,7 +528,7 @@ async function send(assistant, text) {
   stickToEnd = true;
   redraw();
   try {
-    await invoke("send_prompt", { bot: assistant.bot, text });
+    await invoke("send_prompt", { bot: assistant.id, text });
     return true;
   } catch (error) {
     toast(String(error));
@@ -567,7 +541,7 @@ async function send(assistant, text) {
 }
 
 function currentAssistant() {
-  return view?.setup.assistants.find((a) => a.bot === view.page);
+  return view?.bots.find((a) => a.id === view.page);
 }
 
 async function sendTyped() {
@@ -651,8 +625,8 @@ document.getElementById("teach-task").addEventListener("click", async () => {
   const assistant = currentAssistant();
   if (!assistant) return;
   try {
-    await invoke("dictate", { bot: assistant.bot, task: true });
-    toast(`Say the steps of the task. ${assistant.word} learns it.`);
+    await invoke("dictate", { bot: assistant.id, task: true });
+    toast(`Say the steps of the task. ${assistant.name} learns it.`);
   } catch (error) {
     toast(String(error));
   }
@@ -680,12 +654,12 @@ document.getElementById("voice").addEventListener("click", () => {
 document.getElementById("dictate").addEventListener("click", async () => {
   const assistant = currentAssistant();
   if (!assistant) return;
-  try { await invoke("dictate", { bot: assistant.bot }); toast(`Talk to ${assistant.word} now`); } catch (error) { toast(String(error)); }
+  try { await invoke("dictate", { bot: assistant.id }); toast(`Talk to ${assistant.name} now`); } catch (error) { toast(String(error)); }
 });
 document.getElementById("share").addEventListener("click", async () => {
   const assistant = currentAssistant();
   if (!assistant) return;
-  try { await invoke("copy_chat", { bot: assistant.bot }); toast("Chat copied as text"); } catch (error) { toast(String(error)); }
+  try { await invoke("copy_chat", { bot: assistant.id }); toast("Chat copied as text"); } catch (error) { toast(String(error)); }
 });
 // With the focus outside a text field, the letter keys choose on the newest choice card.
 document.addEventListener("keydown", (event) => {
@@ -703,44 +677,13 @@ function row(label, ok, yes, no, hint = "") {
     element("span", { className: ok ? "ok" : "no", title: ok ? "" : hint }, ok ? yes : no));
 }
 
-// A Grok bot wakes by its own routine. The person pastes the routine's webhook URL and key once, and Crewdy keeps
-// them in the Keychain under the bot ID.
-function routineForm(assistant) {
-  const url = element("input", { type: "url", placeholder: "https://…", autocomplete: "off", spellcheck: false });
-  const key = element("input", { type: "password", autocomplete: "off" });
-  const status = element("p", { className: "status-line left" });
-  const save = element("button", { type: "button", className: "push" }, "Save Routine");
-  save.addEventListener("click", async () => {
-    try {
-      await invoke("save_routine", { bot: assistant.bot, url: url.value, key: key.value });
-      toast("Routine saved");
-      await refresh();
-    } catch (error) {
-      status.textContent = String(error);
-      status.className = "status-line left no";
-    }
-  });
-  return element("div", { className: "routine-form" },
-    element("p", { className: "muted" }, `Open the Webhook panel of the Crewdy routine that ${assistant.word} made, then copy its URL and key here.`),
-    element("label", { className: "field" }, element("span", {}, "Webhook URL"), url),
-    element("label", { className: "field" }, element("span", {}, "Key"), key),
-    save, status);
-}
-
-// A Grok bot wakes by its own routine, and Crewdy finds the routine secrets by the bot ID.
-function wakeHint(assistant) {
-  return assistant.name === "Grok Bot"
-    ? "Paste the routine webhook URL and key below"
-    : `Ask ${assistant.name} to subscribe to the Crewdy event`;
-}
-
 const PENCIL = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m13.5 3.5 3 3L7 16H4v-3z"/></svg>';
 
 function nameLine(assistant) {
-  const rename = element("button", { type: "button", className: "icon", title: "Set alias name", ariaLabel: `Set the alias name of ${assistant.word}` });
+  const rename = element("button", { type: "button", className: "icon", title: "Rename", ariaLabel: `Rename ${assistant.name}` });
   rename.innerHTML = PENCIL;
   rename.addEventListener("click", () => startRename(assistant));
-  return element("div", { className: "name-line" }, element("h1", {}, assistant.word), rename);
+  return element("div", { className: "name-line" }, element("h1", {}, assistant.name), rename);
 }
 
 // Fun names that are easy to say and to hear: two or three clear syllables, hard consonants,
@@ -753,9 +696,10 @@ const WAKE_NAMES = [
   "Mochi", "Turbo", "Fizzy", "Hopper", "Boomer", "Lychee", "Popcorn", "Gumbo",
 ];
 
-// Picks names that no bot uses and that start unlike every bot's name, so two names never sound alike.
-function wakeIdeas(assistant, count = 4) {
-  const others = view.setup.assistants.filter((a) => a.bot !== assistant.bot).map((a) => a.word.toUpperCase());
+// Picks names that no other bot uses and that start unlike the name of each other bot, so two names never sound alike.
+// skip is the ID of the bot that gets the name, or null for a new bot.
+function wakeIdeas(skip, count = 4) {
+  const others = view.bots.filter((a) => a.id !== skip).map((a) => a.name.toUpperCase());
   const free = WAKE_NAMES.filter((name) => !others.some((word) => word.slice(0, 2) === name.slice(0, 2).toUpperCase()));
   for (let index = free.length - 1; index > 0; index -= 1) {
     const other = Math.floor(Math.random() * (index + 1));
@@ -764,8 +708,22 @@ function wakeIdeas(assistant, count = 4) {
   return free.slice(0, count);
 }
 
+// Fills box with name idea chips and a button for more. A click on a chip calls pick with the name.
+// mousedown keeps the focus in the name field, so a click on a chip does not close a rename first.
+function drawIdeas(box, skip, pick) {
+  const keepFocus = (button) => { button.addEventListener("mousedown", (event) => event.preventDefault()); return button; };
+  const chips = wakeIdeas(skip).map((name) => {
+    const chip = keepFocus(element("button", { type: "button", className: "idea" }, name));
+    chip.addEventListener("click", () => pick(name));
+    return chip;
+  });
+  const more = keepFocus(element("button", { type: "button", className: "idea more", ariaLabel: "More name ideas", title: "More name ideas" }, "↻"));
+  more.addEventListener("click", () => drawIdeas(box, skip, pick));
+  box.replaceChildren(element("span", { className: "ideas-label" }, "Try"), ...chips, more);
+}
+
 function startRename(assistant) {
-  const input = element("input", { className: "rename", value: assistant.word, ariaLabel: "Alias name", maxLength: 20 });
+  const input = element("input", { className: "rename", value: assistant.name, ariaLabel: "Name", maxLength: 20 });
   const ideas = element("div", { className: "name-ideas", role: "group", ariaLabel: "Name ideas" });
   const box = element("div", { className: "rename-box" }, input, ideas);
   let done = false;
@@ -774,21 +732,9 @@ function startRename(assistant) {
     done = true;
     const name = input.value.trim();
     box.replaceWith(nameLine(assistant));
-    if (save && name && name !== assistant.word) openTeach(assistant, name);
+    if (save && name && name !== assistant.name) openTeach(assistant, name);
   };
-  // mousedown keeps the focus in the field, so a click on an idea does not close the editor first.
-  const keepFocus = (button) => { button.addEventListener("mousedown", (event) => event.preventDefault()); return button; };
-  const drawIdeas = () => {
-    const chips = wakeIdeas(assistant).map((name) => {
-      const chip = keepFocus(element("button", { type: "button", className: "idea" }, name));
-      chip.addEventListener("click", () => { input.value = name; finish(true); });
-      return chip;
-    });
-    const more = keepFocus(element("button", { type: "button", className: "idea more", ariaLabel: "More name ideas", title: "More name ideas" }, "↻"));
-    more.addEventListener("click", drawIdeas);
-    ideas.replaceChildren(element("span", { className: "ideas-label" }, "Try"), ...chips, more);
-  };
-  drawIdeas();
+  drawIdeas(ideas, assistant.id, (name) => { input.value = name; finish(true); });
   input.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" && event.key !== "Escape") return;
     // Without this, the same Return key also presses Start in the sheet that opens.
@@ -803,37 +749,14 @@ function startRename(assistant) {
 function photoButton(assistant) {
   const pencil = element("span", { className: "edit", ariaHidden: "true" });
   pencil.innerHTML = '<svg viewBox="0 0 20 20"><path d="M12.5 4.5l3 3L7 16H4v-3z"/></svg>';
-  const button = element("button", { type: "button", className: "photo", ariaLabel: `Edit the avatar of ${assistant.word}` },
+  const button = element("button", { type: "button", className: "photo", ariaLabel: `Edit the avatar of ${assistant.name}` },
     avatar(assistant, "large"), pencil, element("span", { className: "tip", ariaHidden: "true" }, "Edit Avatar"));
   button.addEventListener("click", () => (editor.node.hidden ? openEditor(assistant) : closeEditor()));
   return button;
 }
 
-// The host name and icon stay as they are, so the panel always shows them, in the same row style as the sidebar.
-function origin(assistant) {
-  const links = [];
-  if (assistant.alias_name) {
-    const restore = element("button", { type: "button", className: "link" }, "Use original name…");
-    restore.addEventListener("click", () => openTeach(assistant, assistant.host_name));
-    links.push(restore);
-  }
-  if (assistant.alias_icon) {
-    const remove = element("button", { type: "button", className: "link" }, "Remove alias icon");
-    remove.addEventListener("click", () => removeAliasIcon(assistant));
-    links.push(remove);
-  }
-  return [
-    element("p", { className: "section" }, "Original"),
-    element("div", { className: "origin-card", role: "group", ariaLabel: `Original on ${assistant.name}` },
-      hostAvatar(assistant),
-      element("span", { className: "text" },
-        element("p", { className: "origin-name" }, assistant.host_name),
-        element("p", { className: "muted" }, hostLine(assistant)))),
-    ...(links.length ? [element("div", { className: "origin-links" }, ...links)] : [])];
-}
-
-// The details panel has three tabs, as the Grok Bot app has Activity and Library.
-const TABS = ["Profile", "Activity", "Library"];
+// The details panel has two tabs, as the Grok Bot app has Activity.
+const TABS = ["Profile", "Activity"];
 let detailsTab = TABS.includes(load("details-tab", "")) ? load("details-tab", "") : TABS[0];
 
 function chooseTab(tab, focus) {
@@ -865,21 +788,20 @@ function tabBar() {
   return bar;
 }
 
-// A bot is asleep between prompts, works while a prompt waits for its answer, and is away when not connected.
+// A bot is asleep between prompts and works while a prompt waits for its answer.
 function botState(assistant) {
-  if (!assistant.signed_in) return "Not connected";
   const exchange = exchangeOf(assistant);
   return exchange.prompt && !exchange.answer ? "Working" : "Asleep";
 }
 
 function statusCard(assistant) {
   const state = botState(assistant);
-  const art = element("div", { className: `status-art ${state.toLowerCase().replace(" ", "-")}`, ariaHidden: "true" }, avatar(assistant));
+  const art = element("div", { className: `status-art ${state.toLowerCase()}`, ariaHidden: "true" }, avatar(assistant));
   if (state === "Asleep") art.append(element("span", { className: "zz" }, "z"), element("span", { className: "zz small" }, "z"));
   return element("div", { className: "card status-card" },
     element("span", { className: "text" },
-      element("p", { className: "label" }, `On ${assistant.name}`),
-      element("p", { className: "muted" }, state)),
+      element("p", { className: "label" }, state),
+      element("p", { className: "muted" }, state === "Working" ? "Works on your last prompt" : "Waits for your next prompt")),
     art);
 }
 
@@ -894,12 +816,21 @@ function popup(label, options, chosen, change) {
   return select;
 }
 
+// The harness runs the bot, such as Claude Code. A harness that this build does not know stays in the list, so the select shows it.
+function harnessCard(assistant) {
+  const known = view.harnesses.some((harness) => harness.id === assistant.harness);
+  const options = [...(known ? [] : [[assistant.harness, assistant.harness_name]]), ...view.harnesses.map((harness) => [harness.id, harness.name])];
+  const select = popup("Harness", options, assistant.harness, (harness) =>
+    invoke("set_harness", { bot: assistant.id, harness }).then(refresh).catch((error) => { toast(String(error)); redraw(); }));
+  return element("div", { className: "card" }, element("div", { className: "row" }, element("span", {}, "Runs on"), select));
+}
+
 function voiceCard(assistant) {
   if (!voiceList) {
     voiceList = [];
     invoke("voices").then((list) => { voiceList = list; redraw(); }).catch(() => {});
   }
-  const choose = (voice, speed) => invoke("set_voice", { bot: assistant.bot, voice, speed })
+  const choose = (voice, speed) => invoke("set_voice", { bot: assistant.id, voice, speed })
     .then(refresh).catch((error) => toast(String(error)));
   const voice = popup("Voice", [["", "System voice"], ...voiceList.map((name) => [name, name])], assistant.voice ?? "",
     (value) => choose(value || null, assistant.speed));
@@ -928,29 +859,21 @@ function group(id, title, done, label, ...body) {
 }
 
 function profileTab(assistant) {
-  const copy = element("button", { type: "button", className: "action" }, "Copy setup prompt");
-  copy.addEventListener("click", async () => {
-    try { toast(await invoke("copy_setup", { bot: assistant.bot })); } catch (error) { toast(String(error)); }
-  });
   const teach = element("button", { type: "button", className: "push wide" }, "Teach wake name…");
-  teach.addEventListener("click", () => openTeach(assistant, assistant.word));
+  teach.addEventListener("click", () => openTeach(assistant, assistant.name));
   const taught = assistant.has_word && !assistant.name_problem;
   return [
     element("div", { className: "who" }, photoButton(assistant), nameLine(assistant)),
-    ...origin(assistant),
     element("p", { className: "section" }, "Status"),
     statusCard(assistant),
+    element("p", { className: "section" }, "Harness"),
+    harnessCard(assistant),
     group("voice", "Configure voice", true, `${assistant.voice ?? "System voice"}, ${assistant.speed.toFixed(1)}x`, voiceCard(assistant)),
-    group("wake", "Configure wake", taught && assistant.wake_ready, "",
+    group("wake", "Configure wake", taught, "",
       element("div", { className: "card wake" },
-        row("Wake name", taught, "Taught", assistant.name_problem ? "Needs an alias" : "Not taught"),
-        row("Wake route", assistant.wake_ready, "Ready", "Not ready", wakeHint(assistant))),
-      ...(assistant.name === "Grok Bot" && !assistant.wake_ready ? [routineForm(assistant)] : []),
-      teach),
-    group("connect", "Connect", assistant.signed_in, "",
-      element("div", { className: "card connect" },
-        row("Plugin", assistant.signed_in, "Signed in", "Not connected")),
-      copy)];
+        row("Wake name", taught, "Taught", assistant.name_problem ? "Rename the bot" : "Not taught")),
+      ...(assistant.name_problem ? [element("p", { className: "muted note" }, assistant.name_problem)] : []),
+      teach)];
 }
 
 const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
@@ -959,19 +882,14 @@ function activityTab(assistant) {
   const items = historyOf(assistant).slice().reverse().map((exchange) => element("li", { className: "card activity" },
     element("p", { className: "muted time" }, clock.format(new Date(exchange.time * 1000))),
     ...(exchange.prompt ? [element("p", { className: "said" }, exchange.prompt)] : []),
-    element("p", { className: exchange.answer ? "answer" : "answer muted" }, exchange.answer || `Waiting for ${assistant.word}…`)));
+    element("p", { className: exchange.answer ? "answer" : "answer muted" }, exchange.answer || `Waiting for ${assistant.name}…`)));
   return items.length
     ? [element("ol", { className: "activity-list", ariaLabel: "Activity" }, ...items)]
-    : [element("p", { className: "tab-empty" }, `Prompts and replies with ${assistant.word} show up here`)];
-}
-
-// Crewdy has no tool yet for bots to share files, so the library is empty.
-function libraryTab(assistant) {
-  return [element("p", { className: "tab-empty" }, `Pages, files, and apps that ${assistant.word} makes show up here`)];
+    : [element("p", { className: "tab-empty" }, `Prompts and replies with ${assistant.name} show up here`)];
 }
 
 function renderDetails(assistant) {
-  const body = { Profile: profileTab, Activity: activityTab, Library: libraryTab }[detailsTab](assistant);
+  const body = { Profile: profileTab, Activity: activityTab }[detailsTab](assistant);
   const profile = document.getElementById("profile");
   keepFocus(profile, () => profile.replaceChildren(tabBar(), ...body));
 }
@@ -1000,13 +918,11 @@ function sheetStatus(text, tone = "") {
 
 function openTeach(assistant, name) {
   Object.assign(sheet, { assistant, name, running: false });
-  const same = (a, b) => a.toLowerCase() === b.toLowerCase();
   const say = `Say “${name}” after each tone, 5 times, in your normal voice.`;
-  const [title, text] = same(name, assistant.word)
+  // The name is also the wake word, so a rename saves only after the 5 takes.
+  const [title, text] = name.toLowerCase() === assistant.name.toLowerCase()
     ? [`Teach “${name}”`, `${say} Crewdy then wakes ${name} when it hears the name.`]
-    : same(name, assistant.host_name)
-      ? [`Use “${name}” again`, `${say} Crewdy then removes the alias “${assistant.word}”.`]
-      : [`Alias “${name}”`, `${say} Crewdy uses the alias after the 5 takes. The name on ${assistant.name} stays “${assistant.host_name}”.`];
+    : [`Rename to “${name}”`, `${say} Crewdy uses the new name after the 5 takes. Until then, the name stays “${assistant.name}”.`];
   document.getElementById("teach-title").textContent = title;
   document.getElementById("teach-text").textContent = text;
   drawTakes(0);
@@ -1026,7 +942,7 @@ async function runTeach() {
   drawTakes(1);
   sheetStatus("Get ready");
   try {
-    const name = await invoke("teach_wake_name", { bot: sheet.assistant.bot, name: sheet.name });
+    const name = await invoke("teach_wake_name", { bot: sheet.assistant.id, name: sheet.name });
     drawTakes(TAKES + 1);
     sheetStatus(`Crewdy now wakes ${name} when you say “${name}”`, "ok");
     start.textContent = "Done";
@@ -1058,131 +974,10 @@ document.getElementById("teach-start").addEventListener("click", runTeach);
 document.getElementById("teach-cancel").addEventListener("click", closeTeach);
 sheet.dialog.addEventListener("cancel", (event) => { event.preventDefault(); closeTeach(); });
 
-// Sync: connected bots say their names again. New bots wait here until the person imports them.
-const sync = { dialog: document.getElementById("sync"), unchecked: new Set() };
-
-function syncStatus(text, tone = "") {
-  const node = document.getElementById("sync-status");
-  node.textContent = text;
-  node.className = `status-line ${tone}`;
-}
-
-function chosenBots() {
-  return view.pending.filter((bot) => !sync.unchecked.has(bot.bot)).map((bot) => bot.bot);
-}
-
-function renderSyncButton() {
-  const count = chosenBots().length;
-  document.getElementById("sync-import").textContent = count ? `Import ${count}` : "Done";
-}
-
-function pendingRow(bot) {
-  const box = element("input", { type: "checkbox", checked: !sync.unchecked.has(bot.bot) });
-  box.addEventListener("change", () => {
-    if (box.checked) sync.unchecked.delete(bot.bot); else sync.unchecked.add(bot.bot);
-    renderSyncButton();
-  });
-  const icon = element("span", { className: "avatar" },
-    bot.picture ? element("img", { src: bot.picture, alt: "" }) : bot.name[0]);
-  icon.style.setProperty("--tint", tint(bot.bot));
-  const about = bot.problem
-    ? element("p", { className: "muted warn" }, `${bot.host}. Set an alias after import: ${bot.problem}`)
-    : element("p", { className: "muted" }, bot.host);
-  return element("li", {}, element("label", {}, box, icon,
-    element("span", { className: "text" }, element("p", { className: "name" }, bot.name), about)));
-}
-
-function renderSync() {
-  const rows = view.pending.map(pendingRow);
-  document.getElementById("sync-list").replaceChildren(...(rows.length ? rows
-    : [element("li", { className: "empty-list" }, "No new bots yet. Copy a setup prompt below, and paste it into a bot.")]));
-  document.getElementById("sync-hosts").replaceChildren(...view.hosts.map((host) => {
-    const copy = element("button", { type: "button", className: "push" }, `Copy ${host} prompt`);
-    copy.addEventListener("click", async () => {
-      try { syncStatus(await invoke("copy_join_setup", { host }), "ok"); } catch (error) { syncStatus(String(error), "no"); }
-    });
-    return copy;
-  }));
-  renderSyncButton();
-}
-
-async function openSync() {
-  sync.unchecked.clear();
-  renderSync();
-  if (!sync.dialog.open) sync.dialog.showModal();
-  syncStatus("Asking connected bots…");
-  try { syncStatus(await invoke("sync_bots")); } catch (error) { syncStatus(String(error), "no"); }
-}
-
-document.getElementById("sync-import").addEventListener("click", async () => {
-  const bots = chosenBots();
-  if (!bots.length) return sync.dialog.close();
-  try {
-    const count = await invoke("import_bots", { bots });
-    sync.dialog.close();
-    toast(count === 1 ? "Imported 1 bot" : `Imported ${count} bots`);
-    await refresh();
-  } catch (error) {
-    syncStatus(String(error), "no");
-  }
-});
-document.getElementById("sync-cancel").addEventListener("click", () => sync.dialog.close());
-
-// The avatar editor, under the avatar: a Crewdy bot shape, a generated image, or an uploaded photo.
-// Every choice becomes a 256 px PNG alias icon.
-const circle = (x, y, r) => `M${x - r} ${y}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0Z`;
-const star = (points, outer, inner) => Array.from({ length: points * 2 }, (_, i) => {
-  const r = i % 2 ? inner : outer;
-  const angle = (Math.PI * i) / points - Math.PI / 2;
-  return `${i ? "L" : "M"}${(50 + r * Math.cos(angle)).toFixed(1)} ${(52 + r * Math.sin(angle)).toFixed(1)}`;
-}).join("") + "Z";
-// Our own shapes in the Crewdy style: soft forms with two slanted eyes. eye is where the eyes sit.
-const BOT_SHAPES = [
-  { d: circle(50, 50, 32), eye: [50, 42] },
-  { d: "M50 16C68 16 80 38 80 58C80 76 68 84 50 84C32 84 20 76 20 58C20 38 32 16 50 16Z", eye: [50, 40] },
-  { d: "M30 22H70Q78 22 78 30V70Q78 78 70 78H30Q22 78 22 70V30Q22 22 30 22Z", eye: [50, 44], turn: -12 },
-  { d: "M30 32H70A18 18 0 0 1 70 68H30A18 18 0 0 1 30 32Z", eye: [54, 46], turn: -10 },
-  { d: "M50 14C56 24 80 46 80 62A30 30 0 0 1 20 62C20 46 44 24 50 14Z", eye: [50, 56] },
-  { d: "M50 20Q55 20 58 26L82 70Q86 80 74 80H26Q14 80 18 70L42 26Q45 20 50 20Z", eye: [50, 56] },
-  { d: "M50 16L80 33V67L50 84L20 67V33Z", eye: [50, 46], turn: 8 },
-  { d: "M50 14Q54 14 57 17L83 43Q86 46 86 50Q86 54 83 57L57 83Q54 86 50 86Q46 86 43 83L17 57Q14 54 14 50Q14 46 17 43L43 17Q46 14 50 14Z", eye: [50, 46] },
-  { d: circle(34, 58, 16) + circle(52, 42, 20) + circle(68, 58, 15) + circle(50, 64, 16), eye: [52, 44] },
-  { d: [[50, 32], [68, 50], [50, 68], [32, 50]].map(([x, y]) => circle(x, y, 17)).join("") + circle(50, 50, 18), eye: [50, 46] },
-  { d: star(6, 36, 24), eye: [50, 48] },
-  { d: "M30 40C30 22 52 18 60 30C66 38 80 36 80 52C80 72 60 82 44 80C28 78 30 58 30 40Z", eye: [56, 44] },
-];
-const BOT_COLORS = ["#ffffff", "#e62e78", "#ffba22", "#007ddf", "#9a6b45", "#e5484d", "#f07a2e", "#4cbf6b", "#3fb5a5", "#8b5cf6", "#8a8a8a"];
-const AVATAR_BACK = "#141414";
-const EYE = "#18171b";
-
-function drawBot(context, size, shape, color) {
-  const scale = size / 100;
-  context.save();
-  context.scale(scale, scale);
-  context.translate(50, 50);
-  context.rotate(((shape.turn ?? 0) * Math.PI) / 180);
-  context.translate(-50, -50);
-  context.fillStyle = color;
-  context.fill(new Path2D(shape.d));
-  context.fillStyle = EYE;
-  for (const dx of [-6, 6]) {
-    context.save();
-    context.translate(shape.eye[0] + dx, shape.eye[1]);
-    context.rotate(0.35);
-    context.beginPath();
-    context.roundRect(-2.4, -5.5, 4.8, 11, 2.4);
-    context.fill();
-    context.restore();
-  }
-  context.restore();
-}
-
+// The avatar editor, under the avatar: an uploaded photo, cropped to a 256 px PNG.
 const editor = {
   node: document.getElementById("avatar-editor"),
   assistant: null,
-  tab: "bot",
-  shape: 0,
-  color: 0,
   photo: null,
   zoom: 1,
   offset: { x: 0, y: 0 },
@@ -1190,15 +985,6 @@ const editor = {
 
 function canvasOf(size) {
   return Object.assign(document.createElement("canvas"), { width: size, height: size });
-}
-
-function botPng() {
-  const canvas = canvasOf(PHOTO_SIZE);
-  const context = canvas.getContext("2d");
-  context.fillStyle = AVATAR_BACK;
-  context.fillRect(0, 0, PHOTO_SIZE, PHOTO_SIZE);
-  drawBot(context, PHOTO_SIZE, BOT_SHAPES[editor.shape], BOT_COLORS[editor.color]);
-  return canvas;
 }
 
 // The photo fills the circle at zoom 1. Zoom and the drag offset move it inside the circle.
@@ -1222,21 +1008,15 @@ function photoPng() {
   return canvas;
 }
 
-function editorTab(id, label) {
-  const tab = element("button", { type: "button", role: "tab", ariaSelected: String(editor.tab === id) }, label);
-  tab.addEventListener("click", () => { editor.tab = id; renderEditor(); });
-  return tab;
-}
-
-function editorButton(label, run, primary = false, disabled = false) {
-  const button = element("button", { type: "button", className: primary ? "push default" : "push", disabled }, label);
+function editorButton(label, run, primary = false) {
+  const button = element("button", { type: "button", className: primary ? "push default" : "push" }, label);
   button.addEventListener("click", run);
   return button;
 }
 
 async function saveAvatar(canvas) {
   try {
-    await invoke("set_alias_icon", { bot: editor.assistant.bot, png: canvas.toDataURL("image/png").split(",")[1] });
+    await invoke("set_avatar", { bot: editor.assistant.id, png: canvas.toDataURL("image/png").split(",")[1] });
     closeEditor();
     await refresh();
   } catch (error) {
@@ -1244,31 +1024,7 @@ async function saveAvatar(canvas) {
   }
 }
 
-function botTab() {
-  const shapes = BOT_SHAPES.map((shape, index) => {
-    const canvas = canvasOf(88);
-    drawBot(canvas.getContext("2d"), 88, shape, BOT_COLORS[editor.color]);
-    const button = element("button", { type: "button", className: "shape", ariaLabel: `Shape ${index + 1}`, ariaPressed: String(index === editor.shape) }, canvas);
-    button.addEventListener("click", () => { editor.shape = index; renderEditor(); });
-    return button;
-  });
-  const colors = BOT_COLORS.map((color, index) => {
-    const button = element("button", { type: "button", className: "swatch", ariaLabel: `Colour ${color}`, ariaPressed: String(index === editor.color) });
-    button.style.setProperty("--swatch", color);
-    button.addEventListener("click", () => { editor.color = index; renderEditor(); });
-    return button;
-  });
-  return [element("div", { className: "shapes" }, ...shapes), element("div", { className: "swatches" }, ...colors),
-    element("div", { className: "editor-buttons" }, editorButton("Cancel", closeEditor), editorButton("Set Avatar", () => saveAvatar(botPng()), true))];
-}
-
-function generateTab() {
-  const text = element("textarea", { placeholder: "Describe your avatar…", rows: 6, disabled: true });
-  return [text, element("p", { className: "muted note" }, "Image generation is not set up in this build of Crewdy."),
-    element("div", { className: "editor-buttons" }, editorButton("Generate", () => {}, true, true))];
-}
-
-function uploadTab() {
+function uploadBody() {
   if (!editor.photo) {
     return [element("div", { className: "drop" }, element("p", { className: "muted" }, "PNG, JPEG, GIF, or WebP"),
       editorButton("Choose Image…", chooseFile, true))];
@@ -1297,19 +1053,16 @@ function uploadTab() {
       editorButton("Set Avatar", () => saveAvatar(photoPng()), true))];
 }
 
-const EDITOR_TABS = { bot: botTab, generate: generateTab, upload: uploadTab };
-
 function renderEditor() {
-  const reset = element("button", { type: "button", className: "reset", disabled: !editor.assistant.alias_icon }, "Reset");
-  reset.addEventListener("click", async () => { await removeAliasIcon(editor.assistant); closeEditor(); });
+  const reset = element("button", { type: "button", className: "reset", disabled: !editor.assistant.avatar }, "Reset");
+  reset.addEventListener("click", async () => { await removeAvatar(editor.assistant); closeEditor(); });
   editor.node.replaceChildren(
-    element("div", { className: "editor-tabs", role: "tablist", ariaLabel: "Avatar" },
-      editorTab("bot", "Bot"), editorTab("generate", "Generate"), editorTab("upload", "Upload"), reset),
-    element("div", { className: "editor-body" }, ...EDITOR_TABS[editor.tab]()));
+    element("div", { className: "editor-head" }, element("p", { className: "editor-title" }, "Avatar"), reset),
+    element("div", { className: "editor-body" }, ...uploadBody()));
 }
 
-function openEditor(assistant, tab = "bot") {
-  Object.assign(editor, { assistant, tab });
+function openEditor(assistant) {
+  editor.assistant = assistant;
   renderEditor();
   editor.node.hidden = false;
   const box = document.querySelector(".photo").getBoundingClientRect();
@@ -1317,7 +1070,7 @@ function openEditor(assistant, tab = "bot") {
   editor.node.style.left = `${Math.min(window.innerWidth - width - 8, Math.max(8, box.left + box.width / 2 - width / 2))}px`;
   // A short window keeps the whole editor on screen, even if it covers the avatar.
   editor.node.style.top = `${Math.max(8, Math.min(box.bottom + 10, window.innerHeight - editor.node.offsetHeight - 8))}px`;
-  editor.node.querySelector("[aria-selected=true]").focus();
+  editor.node.querySelector(".editor-body button").focus();
 }
 
 function closeEditor() {
@@ -1331,17 +1084,12 @@ function chooseFile() {
   input.click();
 }
 
-// The context menu item opens the editor on Upload.
-function chooseImage(assistant) {
-  openEditor(assistant, "upload");
-}
-
 document.getElementById("image-file").addEventListener("change", async (event) => {
   const [file] = event.target.files;
   if (!file) return;
   try {
     editor.photo = { name: file.name, bitmap: await createImageBitmap(file) };
-    Object.assign(editor, { zoom: 1, offset: { x: 0, y: 0 }, tab: "upload" });
+    Object.assign(editor, { zoom: 1, offset: { x: 0, y: 0 } });
     renderEditor();
   } catch {
     toast("Crewdy cannot read this image");
@@ -1352,8 +1100,8 @@ document.addEventListener("pointerdown", (event) => {
 });
 editor.node.addEventListener("keydown", (event) => { if (event.key === "Escape") { event.stopPropagation(); closeEditor(); } });
 
-async function removeAliasIcon(assistant) {
-  try { await invoke("remove_alias_icon", { bot: assistant.bot }); await refresh(); } catch (error) { toast(String(error)); }
+async function removeAvatar(assistant) {
+  try { await invoke("remove_avatar", { bot: assistant.id }); await refresh(); } catch (error) { toast(String(error)); }
 }
 
 // Right-click a bot in the sidebar for the native macOS menu, as in Finder.
@@ -1367,7 +1115,6 @@ const MENU_ICONS = {
   name: "M12.5 4.5l3 3L7 16H4v-3z",
   image: "M4 6h16v12H4zM4 15l4-4 4 4 3-3 5 5M15 9.5h.01",
   wake: "M12 4v9M8 9v4a4 4 0 0 0 8 0V9M12 17v3",
-  undo: "M9 7 4 12l5 5M4 12h11a5 5 0 0 1 0 10h-2",
   hide: "M3 3l18 18M10.6 6.1A9 9 0 0 1 21 12a13 13 0 0 1-2.2 2.9M6.6 6.6A13 13 0 0 0 3 12s3.5 6 9 6a8 8 0 0 0 4.2-1.2M9.9 9.9a3 3 0 0 0 4.2 4.2",
   show: "M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
   swap: "M7 7h13l-3-3M17 17H4l3 3",
@@ -1395,8 +1142,8 @@ function botMenu(event, assistant) {
   event.preventDefault();
   hideHoverCard();
   const run = (action) => async () => { closeBotMenu(); await action(); };
-  const call = (command, args) => () => invoke(command, { bot: assistant.bot, ...args }).then(refresh).catch((error) => toast(String(error)));
-  const onPage = (action) => async () => { await openPage(assistant.bot); action(); };
+  const call = (command, args) => () => invoke(command, { bot: assistant.id, ...args }).then(refresh).catch((error) => toast(String(error)));
+  const onPage = (action) => async () => { await openPage(assistant.id); action(); };
   const groups = [
     [
       assistant.primary ? null : assistant.pinned
@@ -1407,13 +1154,12 @@ function botMenu(event, assistant) {
         ? ["read", "Mark as Read", call("set_unread", { unread: false })]
         : ["unread", "Mark as Unread", call("set_unread", { unread: true })],
     ],
-    [["copy", "Copy conversation ID", () => copyText(assistant.bot).then((copied) => copied && toast("Conversation ID copied"))]],
+    [["copy", "Copy Bot ID", () => copyText(assistant.id).then((copied) => copied && toast("Bot ID copied"))]],
     [
-      ["name", "Set Alias Name…", onPage(() => startRename(assistant))],
-      ["image", "Set Alias Icon…", onPage(() => chooseImage(assistant))],
-      ["wake", "Teach Wake Name…", onPage(() => openTeach(assistant, assistant.word))],
-      assistant.alias_name ? ["undo", "Use Original Name…", onPage(() => openTeach(assistant, assistant.host_name))] : null,
-      assistant.alias_icon ? ["image", "Remove Alias Icon", () => removeAliasIcon(assistant)] : null,
+      ["name", "Rename…", onPage(() => startRename(assistant))],
+      ["image", "Set Avatar…", onPage(() => openEditor(assistant))],
+      ["wake", "Teach Wake Name…", onPage(() => openTeach(assistant, assistant.name))],
+      assistant.avatar ? ["image", "Remove Avatar", () => removeAvatar(assistant)] : null,
     ],
     [
       assistant.hidden
@@ -1465,12 +1211,12 @@ function confirmSheet(title, text, ok) {
 }
 
 async function confirmDelete(assistant) {
-  const yes = await confirmSheet(`Delete ${assistant.word}?`,
-    `Crewdy removes ${assistant.word}, its wake name, icons, and chat from this computer. The bot stays on ${assistant.name}. You cannot undo this.`, "Delete");
+  const yes = await confirmSheet(`Delete ${assistant.name}?`,
+    `Crewdy removes ${assistant.name}, its wake name, avatar, and chat from this computer. You cannot undo this.`, "Delete");
   if (!yes) return;
   try {
-    await invoke("delete_bot", { bot: assistant.bot });
-    toast(`${assistant.word} deleted`);
+    await invoke("delete_bot", { bot: assistant.id });
+    toast(`${assistant.name} deleted`);
     await refresh();
   } catch (error) {
     toast(String(error));
@@ -1480,9 +1226,9 @@ async function confirmDelete(assistant) {
 function choosePrimary(current) {
   openPalette({
     placeholder: "Choose the new primary bot",
-    entries: () => view.setup.assistants.filter((a) => a.bot !== current.bot).map((assistant) => ({
-      label: assistant.word, hint: hostLine(assistant), lead: avatar(assistant, "small"),
-      run: () => invoke("set_primary", { bot: assistant.bot }).then(refresh).catch((error) => toast(String(error))) })),
+    entries: () => view.bots.filter((a) => a.id !== current.id).map((assistant) => ({
+      label: assistant.name, hint: assistant.harness_name, lead: avatar(assistant, "small"),
+      run: () => invoke("set_primary", { bot: assistant.id }).then(refresh).catch((error) => toast(String(error))) })),
   });
 }
 
@@ -1508,10 +1254,10 @@ function renderListenPill() {
 
 function redraw() {
   renderListenPill();
-  if (sync.dialog.open) renderSync();
+  if (setupSheet.open) renderSetup();
   // A rename in progress keeps its text box until the person ends it.
   if (document.querySelector(".rename-box")) return renderSidebar();
-  const assistant = view.setup.assistants.find((a) => a.bot === view.page);
+  const assistant = view.bots.find((a) => a.id === view.page);
   renderSidebar();
   // With no bot open, the page shows the welcome, and the details panel has nothing to show.
   document.body.classList.toggle("no-bot", !assistant);
@@ -1664,7 +1410,7 @@ window.addEventListener("resize", applyWidths);
 
 function openBot(index) {
   const assistant = sidebarBots()[index];
-  if (assistant) openPage(assistant.bot);
+  if (assistant) openPage(assistant.id);
 }
 
 // The same commands come from the macOS menu bar, the keyboard, and the top bar.
@@ -1673,14 +1419,10 @@ const COMMANDS = {
   forward: goForward,
   "toggle-sidebar": () => setCollapsed("sidebar", !isCollapsed("sidebar")),
   "toggle-details": () => setCollapsed("details", !isCollapsed("details")),
-  sync: openSync,
-  setup: () => invoke("open_setup"),
+  setup: openSetup,
   quit: () => invoke("quit_app"),
-  "add-bot": openAddBot,
+  "add-bot": () => openAddBot(),
   settings: () => openSettings(),
-  "log-in": () => openSignIn("log-in"),
-  "sign-up": () => openSignIn("sign-up"),
-  "log-out": logOut,
   help: () => invoke("open_link", { name: "help" }).catch((error) => toast(String(error))),
   feedback: () => invoke("open_link", { name: "feedback" }).catch((error) => toast(String(error))),
   shortcuts: openShortcuts,
@@ -1697,37 +1439,13 @@ const COMMANDS = {
 };
 
 // The corner menu. Arrow keys move through it, Right opens Support, and Escape or a click outside closes it.
-const account = {
-  button: document.getElementById("account"),
-  menu: document.getElementById("account-menu"),
+const corner = {
+  button: document.getElementById("corner"),
+  menu: document.getElementById("corner-menu"),
   support: document.getElementById("support-menu"),
   supportItem: document.getElementById("support-item"),
 };
 const menuItems = (menu) => [...menu.querySelectorAll("[role=menuitem]")].filter((item) => !item.hidden);
-
-// The person, as in the Claude and Codex apps: their picture, else their initials.
-const PERSON = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="7.5" r="3"/><path d="M4.5 16c1-2.6 3-4 5.5-4s4.5 1.4 5.5 4"/></svg>';
-
-function initials(name) {
-  const words = name.split(/[\s._-]+/).filter(Boolean);
-  const letters = words.length > 1 ? words[0][0] + words.at(-1)[0] : (words[0] ?? "").slice(0, 2);
-  return letters.toUpperCase();
-}
-
-function renderAccount() {
-  const signed = auth.view?.signed_in;
-  const name = signed ? auth.view.display_name || auth.view.email.split("@")[0] : "Not logged in";
-  for (const node of document.querySelectorAll(".avatar.me")) {
-    node.classList.toggle("initials", Boolean(signed && !auth.view.picture));
-    node.style.setProperty("--tint", signed ? tint(auth.view.email) : "");
-    if (signed && auth.view.picture) node.replaceChildren(element("img", { src: auth.view.picture, alt: "" }));
-    else if (signed) node.replaceChildren(initials(name));
-    else node.innerHTML = PERSON;
-  }
-  document.getElementById("menu-name").textContent = name;
-  document.getElementById("menu-email").textContent = signed ? auth.view.email : "Log in to keep your crew";
-  account.button.title = signed ? `${name} (${auth.view.email})` : "Account menu";
-}
 
 function crewSize(count) {
   if (!count) return "No bots in your crew yet";
@@ -1735,47 +1453,44 @@ function crewSize(count) {
 }
 
 function closeSupport(focusItem) {
-  account.support.hidden = true;
-  account.supportItem.setAttribute("aria-expanded", "false");
-  if (focusItem) account.supportItem.focus();
+  corner.support.hidden = true;
+  corner.supportItem.setAttribute("aria-expanded", "false");
+  if (focusItem) corner.supportItem.focus();
 }
 
 function openSupport(focusFirst) {
-  const box = account.supportItem.getBoundingClientRect();
-  account.support.hidden = false;
-  const width = account.support.offsetWidth;
+  const box = corner.supportItem.getBoundingClientRect();
+  corner.support.hidden = false;
+  const width = corner.support.offsetWidth;
   const left = box.right + 4 + width < window.innerWidth ? box.right + 4 : box.left - width - 4;
-  account.support.style.left = `${Math.max(8, left)}px`;
-  account.support.style.top = `${Math.min(box.top - 6, window.innerHeight - account.support.offsetHeight - 8)}px`;
-  account.supportItem.setAttribute("aria-expanded", "true");
-  if (focusFirst) menuItems(account.support)[0].focus();
+  corner.support.style.left = `${Math.max(8, left)}px`;
+  corner.support.style.top = `${Math.min(box.top - 6, window.innerHeight - corner.support.offsetHeight - 8)}px`;
+  corner.supportItem.setAttribute("aria-expanded", "true");
+  if (focusFirst) menuItems(corner.support)[0].focus();
 }
 
 function closeMenu(focusButton) {
   closeSupport(false);
-  account.menu.hidden = true;
-  account.button.setAttribute("aria-expanded", "false");
-  if (focusButton) account.button.focus();
+  corner.menu.hidden = true;
+  corner.button.setAttribute("aria-expanded", "false");
+  if (focusButton) corner.button.focus();
 }
 
 function openMenu() {
-  const box = account.button.getBoundingClientRect();
-  account.menu.style.left = `${Math.max(8, box.left)}px`;
-  account.menu.style.bottom = `${window.innerHeight - box.top + 6}px`;
-  for (const item of account.menu.querySelectorAll("[data-signed]")) {
-    item.hidden = (item.dataset.signed === "in") !== Boolean(auth.view?.signed_in);
-  }
-  account.menu.hidden = false;
-  account.button.setAttribute("aria-expanded", "true");
-  menuItems(account.menu)[0].focus();
+  const box = corner.button.getBoundingClientRect();
+  corner.menu.style.left = `${Math.max(8, box.left)}px`;
+  corner.menu.style.bottom = `${window.innerHeight - box.top + 6}px`;
+  corner.menu.hidden = false;
+  corner.button.setAttribute("aria-expanded", "true");
+  menuItems(corner.menu)[0].focus();
 }
 
-account.button.addEventListener("click", () => (account.menu.hidden ? openMenu() : closeMenu(false)));
-for (const menu of [account.menu, account.support]) {
+corner.button.addEventListener("click", () => (corner.menu.hidden ? openMenu() : closeMenu(false)));
+for (const menu of [corner.menu, corner.support]) {
   menu.addEventListener("click", (event) => {
     const item = event.target.closest("[role=menuitem]");
     if (!item) return;
-    if (item === account.supportItem) return account.support.hidden ? openSupport(true) : closeSupport(true);
+    if (item === corner.supportItem) return corner.support.hidden ? openSupport(true) : closeSupport(true);
     closeMenu(false);
     COMMANDS[item.dataset.command]();
   });
@@ -1786,13 +1501,13 @@ for (const menu of [account.menu, account.support]) {
     if (step) {
       event.preventDefault();
       items[(index + step + items.length) % items.length].focus();
-    } else if (event.key === "ArrowRight" && document.activeElement === account.supportItem) {
+    } else if (event.key === "ArrowRight" && document.activeElement === corner.supportItem) {
       event.preventDefault();
       openSupport(true);
-    } else if (event.key === "ArrowLeft" && menu === account.support) {
+    } else if (event.key === "ArrowLeft" && menu === corner.support) {
       event.preventDefault();
       closeSupport(true);
-    } else if (event.key === "Escape" && menu === account.support) {
+    } else if (event.key === "Escape" && menu === corner.support) {
       event.preventDefault();
       closeSupport(true);
     } else if (event.key === "Escape" || event.key === "Tab") {
@@ -1802,249 +1517,87 @@ for (const menu of [account.menu, account.support]) {
   });
 }
 // Support opens on hover, as a macOS submenu does. Another item closes it.
-account.menu.addEventListener("pointerover", (event) => {
+corner.menu.addEventListener("pointerover", (event) => {
   const item = event.target.closest("[role=menuitem]");
   if (!item) return;
-  if (item === account.supportItem) { if (account.support.hidden) openSupport(false); } else closeSupport(false);
+  if (item === corner.supportItem) { if (corner.support.hidden) openSupport(false); } else closeSupport(false);
 });
 document.addEventListener("pointerdown", (event) => {
-  const inside = [account.menu, account.support, account.button].some((node) => node.contains(event.target));
-  if (!account.menu.hidden && !inside) closeMenu(false);
+  const inside = [corner.menu, corner.support, corner.button].some((node) => node.contains(event.target));
+  if (!corner.menu.hidden && !inside) closeMenu(false);
 });
 for (const kbd of document.querySelectorAll("kbd[data-mac]")) kbd.textContent = MAC ? kbd.dataset.mac : "";
 
-// Add Bot: first the host, then the setup prompt, then the bots that answered.
-const add = { dialog: document.getElementById("add-bot"), step: 1, host: null, known: new Set() };
-
-function addStatus(text, tone = "") {
-  const node = document.getElementById("add-status");
-  node.textContent = text;
-  node.className = `status-line ${tone}`;
-}
-
-// What to do on each host. One setup prompt goes into every bot that the person wants there.
-const HOST_GUIDES = {
-  Dot: {
-    site: "ChatGPT",
-    url: "https://chatgpt.com/",
-    steps: [
-      ["Add the Crewdy plugin once", "In ChatGPT, open Plugins, then +, then Add custom MCP server. Use the server URL and OAuth. Sign in with the pairing code from the prompt."],
-      ["Paste the prompt into each Dot", "Attach Crewdy to the chat first, so Dot can use it."],
-    ],
-  },
-  "Grok Bot": {
-    site: "Grok",
-    url: "https://grok.com/",
-    steps: [
-      ["Paste the prompt into each Grok bot", "The first bot asks you to sign in. Enter the pairing code from the prompt."],
-      ["Keep each routine link", "Each bot makes a routine. After import, paste its webhook URL and key under Configure wake."],
-    ],
-  },
+// Add Bot: a name, which is also the wake word, and a harness. Then Teach wake name opens for the new bot.
+const add = {
+  dialog: document.getElementById("add-bot"),
+  name: document.getElementById("add-name"),
+  harness: document.getElementById("add-harness"),
+  error: document.getElementById("add-error"),
+  submit: document.getElementById("add-submit"),
 };
 
-const HOST_NOTES = { Dot: "In ChatGPT. Dot wakes at once when you speak.", "Grok Bot": "In Grok. Grok Bot wakes by a routine that you set up once." };
-
-function renderAddBot() {
-  const step = (number, title, text) => {
-    document.getElementById("add-step").textContent = `Step ${number} of 3`;
-    document.getElementById("add-title").textContent = title;
-    document.getElementById("add-text").textContent = text;
-  };
-  const next = document.getElementById("add-next");
-  const back = document.getElementById("add-back");
-  back.textContent = add.step === 1 ? "Cancel" : "Back";
-  if (add.step === 1) {
-    step(1, "Choose a provider", "Crewdy sends your prompts to a bot on this provider.");
-    const choices = [...view.hosts, "Meta Muse"].map((host) => {
-      const supported = view.hosts.includes(host);
-      const input = element("input", { type: "radio", name: "provider", value: host, checked: host === add.host, disabled: !supported });
-      input.addEventListener("change", () => { add.host = host; next.disabled = false; });
-      return element("label", { className: "choice" }, input,
-        element("span", { className: "text" }, element("p", { className: "name" }, host),
-          element("p", { className: "muted" }, supported ? HOST_NOTES[host] : "Not supported yet")));
-    });
-    document.getElementById("add-body").replaceChildren(element("div", { className: "choices", role: "radiogroup", ariaLabel: "Provider" }, ...choices));
-    next.textContent = "Continue";
-    next.disabled = !add.host;
-  } else if (add.step === 2) {
-    step(2, `Connect your bots on ${add.host}`, `Copy the setup prompt, then paste it into a chat with each bot that you want on ${add.host}. The prompt works for 15 minutes.`);
-    const guide = HOST_GUIDES[add.host];
-    const copy = element("button", { type: "button", className: "push default" }, "Copy Setup Prompt");
-    copy.addEventListener("click", async () => {
-      try { addStatus(await invoke("copy_join_setup", { host: add.host }), "ok"); next.disabled = false; } catch (error) { addStatus(String(error), "no"); }
-    });
-    const buttons = [copy];
-    if (guide) {
-      const open = element("button", { type: "button", className: "push" }, `Open ${guide.site}`);
-      open.addEventListener("click", () => invoke("open_url", { url: guide.url }).catch((error) => addStatus(String(error), "no")));
-      buttons.push(open);
-    }
-    if (add.host === "Dot") {
-      const server = element("button", { type: "button", className: "push" }, "Copy Server URL");
-      server.addEventListener("click", async () => {
-        try { addStatus(await invoke("copy_server_url"), "ok"); } catch (error) { addStatus(String(error), "no"); }
-      });
-      buttons.push(server);
-    }
-    const steps = [["Copy the setup prompt", "It works for 15 minutes, for every bot that you want."], ...(guide?.steps ?? [])];
-    document.getElementById("add-body").replaceChildren(
-      element("ol", { className: "welcome-steps" }, ...steps.map(([title, text]) =>
-        element("li", {}, element("span", { className: "step-title" }, title), element("span", { className: "muted" }, text)))),
-      element("div", { className: "add-buttons" }, ...buttons));
-    next.textContent = "Continue";
-    next.disabled = true;
-  } else {
-    step(3, "Import your bots", "Each bot shows here when it answers the setup prompt. Keep this open until all of them show.");
-    const fresh = view.pending.filter((bot) => bot.host === add.host && !add.known.has(bot.bot));
-    document.getElementById("add-body").replaceChildren(element("ul", { className: "sync-list" },
-      ...fresh.map(pendingRow),
-      element("li", { className: "empty-list waiting" }, fresh.length ? `Waiting for more bots on ${add.host}…` : `Waiting for your bots on ${add.host}…`)));
-    next.textContent = fresh.length ? `Import ${fresh.length}` : "Done";
-    next.disabled = false;
-  }
-}
-
-// Crewdy cannot connect an app itself: each host keeps its own app connections, so the sheet opens the host settings.
-const APP_HOSTS = [
-  { name: "Dot", site: "ChatGPT", url: "https://chatgpt.com/#settings/Connectors" },
-  { name: "Grok Bot", site: "Grok", url: "https://grok.com/", action: "Open Grok" },
-];
-const APPS_PROMPT = "Which apps and connectors can you use now? List them by name, and tell me how to connect one more.";
-
-function openConnect() {
-  const sections = APP_HOSTS.map((host) => {
-    const bots = view.setup.assistants.filter((assistant) => assistant.name === host.name);
-    const open = element("button", { type: "button", className: "push" }, host.action ?? `Open ${host.site} Settings`);
-    open.addEventListener("click", () => invoke("open_url", { url: host.url }).catch((error) => toast(String(error))));
-    const rows = bots.map((assistant) => {
-      const ask = element("button", { type: "button", className: "push small" }, "Ask Which Apps");
-      ask.addEventListener("click", async () => {
-        document.getElementById("connect").close();
-        await openPage(assistant.bot);
-        await send(assistant, APPS_PROMPT);
-      });
-      return element("li", {}, avatar(assistant, "small"), element("span", { className: "name" }, assistant.word), ask);
-    });
-    return element("section", { className: "connect-host" },
-      element("div", { className: "connect-host-head" },
-        element("div", {}, element("p", { className: "name" }, host.site), element("p", { className: "muted" }, "Connect apps there, then ask a bot.")),
-        open),
-      rows.length ? element("ul", { className: "connect-bots" }, ...rows) : element("p", { className: "muted empty-list" }, `No ${host.name} bots yet.`));
-  });
-  document.getElementById("connect-body").replaceChildren(...sections);
-  document.getElementById("connect").showModal();
+function addError(text) {
+  add.error.textContent = text;
+  add.error.hidden = !text;
+  add.name.setAttribute("aria-invalid", String(Boolean(text)));
 }
 
 function openAddBot() {
-  Object.assign(add, { step: 1, host: null, known: new Set(view.pending.map((bot) => bot.bot)) });
-  sync.unchecked.clear();
-  addStatus("");
-  renderAddBot();
+  if (!view || add.dialog.open) return;
+  add.name.value = "";
+  add.harness.replaceChildren(...view.harnesses.map((harness) => element("option", { value: harness.id }, harness.name)));
+  add.submit.disabled = false;
+  addError("");
+  const ideas = wakeIdeas(null);
+  add.name.placeholder = ideas[0] ? `For example, ${ideas[0]}` : "";
+  drawIdeas(document.getElementById("add-ideas"), null, (name) => { add.name.value = name; addError(""); add.name.focus(); });
   add.dialog.showModal();
+  add.name.focus();
 }
 
-document.getElementById("add-next").addEventListener("click", async () => {
-  if (add.step < 3) {
-    add.step += 1;
-    addStatus("");
-    return renderAddBot();
-  }
-  const bots = view.pending.filter((bot) => bot.host === add.host && !add.known.has(bot.bot) && !sync.unchecked.has(bot.bot)).map((bot) => bot.bot);
-  if (!bots.length) return add.dialog.close();
+async function submitAddBot() {
+  const name = add.name.value.trim();
+  if (!name) return addError("Type a name for the bot");
+  add.submit.disabled = true;
   try {
-    const count = await invoke("import_bots", { bots });
+    const id = await invoke("add_bot", { name, harness: add.harness.value });
     add.dialog.close();
-    toast(count === 1 ? "Imported 1 bot" : `Imported ${count} bots`);
-    await refresh();
+    await openPage(id);
+    const assistant = view.bots.find((a) => a.id === id);
+    if (assistant) openTeach(assistant, assistant.name);
   } catch (error) {
-    addStatus(String(error), "no");
-  }
-});
-document.getElementById("add-back").addEventListener("click", () => {
-  if (add.step === 1) return add.dialog.close();
-  add.step -= 1;
-  addStatus("");
-  renderAddBot();
-});
-
-// Accounts. Crewdy keeps the session in the system keychain. The page sees only the email and plan.
-const auth = { view: null, dialog: document.getElementById("sign-in"), mode: "log-in" };
-
-async function loadAccount() {
-  try { auth.view = await invoke("account_view"); } catch { auth.view = null; }
-  renderAccount();
-  if (settingsSheet.dialog.open) renderSettings();
-}
-
-function authStatus(text, tone = "") {
-  const node = document.getElementById("auth-status");
-  node.textContent = text;
-  node.className = `status-line ${tone}`;
-}
-
-function renderSignIn() {
-  const signUp = auth.mode === "sign-up";
-  const ready = auth.view?.configured;
-  for (const tab of auth.dialog.querySelectorAll("[data-mode]")) tab.setAttribute("aria-selected", String(tab.dataset.mode === auth.mode));
-  document.getElementById("auth-title").textContent = signUp ? "Create your Crewdy account" : "Log in to Crewdy";
-  document.getElementById("auth-text").textContent = ready
-    ? "Your account keeps your bot list, so a new computer gets the same crew. Prompts and replies stay on this computer."
-    : "Accounts are not set up in this build of Crewdy. Crewdy works with no account.";
-  document.getElementById("auth-submit").textContent = signUp ? "Sign Up" : "Log In";
-  document.getElementById("auth-password").autocomplete = signUp ? "new-password" : "current-password";
-  for (const control of auth.dialog.querySelectorAll("input, #auth-submit, #auth-link, [data-provider]")) control.disabled = !ready;
-}
-
-async function openSignIn(mode) {
-  auth.mode = mode;
-  authStatus("");
-  renderSignIn();
-  auth.dialog.showModal();
-  await loadAccount();
-  renderSignIn();
-}
-
-async function authRun(command, args, busy) {
-  authStatus(busy);
-  try {
-    const message = await invoke(command, args);
-    await loadAccount();
-    if (auth.view?.signed_in) { auth.dialog.close(); toast(message); } else authStatus(message, "ok");
-  } catch (error) {
-    authStatus(String(error), "no");
+    addError(String(error));
+    add.name.focus();
+  } finally {
+    add.submit.disabled = false;
   }
 }
 
-const authEmail = () => document.getElementById("auth-email").value.trim();
-for (const tab of auth.dialog.querySelectorAll("[data-mode]")) {
-  tab.addEventListener("click", () => { auth.mode = tab.dataset.mode; authStatus(""); renderSignIn(); });
-}
-document.getElementById("auth-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const password = document.getElementById("auth-password").value;
-  authRun(auth.mode === "sign-up" ? "sign_up" : "log_in", { email: authEmail(), password }, auth.mode === "sign-up" ? "Creating your account…" : "Logging in…");
-});
-document.getElementById("auth-link").addEventListener("click", () => {
-  if (!document.getElementById("auth-email").reportValidity()) return;
-  authRun("magic_link", { email: authEmail() }, "Sending the link…");
-});
-for (const button of auth.dialog.querySelectorAll("[data-provider]")) {
-  button.addEventListener("click", () => authRun("sign_in_with", { provider: button.dataset.provider }, "Opening your browser…"));
-}
-document.getElementById("auth-cancel").addEventListener("click", () => auth.dialog.close());
+document.getElementById("add-form").addEventListener("submit", (event) => { event.preventDefault(); submitAddBot(); });
+document.getElementById("add-cancel").addEventListener("click", () => add.dialog.close());
+add.name.addEventListener("input", () => addError(""));
 
-async function logOut() {
-  try { await invoke("log_out"); await loadAccount(); toast("You are logged out"); } catch (error) { toast(String(error)); }
+// Setup Checklist: what Crewdy needs before a wake name works.
+const setupSheet = document.getElementById("setup");
+
+function renderSetup() {
+  const taught = view.bots.filter((a) => a.has_word && !a.name_problem).length;
+  const words = view.bots.length > 0 && taught === view.bots.length;
+  document.getElementById("setup-list").replaceChildren(
+    row("Speech models", view.models, "Installed", "Not installed", "Run ./scripts/fetch-models.sh, then open Crewdy again."),
+    row("Voice print", view.voice, "Ready", "Not made", "Teach a wake name. Crewdy makes the voice print from the takes."),
+    row("Wake names", words, "Taught", view.bots.length ? `${taught} of ${view.bots.length} taught` : "No bots yet", "Teach the wake name of each bot."));
 }
 
-listen("account", async () => {
-  await loadAccount();
-  if (auth.dialog.open && auth.view?.signed_in) { auth.dialog.close(); toast("You are logged in"); }
-});
-listen("account-error", (event) => { if (auth.dialog.open) authStatus(String(event.payload), "no"); else toast(String(event.payload)); });
+function openSetup() {
+  if (!view) return;
+  renderSetup();
+  if (!setupSheet.open) setupSheet.showModal();
+}
 
 // Settings, in the sections that the Claude, Codex, and Grok desktop apps use and that apply to Crewdy.
-const SECTIONS = ["General", "Appearance", "Voice", "Listening", "Account", "Privacy"];
+const SECTIONS = ["General", "Appearance", "Voice", "Listening", "Privacy"];
 const settingsSheet = { dialog: document.getElementById("settings"), section: "General", values: null };
 
 function toggle(label, key, hint = "") {
@@ -2102,20 +1655,8 @@ const SECTION_BODY = {
     toggle("Listen for wake names", "listening", "Off: Crewdy does not use the microphone."),
     toggle("Play the wake sound", "wake_sound", "A short tone when Crewdy hears a wake name."),
   ],
-  Account: () => {
-    const account = auth.view;
-    if (!account?.configured) return [element("p", { className: "muted" }, "Accounts are not set up in this build of Crewdy. Crewdy works with no account.")];
-    if (!account.signed_in) {
-      return [element("p", { className: "muted" }, "Log in to keep your bot list in your account. Prompts and replies stay on this computer."),
-        element("div", { className: "buttons left" }, action("Sign Up…", () => openSignIn("sign-up")), action("Log In…", () => openSignIn("log-in"), "default"))];
-    }
-    return [setting("Email", element("span", { className: "muted" }, account.email ?? "")),
-      setting("Plan", element("span", { className: "muted" }, account.plan ? account.plan[0].toUpperCase() + account.plan.slice(1) : "Free")),
-      setting("Bot list", element("span", { className: "muted" }, "Synced"), "Names, aliases, and voices. Not prompts or replies."),
-      element("div", { className: "buttons left" }, action("Log Out", logOut))];
-  },
   Privacy: () => [
-    element("p", { className: "muted" }, "Crewdy listens on this computer. Only the text of a prompt goes to your bot."),
+    element("p", { className: "muted" }, "Crewdy listens on this computer. Only the text of a prompt goes to the harness of your bot."),
     setting("Activity", clearButton(), "The prompts and replies that Crewdy keeps since it started."),
     setting("Privacy policy", action("Open", () => invoke("open_link", { name: "privacy" }))),
   ],
@@ -2167,13 +1708,12 @@ async function openSettings(section) {
   settingsStatus("");
   renderSettings();
   if (!settingsSheet.dialog.open) settingsSheet.dialog.showModal();
-  loadAccount();
 }
 
 // Keyboard Shortcuts and About.
 // The sheet lists the same KEYS that the keyboard handler uses, so the two never differ.
 const SHORTCUT_COLUMNS = [
-  [["Essentials", [["Go to a bot or command", ["palette"]], ["Add bot", ["add-bot"]], ["Go to bot", ["go-to"]], ["Sync bots", ["sync"]], ["Settings", ["settings"]], ["Keyboard shortcuts", ["shortcuts"]]]],
+  [["Essentials", [["Go to a bot or command", ["palette"]], ["Add bot", ["add-bot"]], ["Go to bot", ["go-to"]], ["Settings", ["settings"]], ["Keyboard shortcuts", ["shortcuts"]]]],
    ["Chat", [["Send prompt", ["send"]], ["New line", ["new-line"]], ["Last prompt again", ["recall"], "In an empty text box"], ["Copy last reply", ["copy-reply"]]]],
    ["Voice", [["Pause or resume listening", ["toggle-listening"]], ["Cancel a prompt", [], 'End it with "cancel"']]]],
   [["Navigation", [["Previous / next bot", ["prev-bot", "next-bot"]], ["Back / forward", ["back", "forward"]], ["Switch bots", ["switch-bot"], `Add ${MAC ? "⇧" : "Shift"} for previous`]]],
@@ -2220,7 +1760,7 @@ function stepZoom(step) {
 function stepBot(step) {
   const bots = sidebarBots();
   if (!bots.length) return;
-  const index = bots.findIndex((bot) => bot.bot === view.page);
+  const index = bots.findIndex((bot) => bot.id === view.page);
   openBot((index + step + bots.length) % bots.length);
 }
 
@@ -2253,10 +1793,10 @@ document.querySelector("#about [data-command=help]").addEventListener("click", C
 // macOS keys follow Safari and Finder. Linux keys follow GNOME.
 const KEYS = MAC
   ? { palette: "⌘K", send: "↩", "new-line": "⇧↩", recall: "↑", "copy-reply": "⇧⌘C", back: "⌘[", forward: "⌘]", "toggle-sidebar": "⌃⌘S", "toggle-details": "⌥⌘I", settings: "⌘,", shortcuts: "⌘/",
-      "add-bot": "⌘N", "go-to": "⌘1–9", sync: "⇧⌘R", "toggle-listening": "⇧⌘M", "prev-bot": "⌥↑", "next-bot": "⌥↓",
+      "add-bot": "⌘N", "go-to": "⌘1–9", "toggle-listening": "⇧⌘M", "prev-bot": "⌥↑", "next-bot": "⌥↓",
       "switch-bot": "⌃Tab", "zoom-in": "⌘+", "zoom-out": "⌘−", "zoom-reset": "⌘0", fullscreen: "⌃⌘F", quit: "⌘Q" }
   : { palette: "Ctrl+K", send: "Enter", "new-line": "Shift+Enter", recall: "↑", "copy-reply": "Ctrl+Shift+C", back: "Alt+←", forward: "Alt+→", "toggle-sidebar": "F9", "toggle-details": "Ctrl+Alt+I", settings: "Ctrl+,", shortcuts: "Ctrl+/",
-      "add-bot": "Ctrl+N", "go-to": "Ctrl+1–9", sync: "Ctrl+Shift+R", "toggle-listening": "Ctrl+Shift+M", "prev-bot": "Alt+↑", "next-bot": "Alt+↓",
+      "add-bot": "Ctrl+N", "go-to": "Ctrl+1–9", "toggle-listening": "Ctrl+Shift+M", "prev-bot": "Alt+↑", "next-bot": "Alt+↓",
       "switch-bot": "Ctrl+Tab", "zoom-in": "Ctrl+=", "zoom-out": "Ctrl+−", "zoom-reset": "Ctrl+0", fullscreen: "F11" };
 
 function commandFor(event) {
@@ -2271,7 +1811,6 @@ function commandFor(event) {
   if (plain && event.code === "KeyN") return "add-bot";
   if (plain && event.code === "KeyK") return "palette";
   if (mod && event.shiftKey && !event.altKey && event.code === "KeyC") return "copy-reply";
-  if (mod && event.shiftKey && event.code === "KeyR") return "sync";
   if (mod && event.shiftKey && event.code === "KeyM") return "toggle-listening";
   // In a text field, Option+arrow moves the caret, as in every Mac text box.
   const inText = event.target.closest?.("input, textarea");
@@ -2317,12 +1856,12 @@ document.addEventListener("contextmenu", (event) => {
 // The palette: one box to open any bot or run any command, as ⌘K does in Claude, Codex, and T3 Code.
 const palette = { dialog: document.getElementById("palette"), input: document.getElementById("palette-input"), list: document.getElementById("palette-list"), items: [], active: 0 };
 const PALETTE_COMMANDS = [
-  ["Add a bot", "add-bot"], ["Sync bots", "sync"], ["Settings", "settings"], ["Keyboard shortcuts", "shortcuts"],
+  ["Add a bot", "add-bot"], ["Settings", "settings"], ["Keyboard shortcuts", "shortcuts"],
   ["Pause or resume listening", "toggle-listening"], ["Copy last reply", "copy-reply"], ["Share this chat", "share"],
   ["Show or hide the sidebar", "toggle-sidebar"], ["Show or hide the details", "toggle-details"], ["Help Center", "help"], ["Send feedback", "feedback"], ["About Crewdy", "about"],
 ];
 
-// Letters in order, not side by side, so "sb" finds "Sync bots". A match at a word start ranks first.
+// Letters in order, not side by side, so "ks" finds "Keyboard shortcuts". A match at a word start ranks first.
 function paletteScore(label, query) {
   if (!query) return 1;
   const text = label.toLowerCase();
@@ -2339,8 +1878,8 @@ function paletteScore(label, query) {
 
 function paletteEntries() {
   if (palette.mode) return palette.mode.entries();
-  const bots = view.setup.assistants.map((assistant) => ({
-    group: "Bots", label: assistant.word, hint: assistant.hidden ? "Hidden" : hostLine(assistant), lead: avatar(assistant, "small"), run: () => openPage(assistant.bot) }));
+  const bots = view.bots.map((assistant) => ({
+    group: "Bots", label: assistant.name, hint: assistant.hidden ? "Hidden" : assistant.harness_name, lead: avatar(assistant, "small"), run: () => openPage(assistant.id) }));
   const commands = PALETTE_COMMANDS.map(([label, command]) => ({
     group: "Commands", label, hint: KEYS[command] ?? "", lead: null, run: command === "share" ? () => document.getElementById("share").click() : COMMANDS[command] }));
   return [...bots, ...commands];
@@ -2421,13 +1960,10 @@ promptBox().addEventListener("keydown", (event) => {
 });
 
 document.getElementById("side-search").addEventListener("click", () => openPalette());
-document.getElementById("side-add").addEventListener("click", openAddBot);
-document.getElementById("connect-apps").addEventListener("click", openConnect);
+document.getElementById("side-add").addEventListener("click", () => openAddBot());
 
 listen("menu", (event) => COMMANDS[event.payload]?.());
-renderAccount();
 if (zoom !== 1) setZoom(zoom);
-listen("changed", async () => { await refresh(); if (add.dialog.open && add.step === 3) renderAddBot(); });
-loadAccount();
+listen("changed", refresh);
 setInterval(refresh, REFRESH_MS);
 refresh();

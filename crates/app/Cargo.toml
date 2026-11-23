@@ -1,0 +1,17 @@
+[package]
+name = "crewdy"
+description = "The Crewdy desktop app: a Tauri shell around crewdy-core."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+crewdy-core.workspace = true
+crewdy-protocol.workspace = true
+base64.workspace = true
+serde.workspace = true
+tauri.workspace = true
+tauri-plugin-clipboard-manager.workspace = true
+
+[build-dependencies]
+tauri-build.workspace = true

@@ -11,8 +11,8 @@ const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
-const pageUrl = pathToFileURL(path.join(root, "Resources/ui/index.html")).href;
-const appJs = pathToFileURL(path.join(root, "Resources/ui/app.js")).href;
+const pageUrl = pathToFileURL(path.join(root, "frontend/src/index.html")).href;
+const appJs = pathToFileURL(path.join(root, "frontend/src/app.js")).href;
 const mock = readFileSync(path.join(here, "mock.js"), "utf8");
 const out = process.env.SHOTS;
 // A 4 times slower CPU stands in for an older laptop.

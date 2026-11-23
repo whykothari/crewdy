@@ -1,0 +1,12 @@
+[package]
+name = "crewdy-protocol"
+description = "The types that the Crewdy backend and the frontend send to each other."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

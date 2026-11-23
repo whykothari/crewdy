@@ -3,21 +3,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# .env holds the Supabase project values. It stays out of git, and agents must not read it.
-if [[ -f .env ]]; then
-  set -a
-  source .env
-  set +a
-fi
-
-cargo build --release --features tauri/custom-protocol
+cargo build --release -p crewdy --features tauri/custom-protocol
 
 app=target/Crewdy.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/release/crewdy "$app/Contents/MacOS/Crewdy"
-cp Resources/Info.plist "$app/Contents/Info.plist"
-cp Resources/Crewdy.icns "$app/Contents/Resources/Crewdy.icns"
+cp crates/app/Info.plist "$app/Contents/Info.plist"
+cp crates/app/Crewdy.icns "$app/Contents/Resources/Crewdy.icns"
 
 # macOS keeps the microphone permission for the app's signing identity.
 # An ad-hoc signature changes with each build, so macOS asks again after each build.

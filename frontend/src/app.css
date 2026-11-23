@@ -239,40 +239,10 @@ body.sidebar-rail .status { justify-content: center; padding: 8px 0; }
 .status .lines { min-width: 0; }
 .status .lines p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* Search and Add at the top of the sidebar. On the icon rail they move to the foot, over the account button. */
 /* The rail has no Search. The expanded sidebar and Cmd+K or Ctrl+K still open it. */
 body.sidebar-rail #side-search { display: none; }
 body.sidebar-rail nav .more { display: none; }
 body.sidebar-rail .status { order: 3; }
-
-/* Connect apps at the foot of the bot list. Generic app shapes only, never a brand logo. On the rail it is one grid icon. */
-.connect { padding: 6px 10px 8px; }
-.connect-apps { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--card); color: var(--text); font-size: 13px; font-weight: 500; text-align: left; white-space: nowrap; }
-.connect-apps:hover { background: var(--hover); }
-.app-icons { display: flex; flex: none; }
-.connect-apps .text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.app-icon { display: grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--card); background: var(--hover); color: var(--muted); }
-.app-icon + .app-icon { margin-left: -6px; }
-.app-icon svg, .apps-grid { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: var(--stroke); stroke-linecap: round; stroke-linejoin: round; }
-.apps-grid { display: none; width: 18px; height: 18px; }
-body.sidebar-rail .connect { order: 2; padding: 0 0 4px; display: flex; justify-content: center; }
-body.sidebar-rail .connect-apps { width: 32px; height: 32px; padding: 0; justify-content: center; border: 0; background: none; color: var(--muted); }
-body.sidebar-rail .connect-apps:hover { color: var(--text); }
-body.sidebar-rail .connect-apps .app-icons, body.sidebar-rail .connect-apps .text { display: none; }
-body.sidebar-rail .apps-grid { display: block; }
-.sheet.connect-sheet { width: 440px; }
-.connect-host { margin-top: 14px; border: 1px solid var(--line); border-radius: var(--r-md); }
-.connect-host-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; }
-.connect-host-head p { margin: 0; }
-.connect-host-head .push { flex: none; white-space: nowrap; }
-.connect-host .name { font-weight: 500; }
-.connect-host .muted { font-size: 12px; }
-.connect-bots { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
-.connect-bots li { display: flex; align-items: center; gap: 10px; padding: 8px 12px; }
-.connect-bots li + li { border-top: 1px solid var(--line); }
-.connect-bots .name { flex: 1; min-width: 0; }
-.connect-host .empty-list { padding: 8px 12px 10px; border-top: 1px solid var(--line); }
-.push.small { padding: 3px 10px; font-size: 12px; }
 
 /* Pinned bots: a grid of big avatars with names, the primary bot first with a star. */
 .pins { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 6px 4px; padding: 6px 0 10px; }
@@ -313,12 +283,10 @@ body.sidebar-rail nav .section-head, body.sidebar-rail .section-head ~ .row { di
 .sheet.confirm { width: 380px; }
 .sheet.confirm h2 { margin: 0 0 6px; font-size: 16px; }
 
-/* The corner menu, as in the Grok, Claude, and Codex apps. */
-.account { flex: none; padding: 0; border: 0; border-radius: 50%; background: none; }
-.account:hover .avatar, .account[aria-expanded="true"] .avatar { box-shadow: 0 0 0 3px var(--hover); }
-.avatar.me { width: 28px; height: 28px; background: var(--hover); color: var(--muted); font-size: 11px; }
-.avatar.me.initials { background: var(--tint); color: #ffffff; }
-.avatar.me svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: var(--stroke); stroke-linecap: round; }
+/* The corner menu, as in the Grok, Claude, and Codex apps. Its button shows the Crewdy mark. */
+.corner { flex: none; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%; background: none; }
+.corner:hover, .corner[aria-expanded="true"] { box-shadow: 0 0 0 3px var(--hover); }
+.corner .mark { width: 24px; height: 24px; }
 .popover {
   position: fixed;
   z-index: 20;
@@ -332,9 +300,6 @@ body.sidebar-rail nav .section-head, body.sidebar-rail .section-head ~ .row { di
 }
 .popover[hidden], .popover [hidden] { display: none; }
 .popover hr { margin: 6px 6px; border: 0; border-top: 1px solid var(--line); }
-.menu-head { display: flex; align-items: center; gap: 10px; padding: 6px 10px; }
-.menu-head .name { font-family: "Avenir Next", var(--font); font-weight: 600; }
-.menu-head .muted { font-size: 12px; }
 .popover button {
   display: flex;
   align-items: center;
@@ -639,18 +604,6 @@ nav .row + .row { border-top: 0; }
 .row .ok { color: var(--ok); }
 .row .no { color: var(--wait); }
 code { font: 12px ui-monospace, "SF Mono", "Ubuntu Mono", monospace; user-select: text; -webkit-user-select: text; word-break: break-all; }
-.action {
-  width: 100%;
-  margin-top: 4px;
-  padding: 7px 14px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--accent);
-  color: var(--accent-text);
-  font: inherit;
-  font-weight: 500;
-}
-.action:active { opacity: 0.8; }
 
 .toast {
   position: fixed;
@@ -664,7 +617,7 @@ code { font: 12px ui-monospace, "SF Mono", "Ubuntu Mono", monospace; user-select
   font-size: 13px;
 }
 
-/* Alias icon and alias name edit, in the details panel. */
+/* Avatar and name edit, in the details panel. */
 .avatar img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
 .photo { position: relative; padding: 0; border: 0; border-radius: 50%; background: none; }
 /* Hover dims the avatar and shows a pencil and a tooltip, as in the Grok app. */
@@ -720,7 +673,7 @@ code { font: 12px ui-monospace, "SF Mono", "Ubuntu Mono", monospace; user-select
   font: 600 15px var(--font);
   text-align: center;
 }
-/* Configure wake and Connect: collapsible groups with their state on the right. */
+/* Configure voice and Configure wake: collapsible groups with their state on the right. */
 .group { margin-top: 6px; }
 .group summary {
   display: flex;
@@ -739,6 +692,7 @@ code { font: 12px ui-monospace, "SF Mono", "Ubuntu Mono", monospace; user-select
 .group summary .ok { color: var(--ok); }
 .group summary .no { color: var(--wait); }
 .group > .card { margin-top: 4px; }
+.group > .note { margin: 6px 4px 0; font-size: 12px; }
 @media (prefers-reduced-motion: no-preference) {
   .group summary::before { transition: transform 0.15s; }
 }
@@ -750,7 +704,7 @@ code { font: 12px ui-monospace, "SF Mono", "Ubuntu Mono", monospace; user-select
 .tabs button[aria-selected="true"] { background: var(--hover); color: var(--text); }
 .tab-empty { margin: auto 12px; padding-bottom: 40px; color: var(--muted); text-align: center; line-height: 1.5; }
 
-/* Status: the bot asleep, at work, or away. */
+/* Status: the bot asleep or at work. */
 .status-card { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; }
 .status-card .label { font-weight: 500; }
 .status-art {
@@ -762,8 +716,7 @@ code { font: 12px ui-monospace, "SF Mono", "Ubuntu Mono", monospace; user-select
   height: 52px;
   flex: none;
 }
-.status-art.asleep .avatar, .status-art.not-connected .avatar { filter: grayscale(1); opacity: 0.55; }
-.status-art.not-connected { opacity: 0.6; }
+.status-art.asleep .avatar { filter: grayscale(1); opacity: 0.55; }
 .status-art .zz { position: absolute; top: 4px; right: 22px; color: var(--muted); font-size: 11px; font-weight: 600; }
 .status-art .zz.small { top: 12px; right: 16px; font-size: 9px; }
 .status-art.working .avatar { box-shadow: 0 0 0 3px var(--ok); }
@@ -779,23 +732,6 @@ code { font: 12px ui-monospace, "SF Mono", "Ubuntu Mono", monospace; user-select
 .activity .said { font-weight: 500; }
 .activity .answer { margin-top: 2px; }
 
-/* The host name and icon, in the same row style as the sidebar. */
-.origin-card {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 8px;
-  border-radius: var(--radius-row);
-  background: var(--hover);
-  min-width: 0;
-}
-.origin-card .text { min-width: 0; }
-.origin-card p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.origin-name { font-size: 13px; font-weight: 500; }
-.origin-card .muted { font-size: 12px; }
-.origin-links { display: flex; gap: 14px; margin: 2px 4px 0; }
-.link { padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 11px; }
-.link:hover { color: var(--text); }
 .push {
   padding: 5px 14px;
   border: 1px solid var(--line);
@@ -809,7 +745,7 @@ code { font: 12px ui-monospace, "SF Mono", "Ubuntu Mono", monospace; user-select
 .push:disabled { opacity: 0.5; }
 .push.wide { width: 100%; margin-top: 4px; }
 
-/* The Teach wake name sheet drops from the top of the window, as macOS sheets do. */
+/* Sheets drop from the top of the window, as macOS sheets do. */
 .sheet {
   width: 400px;
   margin: var(--topbar) auto auto;
@@ -836,18 +772,6 @@ code { font: 12px ui-monospace, "SF Mono", "Ubuntu Mono", monospace; user-select
 .status-line.ok { color: var(--ok); }
 .status-line.no { color: var(--wait); }
 .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
-
-/* Sync sheet: new bots with check boxes, and setup prompts for more bots. */
-.sheet .section { margin: 14px 0 6px; }
-.sync-list { max-height: 260px; overflow-y: auto; margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--radius-small); }
-.sync-list li + li { border-top: 1px solid var(--line); }
-.sync-list label { display: flex; align-items: center; gap: 10px; padding: 8px 12px; }
-.sync-list .text { min-width: 0; }
-.sync-list .name { font-weight: 500; }
-.sync-list .muted { font-size: 12px; }
-.sync-list .warn { color: var(--wait); }
-.sync-list .empty-list { padding: 14px 12px; color: var(--muted); text-align: center; }
-.sync-hosts { display: flex; flex-wrap: wrap; gap: 8px; }
 .sheet .status-line { margin-top: 12px; }
 
 /* macOS conventions: arrow cursor on controls, a focus ring in the brand focus colour, and stronger lines when Increase Contrast is on. */
@@ -866,17 +790,12 @@ button { cursor: default; }
 .popover .chevron { margin-left: auto; color: var(--muted); font-size: 15px; line-height: 1; }
 .popover [aria-expanded="true"] { background: var(--hover); }
 
-/* Sheets for Add Bot, Settings, sign-in, shortcuts, and About. */
+/* Sheets for Add Bot, Setup Checklist, Settings, shortcuts, and About. */
 .sheet.wide { width: 620px; padding: 0; }
-.step-count { margin-bottom: 2px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
-.choices { display: grid; gap: 8px; margin-top: 14px; }
-.choice { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-small); }
-.choice:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.choice:has(input:disabled) { opacity: 0.55; }
-.choice .name { font-weight: 500; }
-.choice .muted { font-size: 12px; }
-#add-body { margin-top: 12px; }
-.empty-list.waiting { padding: 18px 0; text-align: center; }
+/* Add Bot: the name ideas sit under the name field, and an error shows between them. */
+.name-ideas.start { justify-content: flex-start; max-width: none; margin-top: 8px; }
+.field-error { margin-top: 6px; color: var(--wait); font-size: 12px; }
+.setup-list { margin-top: 14px; }
 
 .settings { display: grid; grid-template-columns: 160px 1fr; min-height: 380px; }
 .settings-nav { display: flex; flex-direction: column; gap: 2px; padding: 16px 10px; border-right: 1px solid var(--line); background: var(--sidebar); border-radius: 12px 0 0 12px; }
@@ -896,9 +815,6 @@ button { cursor: default; }
 .buttons.left { justify-content: flex-start; }
 .buttons.center { justify-content: center; }
 .status-line.left { text-align: left; }
-.add-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
-.routine-form { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; }
-.routine-form .push { align-self: flex-start; margin-top: 10px; }
 .push.confirm { border-color: var(--wait); color: var(--wait); }
 
 .switch { appearance: none; -webkit-appearance: none; flex: none; position: relative; width: 32px; height: 18px; margin: 0; border-radius: 999px; background: var(--line); transition: background 0.15s; }
@@ -909,16 +825,11 @@ button { cursor: default; }
 .segmented { display: inline-flex; padding: 2px; border-radius: 8px; background: var(--hover); }
 .segmented button { padding: 4px 12px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; }
 .segmented [aria-selected="true"], .segmented [aria-checked="true"] { background: var(--card); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12); font-weight: 500; }
-#sign-in .segmented { display: flex; margin-bottom: 14px; }
-#sign-in .segmented button { flex: 1; }
 
 .field { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; }
 .field span { font-size: 12px; color: var(--muted); }
-.field input { padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg); color: var(--text); font: 13px var(--font); user-select: text; -webkit-user-select: text; }
-.field input:focus { border-color: var(--focus); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 25%, transparent); }
-#auth-submit { margin-top: 16px; }
-.or { display: flex; align-items: center; gap: 10px; margin: 12px 0 4px; font-size: 12px; }
-.or::before, .or::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.field input, .field select { padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg); color: var(--text); font: 13px var(--font); user-select: text; -webkit-user-select: text; }
+.field input:focus, .field select:focus { border-color: var(--focus); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 25%, transparent); }
 
 .sheet.shortcuts { width: min(760px, calc(100vw - 48px)); padding: 18px 24px 22px; }
 .sheet-head { display: flex; align-items: center; justify-content: space-between; }
@@ -955,23 +866,14 @@ button { cursor: default; }
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.22);
 }
 .avatar-editor[hidden] { display: none; }
-.editor-tabs { display: flex; align-items: center; gap: 2px; padding: 8px; border-bottom: 1px solid var(--line); }
-.editor-tabs button { padding: 5px 10px; border: 0; border-radius: 999px; background: none; color: var(--muted); font: 13px var(--font); }
-.editor-tabs [aria-selected="true"] { background: var(--hover); color: var(--text); }
-.editor-tabs .reset { margin-left: auto; }
-.editor-tabs .reset:disabled { opacity: 0.4; }
+.editor-head { display: flex; align-items: center; padding: 8px 8px 8px 14px; border-bottom: 1px solid var(--line); }
+.editor-title { font-weight: 600; }
+.editor-head .reset { margin-left: auto; padding: 5px 10px; border: 0; border-radius: 999px; background: none; color: var(--muted); font: 13px var(--font); }
+.editor-head .reset:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.editor-head .reset:disabled { opacity: 0.4; }
 .editor-body { display: flex; flex-direction: column; gap: 12px; padding: 14px; }
-.shapes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-.shape { display: grid; place-items: center; padding: 4px; border: 0; border-radius: var(--r-md); background: var(--hover); }
-.shape canvas { width: 44px; height: 44px; }
-.shape[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--accent); }
-.swatches { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
-.swatch { width: 24px; height: 24px; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: var(--swatch); }
-.swatch[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--accent); }
 .editor-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .editor-buttons .push { padding: 7px 10px; }
-.editor-body textarea { min-height: 120px; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius-small); background: var(--bg); color: var(--text); font: 13px var(--font); resize: none; }
-.editor-body .note { font-size: 12px; }
 .editor-body .center { text-align: center; font-size: 12px; }
 .editor-body > .center + .center { margin-top: -10px; }
 .crop { align-self: center; width: 150px; height: 150px; border-radius: 50%; background: var(--hover); cursor: grab; touch-action: none; }

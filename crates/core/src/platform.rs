@@ -1,17 +1,17 @@
 //! The jobs that macOS and Linux each do in their own way.
 
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rodio::DeviceSinkBuilder;
 use rodio::buffer::SamplesBuffer;
 use std::num::NonZero;
 use std::process::{Child, Command};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 
 const RATE: u32 = 48_000;
 const VOLUME: f32 = 0.25;
 const ATTACK_SECONDS: f32 = 0.003;
-const ACCOUNT: &str = "crewdy";
 
 #[derive(Clone, Copy, Debug)]
 pub enum Sound {
@@ -186,42 +186,37 @@ pub fn set_launch_at_login(on: bool) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
-/// Reads from the macOS Keychain or the Linux Secret Service.
-pub fn secret(service: &str) -> Option<String> {
-    let read = |service: &str, account: &str| {
-        keyring::Entry::new(service, account)
-            .ok()
-            .and_then(|entry| entry.get_password().ok())
-            .or_else(|| security_cli(service, account))
-    };
-    // Values saved when the app was named Crew or Intercom still work.
-    read(service, ACCOUNT).or_else(|| {
-        ["crew", "intercom"]
-            .into_iter()
-            .find_map(|old| read(&service.replacen(ACCOUNT, old, 1), old))
-    })
+/// Opens the default microphone. The receiver gets mono samples at the returned rate. Audio stops when the stream
+/// drops.
+pub fn open_mic() -> crate::Result<(cpal::Stream, Receiver<Vec<f32>>, i32)> {
+    let device = cpal::default_host()
+        .default_input_device()
+        .ok_or("no microphone")?;
+    let config = device.default_input_config()?;
+    let (rate, channels) = (config.sample_rate() as i32, config.channels() as usize);
+    let (sender, receiver) = channel();
+    let stream = device.build_input_stream(
+        config.into(),
+        move |data: &[f32], _: &_| {
+            let _ = sender.send(
+                data.chunks(channels)
+                    .map(|f| f.iter().sum::<f32>() / channels as f32)
+                    .collect(),
+            );
+        },
+        |error| eprintln!("microphone: {error}"),
+        None,
+    )?;
+    stream.play()?;
+    Ok((stream, receiver, rate))
 }
 
-/// Saves to the macOS Keychain or the Linux Secret Service.
-pub fn set_secret(service: &str, value: &str) -> crate::Result<()> {
-    Ok(keyring::Entry::new(service, ACCOUNT)?.set_password(value)?)
-}
-
-/// The README saves values with the `security` command. macOS lets only that command read them, so the app reads them
-/// through it too.
-fn security_cli(service: &str, account: &str) -> Option<String> {
-    if !cfg!(target_os = "macos") {
-        return None;
-    }
-    let output = Command::new("/usr/bin/security")
-        .args(["find-generic-password", "-a", account, "-s", service, "-w"])
-        .output()
-        .ok()?;
-    let value = String::from_utf8(output.stdout).ok()?;
-    output
-        .status
-        .success()
-        .then(|| value.trim_end_matches('\n').to_string())
+/// The input rate, read from the device settings without opening the microphone.
+pub fn mic_rate() -> crate::Result<i32> {
+    let device = cpal::default_host()
+        .default_input_device()
+        .ok_or("no microphone")?;
+    Ok(device.default_input_config()?.sample_rate() as i32)
 }
 
 #[cfg(test)]

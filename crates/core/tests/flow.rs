@@ -1,10 +1,10 @@
 //! Runs the real models on speech from the macOS `say` command.
 //! Run scripts/fetch-models.sh first.
 
-use crewdy::bpe::Bpe;
-use crewdy::data_dir;
-use crewdy::speech::{Engine, Event, Listener, VOICE_MATCH, cosine};
-use crewdy::state::{State, Word};
+use crewdy_core::bpe::Bpe;
+use crewdy_core::{data_dir, models_dir};
+use crewdy_core::speech::{Engine, Event, Listener, VOICE_MATCH, cosine};
+use crewdy_core::state::{State, Word};
 use sherpa_onnx::{LinearResampler, Wave};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
@@ -16,7 +16,7 @@ const PROMPT: &str = "Nova. Please check the launch list for today.";
 
 fn engine() -> &'static Engine {
     static ENGINE: OnceLock<Engine> = OnceLock::new();
-    ENGINE.get_or_init(|| Engine::load(&data_dir().join("models")).unwrap())
+    ENGINE.get_or_init(|| Engine::load(&models_dir()).unwrap())
 }
 
 fn temp_dir() -> std::path::PathBuf {
@@ -159,10 +159,10 @@ fn a_near_miss_gives_the_same_name_a_second_chance() {
 
 #[test]
 fn crewdy_knows_while_it_reads_aloud() {
-    crewdy::platform::speak("Nova, this is a reply.", None, 1.0).unwrap();
-    assert!(crewdy::platform::is_speaking());
+    crewdy_core::platform::speak("Nova, this is a reply.", None, 1.0).unwrap();
+    assert!(crewdy_core::platform::is_speaking());
     let start = std::time::Instant::now();
-    while crewdy::platform::is_speaking() {
+    while crewdy_core::platform::is_speaking() {
         assert!(start.elapsed().as_secs() < 10, "reading aloud never ended");
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
