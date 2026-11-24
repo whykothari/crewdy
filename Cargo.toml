@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/app", "crates/core", "crates/protocol"]
-default-members = ["crates/app", "crates/core", "crates/protocol"]
+members = ["crates/app", "crates/core", "crates/protocol", "crates/server"]
+default-members = ["crates/app", "crates/core", "crates/protocol", "crates/server"]
 resolver = "3"
 
 [workspace.package]
@@ -11,8 +11,11 @@ publish = false
 [workspace.dependencies]
 crewdy-core = { path = "crates/core" }
 crewdy-protocol = { path = "crates/protocol" }
+crewdy-server = { path = "crates/server" }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 base64 = "0.23"
 cpal = "0.18"
+getrandom = "0.3"
 rodio = { version = "0.23", default-features = false, features = ["playback"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -20,3 +23,4 @@ sherpa-onnx = "2.0.1"
 tauri = { version = "2.12", features = ["image-png", "tray-icon"] }
 tauri-build = "2.7"
 tauri-plugin-clipboard-manager = "2.5"
+tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "sync", "time"] }

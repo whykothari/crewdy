@@ -116,6 +116,42 @@ pub struct About {
     pub data_folder: String,
 }
 
+/// The path of the WebSocket on the Crewdy server.
+pub const SOCKET_PATH: &str = "/ws";
+
+/// The first message from a client on the WebSocket. The server closes the socket if the token is wrong.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Hello {
+    pub token: String,
+}
+
+/// A client asks the server to run one command. `args` holds the named arguments, as in Tauri's `invoke`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Request {
+    pub id: u64,
+    pub cmd: String,
+    #[serde(default)]
+    pub args: serde_json::Value,
+}
+
+/// The server answers a request with the same `id`. Exactly one of `ok` and `error` is set.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Reply {
+    pub id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ok: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// The server sends an event to every client, such as `CHANGED`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    pub event: String,
+    #[serde(default)]
+    pub payload: serde_json::Value,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,5 +168,13 @@ mod tests {
     fn an_old_exchange_without_choices_reads() {
         let exchange: Exchange = serde_json::from_str(r#"{"time":1,"prompt":"hi","answer":"yo"}"#).unwrap();
         assert_eq!((exchange.choices.len(), exchange.answered), (0, 0));
+    }
+
+    #[test]
+    fn a_reply_carries_ok_or_error() {
+        let ok = Reply { id: 1, ok: Some(serde_json::json!("bot-1")), error: None };
+        assert_eq!(serde_json::to_string(&ok).unwrap(), r#"{"id":1,"ok":"bot-1"}"#);
+        let request: Request = serde_json::from_str(r#"{"id":2,"cmd":"view"}"#).unwrap();
+        assert_eq!((request.cmd.as_str(), request.args.is_null()), ("view", true));
     }
 }

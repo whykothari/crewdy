@@ -1,0 +1,193 @@
+// Tests the Crewdy page against the real Rust core: each test starts `crewdy serve --test`, which has a temp
+// data folder and the stub harness, and opens the page in a real browser. Nothing here is fake.
+// Run: ./scripts/test-ui.sh. Set SHOTS to a folder to keep screenshots.
+import { createRequire } from "node:module";
+import { spawn } from "node:child_process";
+import { rmSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import http from "node:http";
+import path from "node:path";
+import assert from "node:assert/strict";
+
+const require = createRequire(import.meta.url);
+const playwright = require("playwright");
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, "../..");
+const binary = process.env.CREWDY_BIN ?? path.join(root, "target/debug/crewdy");
+const shots = process.env.SHOTS;
+const engine = process.argv[2] ?? "chromium";
+// In WebKit a screenshot adds a style to the page, and the page policy refuses it. The test ignores that error
+// while a screenshot is taken, and no other.
+let shooting = false;
+async function shot(page, name) {
+  if (!shots) return;
+  shooting = true;
+  try { await page.screenshot({ path: path.join(shots, `server-${engine}-${name}.png`) }); } finally { shooting = false; }
+}
+const screenshotStyle = (text) => shooting && text.startsWith("Refused to apply a stylesheet");
+
+// The token test opens a WebSocket from Node, which has one built in from Node.js 22.
+if (typeof WebSocket !== "function") throw new Error("These tests need Node.js 22 or newer");
+
+const browser = await playwright[engine].launch();
+const results = [];
+
+// Starts a server and waits for the line with the page address.
+function serve() {
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary, ["serve", "--test"], { stdio: ["ignore", "pipe", "pipe"] });
+    const log = [];
+    let out = "";
+    child.stderr.on("data", (chunk) => log.push(...String(chunk).trim().split("\n")));
+    child.stdout.on("data", (chunk) => {
+      out += chunk;
+      const page = out.match(/^Page: (.+)$/m)?.[1];
+      const data = out.match(/^Data: (.+)$/m)?.[1];
+      if (page && data) {
+        const url = new URL(page);
+        resolve({ child, log, page, data, port: Number(url.port), token: new URLSearchParams(url.hash.slice(1)).get("token") });
+      }
+    });
+    child.on("error", reject);
+    child.on("exit", (code) => reject(new Error(`crewdy serve stopped with ${code}: ${log.join(" | ")}`)));
+  });
+}
+
+async function test(name, body) {
+  const server = await serve();
+  const context = await browser.newContext({ viewport: { width: 1180, height: 720 } });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  page.on("console", (message) => { if (message.type() === "error" && !screenshotStyle(message.text())) errors.push(message.text()); });
+  try {
+    await body({ page, server });
+    assert.deepEqual(errors, [], `page errors: ${errors.join(" | ")}`);
+    results.push(["pass", name]);
+  } catch (error) {
+    await shot(page, `fail-${name.replaceAll(/\W+/g, "-")}`);
+    results.push(["FAIL", name, `${error.message.split("\n").slice(0, 4).join(" | ")} | server: ${server.log.slice(-5).join(" | ")}`]);
+  } finally {
+    await context.close();
+    server.child.kill();
+    rmSync(server.data, { recursive: true, force: true });
+  }
+}
+
+async function open(page, server) {
+  await page.goto(server.page);
+  await page.waitForSelector("text=Welcome to Crewdy");
+}
+
+async function addBot(page, name) {
+  await page.click("text=Add Your First Bot");
+  await page.waitForSelector("#add-bot[open]");
+  await page.fill("#add-name", name);
+  await page.click("#add-submit");
+  // Teach needs the microphone, which test mode does not have.
+  await page.waitForSelector("#teach[open]");
+  await page.click("#teach-cancel");
+  await page.waitForSelector("#composer");
+}
+
+// Sends a raw HTTP request, so a test can set the Host and Origin headers that a browser sets itself.
+function request(port, headers) {
+  return new Promise((resolve, reject) => {
+    http.get({ host: "127.0.0.1", port, path: "/", headers }, (response) => {
+      response.resume();
+      resolve(response.statusCode);
+    }).on("error", reject);
+  });
+}
+
+// Opens the WebSocket from Node and says whether the server answers with ready.
+function hello(server, token) {
+  return new Promise((resolve) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    socket.addEventListener("open", () => socket.send(JSON.stringify({ token })));
+    socket.addEventListener("message", ({ data }) => { socket.close(); resolve(JSON.parse(data).event === "ready"); });
+    socket.addEventListener("close", () => resolve(false));
+    socket.addEventListener("error", () => resolve(false));
+  });
+}
+
+await test("a new install shows the welcome page from the real core", async ({ page, server }) => {
+  await open(page, server);
+  assert.equal(new URL(page.url()).hash, "", "the token leaves the address bar");
+  await page.waitForSelector("text=Test mode: no microphone");
+  await shot(page, "welcome");
+  assert.ok(server.log.includes("view ok 0ms") || server.log.some((line) => line.startsWith("view ok")));
+});
+
+await test("a new bot answers a typed prompt with the stub reply", async ({ page, server }) => {
+  await open(page, server);
+  await addBot(page, "Nova");
+  await page.fill("#prompt", "Plan the launch");
+  await page.press("#prompt", "Enter");
+  await page.waitForSelector(".bubble.you >> text=Plan the launch");
+  await page.waitForSelector(".reply >> text=I am Nova, and I have no agent yet");
+  await shot(page, "reply");
+  assert.ok(server.log.some((line) => line.startsWith("send_prompt ok")));
+});
+
+await test("the chat and the bot stay after a reload", async ({ page, server }) => {
+  await open(page, server);
+  await addBot(page, "Nova");
+  await page.fill("#prompt", "Remember this");
+  await page.press("#prompt", "Enter");
+  await page.waitForSelector(".reply >> text=I am Nova");
+  await page.reload();
+  await page.waitForSelector(".bubble.you >> text=Remember this");
+  await page.waitForSelector(".reply >> text=I am Nova");
+  assert.equal(await page.$eval("#title", (node) => node.textContent.slice(1)), "Nova");
+});
+
+await test("a name that two bots share is refused by the core", async ({ page, server }) => {
+  await open(page, server);
+  await addBot(page, "Nova");
+  await page.click("#side-add");
+  await page.waitForSelector("#add-bot[open]");
+  await page.fill("#add-name", "Nova");
+  await page.click("#add-submit");
+  await page.waitForSelector("#add-error:not([hidden])");
+  assert.ok(server.log.some((line) => line.startsWith("add_bot error")));
+});
+
+await test("the server refuses a wrong token, another origin, and another host", async ({ server }) => {
+  assert.equal(await hello(server, server.token), true, "the right token");
+  assert.equal(await hello(server, "wrong"), false, "a wrong token");
+  assert.equal(await request(server.port, { Host: `127.0.0.1:${server.port}` }), 200);
+  assert.equal(await request(server.port, { Host: `evil.example:${server.port}` }), 403);
+  assert.equal(await request(server.port, { Host: `127.0.0.1:${server.port}`, Origin: "https://evil.example" }), 403);
+});
+
+// Sends many commands at once on one socket and returns the replies in order.
+function calls(server, requests) {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    const replies = new Map();
+    socket.addEventListener("open", () => socket.send(JSON.stringify({ token: server.token })));
+    socket.addEventListener("message", ({ data }) => {
+      const message = JSON.parse(data);
+      if (message.event === "ready") return requests.forEach(([cmd, args], i) => socket.send(JSON.stringify({ id: i + 1, cmd, args })));
+      if (message.event) return;
+      replies.set(message.id, message);
+      if (replies.size === requests.length) { socket.close(); resolve(requests.map((_, i) => replies.get(i + 1))); }
+    });
+    socket.addEventListener("error", reject);
+  });
+}
+
+await test("commands at the same time do not break state.json", async ({ server }) => {
+  const names = ["Ada", "Bo", "Cy", "Dee", "Eli", "Fay", "Gus", "Hal", "Ivy", "Jo"];
+  const added = await calls(server, names.map((name) => ["add_bot", { name, harness: "stub" }]));
+  assert.deepEqual(added.map((reply) => reply.error), names.map(() => undefined));
+  const [view] = await calls(server, [["view", {}]]);
+  assert.deepEqual(view.ok.bots.map((bot) => bot.name).sort(), names);
+});
+
+await browser.close();
+for (const [status, name, why] of results) console.log(`${status}  ${name}${why ? `: ${why}` : ""}`);
+const failed = results.filter(([status]) => status === "FAIL").length;
+console.log(`server ${engine}: ${results.length - failed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

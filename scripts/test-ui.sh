@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
-# Tests frontend/src in Chromium and WebKit with a fake Tauri bridge, then checks speed and memory.
+# Tests frontend/src in Chromium and WebKit: first with a fake Tauri bridge (mock.js), then against the real Rust
+# core through `crewdy serve --test`. Then it checks speed and memory.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+cargo build -p crewdy
 
 # npx keeps Playwright out of the repo. The tests load it with require, which reads NODE_PATH.
 npx --yes --package=playwright -- bash -c '
   set -euo pipefail
   export NODE_PATH="$(dirname "$(command -v playwright)")/.."
   playwright install chromium webkit
-  node frontend/tests/app.test.mjs chromium
-  node frontend/tests/app.test.mjs webkit
+  for engine in chromium webkit; do
+    node frontend/tests/app.test.mjs "$engine"
+    node frontend/tests/server.test.mjs "$engine"
+  done
   node frontend/tests/profile.test.mjs
 '

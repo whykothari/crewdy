@@ -20,16 +20,21 @@ cargo test -p crewdy-core --test flow   # speech flow, real models, needs macOS 
 cargo clippy --all-targets
 cargo run -p crewdy                     # run the app
 cargo run -p crewdy -- add <name>       # teach a wake word from the CLI
-./scripts/test-ui.sh                    # window tests in Chromium and WebKit
+cargo run -p crewdy -- serve --test     # the server and page in a browser, temp data, stub harness
+CREWDY_LOG=1 cargo run -p crewdy        # the app, with each request in the terminal
+./scripts/test-ui.sh                    # page tests in Chromium and WebKit, with mock.js and the real server
+./scripts/test-all.sh                   # every layer, then the report page target/test-report/index.html
 ```
+
+After a change, run `./scripts/test-all.sh` and give the founder the report page as proof. To debug the page with the real core, run `serve --test` and open the printed address in Chrome with DevTools.
 
 The Claude Code sandbox makes `say` write empty audio, and the flow test caches its audio in `$TMPDIR`. After a sandboxed run, delete the small `*.wav` files in `$TMPDIR` before you run the flow test again outside the sandbox.
 
 ## Architecture
 
-One Cargo workspace and one web frontend. Dependencies point one way: app → core → protocol.
+One Cargo workspace and one web frontend. Dependencies point one way: app → server → core → protocol.
 
-- `crates/protocol` (`crewdy-protocol`): serde types only, with no logic or I/O. `View`, `BotView`, `Harness`, `Exchange`, `Settings`, `About`, and the event names `CHANGED`, `TRAINING`, `MENU`. This is the contract with the frontend. JSON field names are the Rust field names.
+- `crates/protocol` (`crewdy-protocol`): serde types only, with no logic or I/O. `View`, `BotView`, `Harness`, `Exchange`, `Settings`, `About`, the event names `CHANGED`, `TRAINING`, `MENU`, and the socket messages `Hello`, `Request`, `Reply`, `Event`. This is the contract with the frontend. JSON field names are the Rust field names.
 - `crates/core` (`crewdy-core`): everything with no window. It must not depend on Tauri.
   - `state`: `state.json`. Bots, wake words, voice print, primary bot, sidebar flags. Code loads it from disk at each use and saves it after each change, because the app and the `add` command share it. There is no copy in memory.
   - `history`: `history.json`, up to 200 exchanges for each bot.
@@ -38,21 +43,25 @@ One Cargo workspace and one web frontend. Dependencies point one way: app → co
   - `bpe`: turns a typed name into the BPE tokens that the zipformer keyword model knows, so wake words need no training data.
   - `platform`: what differs on macOS and Linux. Tones, speech (`say` or `spd-say`), voices, launch at login, opening links, and the microphone (`open_mic`, `mic_rate`).
   - `settings`: load, check, and save `settings.json`.
-- `crates/app` (`crewdy`, the binary): the Tauri shell. Commands, the tray menu, the macOS menu, and the `listen` thread for the microphone. Keep it thin: a command checks input, calls core, and emits `CHANGED`. `deliver` sends a prompt to the bot's harness on a new thread, and `answered` saves, shows, and speaks the reply.
-- `frontend/src`: plain HTML, CSS, and JavaScript with no build step and no framework. Tauri serves it as `frontendDist`, with `withGlobalTauri` on. `app.js` calls the commands with `invoke` and redraws on the `changed` event.
-- `frontend/tests`: Playwright tests with a fake Tauri bridge in `mock.js`. Tauri does not serve this folder.
+  - `api`: `Crewdy::call(cmd, args)` runs every command that a frontend can call. The `Host` trait holds what differs between the app and test mode: events, clipboard, tray, sounds, speech. `deliver` sends a prompt to the bot's harness on a new thread, and `answered` saves, shows, and speaks the reply. `listen` is the microphone loop.
+- `crates/server` (`crewdy-server`): one WebSocket on 127.0.0.1. A new token at each start, checks of the Host and Origin headers, and `Events` to send events to every client. In test mode it also serves `frontend/src`.
+- `crates/app` (`crewdy`, the binary): the Tauri shell. It starts core and the server, then the window, the tray menu, the macOS menu, and the `listen` thread. It has no Tauri commands. `crewdy serve --test` runs core and the server with no window, a temp data folder (`CREWDY_DATA_DIR`), no sound, and the stub harness.
+- `frontend/src`: plain HTML, CSS, and JavaScript with no build step and no framework. Tauri serves it as `frontendDist`, with `withGlobalTauri` on. `bridge.js` connects to the server with the address and token in `window.__CREWDY__` (the app) or `#token=` (a browser). `app.js` calls the commands with `invoke` and redraws on the `changed` event.
+- `frontend/tests`: Playwright tests. `app.test.mjs` uses the fake bridge in `mock.js`. `server.test.mjs` starts `crewdy serve --test` for each test and uses the real core. Tauri does not serve this folder.
 
 A bot `id` never changes, so a rename keeps the chat and the avatar. A new install starts with no bots, and the UI shows a welcome page.
 
 ## Rules
 
-- A new command must go in the `generate_handler!` list in `crates/app/src/main.rs`, and its types in `crates/protocol` when the frontend reads them. The frontend can call nothing else.
-- The CSP in `crates/app/tauri.conf.json` blocks inline scripts and inline styles, so keep all code in the `.js` and `.css` files.
+- A new command goes in `Crewdy::call` in `crates/core/src/api.rs`, and its types in `crates/protocol` when the frontend reads them. The frontend can call nothing else. Add a test in `frontend/tests/server.test.mjs` when a person can see the command work.
+- The CSP in `crates/app/tauri.conf.json` and the server's page policy block inline scripts and inline styles, so keep all code in the `.js` and `.css` files.
 - Put logic in `crates/core`, with a unit test. Do not add Tauri, network, or UI code to core.
-- Do not add a network listener. A future server for the phone app (issue 35) needs its own sign-in first.
+- The server binds 127.0.0.1 only and needs the token. Do not bind another address. Remote access (issues 29 and 35) needs its own sign-in first.
+- Speech tests are for later. Tests use typed prompts.
 
 ## Repo notes
 
 - `decisions.tsv` is the decision log, and `tmp/` holds scratch scripts. `.git/info/exclude` keeps both out of git.
 - `gen/` folders hold Tauri schemas that the build makes. `.gitignore` has them.
 - `docs/issues/` holds the issue card images. `docs/mascot/` holds the mascot previews for issue 10. The mascot source art is in `../assets/mascot`, outside this repo.
+- `AGENTS.md` is a copy of this file for Codex. Change both files together.

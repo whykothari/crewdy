@@ -1,0 +1,812 @@
+//! Every command that a frontend can run, in one place. The desktop app and `crewdy serve --test` both call
+//! `Crewdy::call`, so a test in a browser runs the same code as the app. What differs between hosts, such as
+//! the clipboard, the tray, and sounds, goes through the `Host` trait.
+
+use crate::harness::{self, Reply};
+use crate::history::History;
+use crate::platform::{self, Sound};
+use crate::speech::{Engine, Event, Listener, VOICE_MATCH};
+use crate::state::{self, Bot, State};
+use crate::{Result, avatars_dir, data_dir, models_dir, settings, state_path};
+use crewdy_protocol::{About, BotView, CHANGED, LINES, Settings, TRAINING, View};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::sync::{Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub const STATUS: usize = 0;
+pub const PROMPT: usize = 1;
+pub const REPLY: usize = 2;
+pub const WEEK: usize = 3;
+/// How often a paused Crewdy checks whether it must open the microphone again.
+const MIC_IDLE: Duration = Duration::from_millis(200);
+/// The room still echoes Crewdy's voice for a moment after it stops reading aloud.
+const OWN_VOICE_TAIL: Duration = Duration::from_millis(500);
+pub const TAKES: usize = 5;
+/// A take starts at the tone, so it leaves time to react before the name.
+pub const TAKE_SECONDS: usize = 3;
+const SPOKEN_TEXT_LIMIT: usize = 600;
+/// Room for a typed prompt and the text files attached to it.
+const TYPED_LIMIT: usize = 20_000;
+/// Teach a task: the spoken steps go to the bot with this request in front.
+const TASK_PROMPT: &str = "Learn this task. When I ask for it by name later, do it the same way, \
+    and ask me about any step that is not clear. The task: ";
+const IMAGE_LIMIT: usize = 2 * 1024 * 1024;
+const PNG_START: &[u8] = b"\x89PNG\r\n\x1a\n";
+/// Support links. Replace them when the Crewdy site is live.
+const LINKS: [(&str, &str); 3] = [
+    ("help", "https://crewdy.example/help"),
+    (
+        "feedback",
+        "mailto:feedback@example.com?subject=Crewdy%20feedback",
+    ),
+    ("privacy", "https://crewdy.example/privacy"),
+];
+
+/// What the place that runs Crewdy does for it. The desktop app is one host. The test server is another, which
+/// plays no sound, says nothing aloud, and keeps the clipboard in memory.
+pub trait Host: Send + Sync {
+    /// Sends an event to every connected window and client.
+    fn emit(&self, event: &str, payload: Value);
+    fn copy(&self, text: String) -> Result<()>;
+    fn quit(&self);
+    fn version(&self) -> String;
+    /// A status line changed. The desktop app shows it in the menu bar menu.
+    fn line_changed(&self, _line: usize, _text: &str) {}
+    /// The view was read. The desktop app names the primary bot in the menu bar menu.
+    fn view_read(&self, _state: &State) {}
+    /// The settings changed. The desktop app shows or hides the tray icon and sets the theme.
+    fn settings_changed(&self, _settings: &Settings) {}
+    /// True when the person can see the open page now, so a new reply there is read.
+    fn page_in_view(&self) -> bool {
+        true
+    }
+    fn play(&self, sound: Sound) {
+        platform::play(sound);
+    }
+    fn speak(&self, text: &str, voice: Option<&str>, speed: f32) -> std::io::Result<()> {
+        platform::speak(text, voice, speed)
+    }
+    fn voices(&self) -> Vec<String> {
+        platform::voices()
+    }
+    fn open(&self, url: &str) -> std::io::Result<()> {
+        platform::open(url)
+    }
+    fn set_launch_at_login(&self, on: bool) -> std::io::Result<()> {
+        platform::set_launch_at_login(on)
+    }
+}
+
+pub struct Crewdy {
+    host: Box<dyn Host>,
+    /// Commands run in parallel, so each load, change, and save of state.json or settings.json holds this. The
+    /// file stays the only copy of the state.
+    files: Mutex<()>,
+    lines: Mutex<[String; LINES]>,
+    history: Mutex<History>,
+    voices: OnceLock<Vec<String>>,
+    /// While a wake name is taught, the microphone audio goes here and not to the wake word model.
+    training: Mutex<Option<Sender<Vec<f32>>>>,
+    rate: OnceLock<i32>,
+    /// False while the person pauses listening in Settings.
+    listening: AtomicBool,
+    /// A bot whose next prompt the person starts with the microphone button, with no wake word.
+    dictate: Mutex<Option<String>>,
+    /// The next spoken prompt is a task to learn, from Teach a task.
+    task: AtomicBool,
+}
+
+pub fn listen_label(listening: bool) -> &'static str {
+    if listening {
+        "Pause Listening"
+    } else {
+        "Resume Listening"
+    }
+}
+
+/// The status line when no prompt waits. It says whether Crewdy hears wake names.
+fn idle_status(listening: bool) -> String {
+    (if listening {
+        "Listening for wake names"
+    } else {
+        "Wake names paused"
+    })
+    .into()
+}
+
+fn week_line(count: usize) -> String {
+    match count {
+        0 => "No prompts this week".into(),
+        1 => "1 prompt this week".into(),
+        _ => format!("{count} prompts this week"),
+    }
+}
+
+pub fn talk_label(state: &State) -> String {
+    state
+        .primary
+        .as_deref()
+        .and_then(|id| state.bot(id))
+        .map_or_else(
+            || "Choose a Primary Bot…".into(),
+            |bot| format!("Talk to {}", bot.name),
+        )
+}
+
+fn history_path() -> PathBuf {
+    data_dir().join("history.json")
+}
+
+fn avatar_path(id: &str) -> PathBuf {
+    avatars_dir().join(format!("{id}.png"))
+}
+
+fn sentence(text: &str) -> String {
+    let lower = text.to_lowercase();
+    let mut chars = lower.chars();
+    chars.next().map_or(String::new(), |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// The name people see for a bot ID, which stays the same after a rename.
+fn bot_name(id: &str) -> String {
+    State::load(&state_path())
+        .ok()
+        .and_then(|state| state.bot(id).map(|bot| bot.name.clone()))
+        .unwrap_or_else(|| id.to_string())
+}
+
+/// The ID and the name of the bot that a wake word belongs to.
+fn bot_for_word(word: &str) -> (String, String) {
+    State::load(&state_path())
+        .ok()
+        .and_then(|state| {
+            state
+                .bot_for_word(word)
+                .map(|bot| (bot.id.clone(), bot.name.clone()))
+        })
+        .unwrap_or_else(|| (word.to_string(), word.to_string()))
+}
+
+fn bot_view(state: &State, bot: &Bot) -> BotView {
+    BotView {
+        id: bot.id.clone(),
+        name: bot.name.clone(),
+        harness: bot.harness.clone(),
+        harness_name: harness::find(&bot.harness)
+            .map_or_else(|| bot.harness.clone(), |h| h.name().into()),
+        avatar: bot.avatar,
+        voice: bot.voice.clone(),
+        speed: bot.speed.unwrap_or(1.0),
+        name_problem: state.check_name(&bot.id, &bot.name).err().map(|e| e.to_string()),
+        has_word: state.has_word(bot),
+        primary: state.primary.as_deref() == Some(bot.id.as_str()),
+        pinned: bot.pinned,
+        hidden: bot.hidden,
+        unread: bot.unread,
+    }
+}
+
+/// Reads one named argument. A missing argument reads as JSON null, so an `Option` argument can be left out.
+fn arg<T: DeserializeOwned>(args: &Value, name: &str) -> Result<T> {
+    let value = args.get(name).cloned().unwrap_or(Value::Null);
+    serde_json::from_value(value).map_err(|e| format!("Bad argument {name}: {e}").into())
+}
+
+fn done() -> Result<Value> {
+    Ok(Value::Null)
+}
+
+impl Crewdy {
+    /// Makes the one Crewdy of this program. It lives until the program ends, so the thread that waits for a
+    /// reply can hold it.
+    pub fn start(host: Box<dyn Host>) -> &'static Self {
+        let listening = settings::load().listening;
+        Box::leak(Box::new(Self {
+            host,
+            files: Mutex::default(),
+            lines: Mutex::new(
+                [
+                    "Starting",
+                    "No prompts yet",
+                    "No replies yet",
+                    "No prompts this week",
+                ]
+                .map(String::from),
+            ),
+            history: Mutex::new(History::load(&history_path())),
+            voices: OnceLock::new(),
+            training: Mutex::default(),
+            rate: OnceLock::new(),
+            listening: AtomicBool::new(listening),
+            dictate: Mutex::default(),
+            task: AtomicBool::new(false),
+        }))
+    }
+
+    pub fn lines(&self) -> [String; LINES] {
+        self.lines.lock().unwrap().clone()
+    }
+
+    pub fn listening(&self) -> bool {
+        self.listening.load(Ordering::Relaxed)
+    }
+
+    /// Runs one command from a frontend. These are all the commands there are.
+    pub fn call(&'static self, cmd: &str, args: &Value) -> Result<Value> {
+        match cmd {
+            "view" => Ok(serde_json::to_value(self.view())?),
+            "open_page" => self.open_page(arg(args, "bot")?).and_then(|()| done()),
+            "add_bot" => Ok(json!(self.add_bot(&arg::<String>(args, "name")?, &arg::<String>(args, "harness")?)?)),
+            "set_harness" => {
+                let (bot, harness): (String, String) = (arg(args, "bot")?, arg(args, "harness")?);
+                self.change_state(|state| state.set_harness(&bot, &harness))?;
+                done()
+            }
+            "set_pinned" => {
+                let pinned: bool = arg(args, "pinned")?;
+                self.change_bot(&arg::<String>(args, "bot")?, |b| b.pinned = pinned)?;
+                done()
+            }
+            "set_hidden" => {
+                let hidden: bool = arg(args, "hidden")?;
+                self.change_bot(&arg::<String>(args, "bot")?, |b| b.hidden = hidden)?;
+                done()
+            }
+            "set_unread" => {
+                let unread: bool = arg(args, "unread")?;
+                self.change_bot(&arg::<String>(args, "bot")?, |b| b.unread = unread)?;
+                done()
+            }
+            "set_primary" => self.set_primary(arg(args, "bot")?).and_then(|()| done()),
+            "delete_bot" => self.delete_bot(&arg::<String>(args, "bot")?).and_then(|()| done()),
+            "teach_wake_name" => Ok(json!(self.teach(&arg::<String>(args, "bot")?, &arg::<String>(args, "name")?)?)),
+            "stop_teaching" => {
+                // Dropping the sender ends the recording with "Cancelled".
+                *self.training.lock().unwrap() = None;
+                done()
+            }
+            "set_avatar" => self.set_avatar(&arg::<String>(args, "bot")?, &arg::<String>(args, "png")?).and_then(|()| done()),
+            "remove_avatar" => {
+                let bot: String = arg(args, "bot")?;
+                let _ = std::fs::remove_file(avatar_path(&bot));
+                self.change_bot(&bot, |b| b.avatar = None)?;
+                done()
+            }
+            "avatar" => Ok(json!(self.avatar(&arg::<String>(args, "bot")?)?)),
+            "send_prompt" => self.send_prompt(arg(args, "bot")?, &arg::<String>(args, "text")?).and_then(|()| done()),
+            "dictate" => self.dictate(arg(args, "bot")?, arg::<Option<bool>>(args, "task")?.unwrap_or(false)).and_then(|()| done()),
+            "copy_chat" => {
+                let bot: String = arg(args, "bot")?;
+                let text = self
+                    .history
+                    .lock()
+                    .unwrap()
+                    .transcript(&bot, &bot_name(&bot))
+                    .ok_or("This chat is empty")?;
+                self.host.copy(text)?;
+                done()
+            }
+            "voices" => Ok(json!(self.voices())),
+            "set_voice" => self.set_voice(&arg::<String>(args, "bot")?, arg(args, "voice")?, arg(args, "speed")?).and_then(|()| done()),
+            "settings" => Ok(serde_json::to_value(settings::load())?),
+            "set_settings" => self.set_settings(arg(args, "settings")?).and_then(|()| done()),
+            "clear_history" => {
+                self.history.lock().unwrap().clear();
+                self.changed();
+                done()
+            }
+            "open_link" => {
+                let name: String = arg(args, "name")?;
+                let (_, url) = LINKS.iter().find(|(n, _)| *n == name).ok_or("Crewdy has no such link")?;
+                self.host.open(url)?;
+                done()
+            }
+            "open_url" => self.open_url(&arg::<String>(args, "url")?).and_then(|()| done()),
+            "copy_text" => self.host.copy(arg(args, "text")?).and_then(|()| done()),
+            "speak_text" => {
+                let (bot, text): (String, String) = (arg(args, "bot")?, arg(args, "text")?);
+                let state = State::load(&state_path())?;
+                self.speak_as(state.bot(&bot), &text)?;
+                done()
+            }
+            "about" => Ok(serde_json::to_value(About {
+                version: self.host.version(),
+                data_folder: data_dir().display().to_string(),
+            })?),
+            "quit_app" => {
+                self.host.quit();
+                done()
+            }
+            _ => Err(format!("Crewdy has no command {cmd}").into()),
+        }
+    }
+
+    fn changed(&self) {
+        self.host.emit(CHANGED, Value::Null);
+    }
+
+    /// Puts a status line in place and tells the window to read the new state.
+    pub fn show(&self, line: usize, text: String) {
+        self.host.line_changed(line, &text);
+        self.lines.lock().unwrap()[line] = text;
+        self.changed();
+    }
+
+    fn change_state(&self, change: impl FnOnce(&mut State) -> Result<()>) -> Result<()> {
+        let _files = self.files.lock().unwrap();
+        let path = state_path();
+        let mut state = State::load(&path)?;
+        change(&mut state)?;
+        state.save(&path)?;
+        self.changed();
+        Ok(())
+    }
+
+    fn change_bot(&self, id: &str, change: impl FnOnce(&mut Bot)) -> Result<()> {
+        self.change_state(|state| {
+            change(state.bot_mut(id)?);
+            Ok(())
+        })
+    }
+
+    pub fn view(&self) -> View {
+        let state = State::load(&state_path()).unwrap_or_default();
+        // The page asks for the view after each change, so the menu bar name stays current with it.
+        self.host.view_read(&state);
+        View {
+            page: state.shown_page(),
+            bots: state
+                .sidebar_order()
+                .into_iter()
+                .map(|bot| bot_view(&state, bot))
+                .collect(),
+            harnesses: harness::list(),
+            models: Engine::models_installed(&models_dir()),
+            voice: !state.voice.is_empty(),
+            lines: self.lines(),
+            history: self.history.lock().unwrap().all().clone(),
+            listening: self.listening(),
+        }
+    }
+
+    fn open_page(&self, bot: String) -> Result<()> {
+        let _files = self.files.lock().unwrap();
+        let path = state_path();
+        let mut state = State::load(&path)?;
+        if let Ok(shown) = state.bot_mut(&bot) {
+            shown.unread = false;
+        }
+        state.page = Some(bot);
+        state.save(&path)
+    }
+
+    /// Adds a bot with no wake word yet and opens its page. The window then asks the person to teach the wake name.
+    fn add_bot(&self, name: &str, harness: &str) -> Result<String> {
+        let mut id = String::new();
+        self.change_state(|state| {
+            id = state.add_bot(name, harness)?;
+            state.page = Some(id.clone());
+            Ok(())
+        })?;
+        Ok(id)
+    }
+
+    /// Makes a bot the primary bot. The old primary bot stays pinned, so it keeps its place near the top.
+    fn set_primary(&self, bot: String) -> Result<()> {
+        self.change_state(|state| {
+            state.bot_mut(&bot)?.hidden = false;
+            if let Some(old) = state.primary.replace(bot.clone()).filter(|old| *old != bot)
+                && let Ok(old) = state.bot_mut(&old)
+            {
+                old.pinned = true;
+            }
+            Ok(())
+        })
+    }
+
+    /// Deletes a bot: its wake word, avatar, and chat.
+    fn delete_bot(&self, bot: &str) -> Result<()> {
+        self.change_state(|state| {
+            if state.primary.as_deref() == Some(bot) {
+                return Err("Replace the primary bot before you delete it".into());
+            }
+            state.remove_bot(bot).map(drop)
+        })?;
+        let _ = std::fs::remove_file(avatar_path(bot));
+        self.history.lock().unwrap().remove(bot);
+        self.changed();
+        Ok(())
+    }
+
+    fn set_avatar(&self, bot: &str, png: &str) -> Result<()> {
+        use base64::Engine as _;
+        let bytes = base64::prelude::BASE64_STANDARD.decode(png)?;
+        if !bytes.starts_with(PNG_START) || bytes.len() > IMAGE_LIMIT {
+            return Err("Use a PNG image under 2 MB".into());
+        }
+        std::fs::create_dir_all(avatars_dir())?;
+        std::fs::write(avatar_path(bot), &bytes)?;
+        self.change_bot(bot, |b| b.avatar = Some(state::now()))
+    }
+
+    /// The avatar as a data URL, because the page loads only local images.
+    fn avatar(&self, bot: &str) -> Result<String> {
+        use base64::Engine as _;
+        let bytes = std::fs::read(avatar_path(bot))?;
+        Ok(format!(
+            "data:image/png;base64,{}",
+            base64::prelude::BASE64_STANDARD.encode(bytes)
+        ))
+    }
+
+    /// A new message brings a hidden bot back to the sidebar. A reply off screen also marks it unread.
+    fn mark_message(&self, bot: &str, reply: bool) {
+        let _files = self.files.lock().unwrap();
+        let path = state_path();
+        let Ok(mut state) = State::load(&path) else {
+            return;
+        };
+        let on_page = state.page.as_deref() == Some(bot) && self.host.page_in_view();
+        let Ok(changed) = state.bot_mut(bot) else {
+            return;
+        };
+        changed.hidden = false;
+        if reply && !on_page {
+            changed.unread = true;
+        }
+        let _ = state.save(&path);
+    }
+
+    fn remember_prompt(&self, bot: &str, prompt: &str) {
+        self.history.lock().unwrap().add_prompt(bot, prompt);
+        self.mark_message(bot, false);
+        self.changed();
+    }
+
+    fn speak_as(&self, bot: Option<&Bot>, text: &str) -> std::io::Result<()> {
+        let settings = settings::load();
+        let spoken: String = text.chars().take(SPOKEN_TEXT_LIMIT).collect();
+        self.host.speak(
+            &spoken,
+            bot.and_then(|b| b.voice.as_deref())
+                .or(settings.voice.as_deref()),
+            bot.and_then(|b| b.speed).unwrap_or(settings.speed),
+        )
+    }
+
+    /// Saves a reply, shows it, and reads it aloud.
+    fn answered(&self, bot: &str, reply: Reply) {
+        self.history
+            .lock()
+            .unwrap()
+            .add_answer(bot, &reply.text, reply.choices);
+        self.mark_message(bot, true);
+        self.show(REPLY, format!("{}: {}", bot_name(bot), reply.text));
+        self.show(STATUS, idle_status(self.listening()));
+        if settings::load().speak_replies {
+            let state = State::load(&state_path()).unwrap_or_default();
+            if let Err(error) = self.speak_as(state.bot(bot), &reply.text) {
+                self.show(STATUS, error.to_string());
+            }
+        }
+    }
+
+    /// Sends a prompt to the bot's harness. The answer comes on another thread, so the caller does not wait for it.
+    fn deliver(&'static self, bot: String, text: String) -> Result<()> {
+        let (name, harness, count) = {
+            let _files = self.files.lock().unwrap();
+            let path = state_path();
+            let mut state = State::load(&path)?;
+            let found = state.bot(&bot).ok_or("This bot is not in your crew")?;
+            let (name, harness) = (found.name.clone(), found.harness.clone());
+            let harness = harness::find(&harness).ok_or_else(|| format!("Crewdy has no harness {harness}"))?;
+            let count = state.record_send();
+            state.save(&path)?;
+            (name, harness, count)
+        };
+        self.show(WEEK, week_line(count));
+        self.host.play(Sound::Sent);
+        self.show(STATUS, format!("Waiting for {name}"));
+        thread::spawn(move || match harness.ask(&name, &text) {
+            Ok(reply) => self.answered(&bot, reply),
+            Err(error) => {
+                self.host.play(Sound::Refused);
+                self.show(STATUS, format!("{name}: {error}"));
+            }
+        });
+        Ok(())
+    }
+
+    /// A prompt typed in the chat, or a choice clicked in it. It goes the same way as a spoken prompt.
+    fn send_prompt(&'static self, bot: String, text: &str) -> Result<()> {
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return Err("Type a prompt first".into());
+        }
+        if text.chars().count() > TYPED_LIMIT {
+            return Err(format!("Use {TYPED_LIMIT} characters or fewer").into());
+        }
+        if State::load(&state_path())
+            .ok()
+            .and_then(|state| state.bot(&bot).cloned())
+            .is_none()
+        {
+            return Err("This bot is not in your crew".into());
+        }
+        self.remember_prompt(&bot, &text);
+        self.show(PROMPT, format!("{}: {text}", bot_name(&bot)));
+        self.deliver(bot, text)
+            .inspect_err(|_| self.host.play(Sound::Refused))
+    }
+
+    /// The microphone button: the next words go to this bot, with no wake word.
+    fn dictate(&self, bot: String, task: bool) -> Result<()> {
+        if !self.listening() {
+            return Err("Wake names are paused. Click Paused in the top bar to listen again.".into());
+        }
+        self.task.store(task, Ordering::Relaxed);
+        *self.dictate.lock().unwrap() = Some(bot);
+        Ok(())
+    }
+
+    /// The menu bar item Talk to: the next words go to the primary bot. False when there is no primary bot.
+    pub fn talk(&self) -> bool {
+        match State::load(&state_path()).ok().and_then(|s| s.primary) {
+            Some(bot) if self.listening() => *self.dictate.lock().unwrap() = Some(bot),
+            Some(_) => self.show(STATUS, "Wake names paused. Resume Listening first.".into()),
+            None => {
+                self.show(STATUS, "Choose a primary bot first".into());
+                return false;
+            }
+        }
+        true
+    }
+
+    fn voices(&self) -> Vec<String> {
+        self.voices.get_or_init(|| self.host.voices()).clone()
+    }
+
+    /// Saves the voice and speed of a bot, then reads a short line with them.
+    fn set_voice(&self, bot: &str, voice: Option<String>, speed: f32) -> Result<()> {
+        if voice.as_ref().is_some_and(|v| !self.voices().contains(v)) {
+            return Err("This voice is not on this computer".into());
+        }
+        if !settings::SPEEDS.contains(&speed) {
+            return Err("Use a speed from 0.5x to 2x".into());
+        }
+        let mut name = String::new();
+        self.change_bot(bot, |b| {
+            b.voice = voice.clone();
+            b.speed = Some(speed);
+            name = b.name.clone();
+        })?;
+        Ok(self.host.speak(&format!("Hi, I am {name}."), voice.as_deref(), speed)?)
+    }
+
+    /// Saves the settings and puts each one in force at once.
+    pub fn set_settings(&self, settings: Settings) -> Result<()> {
+        if settings.voice.as_ref().is_some_and(|v| !self.voices().contains(v)) {
+            return Err("This voice is not on this computer".into());
+        }
+        let old = {
+            let _files = self.files.lock().unwrap();
+            let old = settings::load();
+            settings::save(&settings)?;
+            old
+        };
+        if old.launch_at_login != settings.launch_at_login {
+            self.host.set_launch_at_login(settings.launch_at_login)?;
+        }
+        self.apply_settings(&settings);
+        if old.listening != settings.listening {
+            self.show(STATUS, idle_status(settings.listening));
+        }
+        if (old.voice.as_ref(), old.speed) != (settings.voice.as_ref(), settings.speed) {
+            self.host.speak("This is my voice.", settings.voice.as_deref(), settings.speed)?;
+        }
+        Ok(())
+    }
+
+    pub fn apply_settings(&self, settings: &Settings) {
+        self.listening.store(settings.listening, Ordering::Relaxed);
+        self.host.settings_changed(settings);
+    }
+
+    /// The menu bar item that pauses or resumes listening.
+    pub fn toggle_listening(&self) -> Result<()> {
+        let mut settings = settings::load();
+        settings.listening = !settings.listening;
+        self.set_settings(settings)?;
+        self.changed();
+        Ok(())
+    }
+
+    /// A link in a bot reply. Only a web link opens, so a reply cannot start a file or an app.
+    fn open_url(&self, url: &str) -> Result<()> {
+        let web = url.starts_with("https://") || url.starts_with("http://");
+        if !web || url.len() > 2048 || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err("Crewdy opens only web links".into());
+        }
+        Ok(self.host.open(url)?)
+    }
+
+
+    fn handle(&'static self, event: Event) {
+        match event {
+            Event::Woke(word) => {
+                if settings::load().wake_sound {
+                    self.host.play(Sound::Wake);
+                }
+                self.show(STATUS, format!("Listening for {}", bot_for_word(&word).1));
+            }
+            Event::Prompt { bot: word, text, voice } => {
+                let (bot, name) = bot_for_word(&word);
+                let mut text = sentence(&text);
+                if self.task.swap(false, Ordering::Relaxed) && !text.is_empty() {
+                    text = format!("{TASK_PROMPT}{text}");
+                }
+                self.remember_prompt(&bot, &text);
+                self.show(PROMPT, format!("{name}: {text}"));
+                let refused = if voice < VOICE_MATCH {
+                    Some(format!("Voice not matched ({voice:.2})"))
+                } else if text.is_empty() {
+                    Some("No prompt heard".to_string())
+                } else if text.to_lowercase().ends_with("cancel") {
+                    Some("Cancelled".to_string())
+                } else {
+                    None
+                };
+                if let Some(reason) = refused {
+                    self.host.play(Sound::Refused);
+                    self.show(STATUS, reason);
+                    return;
+                }
+                if let Err(error) = self.deliver(bot, text) {
+                    self.host.play(Sound::Refused);
+                    self.show(STATUS, error.to_string());
+                }
+            }
+        }
+    }
+
+    /// The microphone is open only while Crewdy listens for wake names or records a wake name.
+    fn needs_mic(&self) -> bool {
+        self.listening() || self.training.lock().unwrap().is_some()
+    }
+
+    /// The microphone loop of the desktop app. It returns only on an error.
+    pub fn listen(&'static self) -> Result<()> {
+        let engine = Engine::load(&models_dir())?;
+        let rate = platform::mic_rate()?;
+        let _ = self.rate.set(rate);
+        let mut listener = Listener::new(&engine, rate)?;
+        let (mut words, mut last_check) = (None, Instant::now() - Duration::from_secs(2));
+        let mut own_voice = Instant::now() - OWN_VOICE_TAIL;
+        self.show(STATUS, idle_status(self.listening()));
+        loop {
+            // While paused, the stream is closed, so macOS shows no microphone in use.
+            if !self.needs_mic() {
+                thread::sleep(MIC_IDLE);
+                continue;
+            }
+            let (stream, mic, _) = platform::open_mic()?;
+            while self.needs_mic() {
+                let samples = match mic.recv_timeout(MIC_IDLE) {
+                    Ok(samples) => samples,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => return Err("microphone stopped".into()),
+                };
+                if let Some(training) = self.training.lock().unwrap().as_ref() {
+                    let _ = training.send(samples);
+                    continue;
+                }
+                if !self.listening() {
+                    continue;
+                }
+                if !listener.is_listening() && last_check.elapsed() >= Duration::from_secs(1) {
+                    last_check = Instant::now();
+                    let state = State::load(&state_path())?;
+                    if words.as_ref() != Some(&state.words) {
+                        listener.set_profile(&state.words, state.voice)?;
+                        words = Some(state.words);
+                    }
+                }
+                if let Some(bot) = self.dictate.lock().unwrap().take() {
+                    let state = State::load(&state_path())?;
+                    if let Some(bot) = state.bot(&bot) {
+                        listener.start(&bot.word());
+                        self.show(STATUS, format!("Listening for {}", bot.name));
+                    }
+                }
+                // A reply read aloud can say a bot name, and that must not wake the bot.
+                if !listener.is_listening() {
+                    if platform::is_speaking() {
+                        own_voice = Instant::now();
+                    }
+                    if own_voice.elapsed() < OWN_VOICE_TAIL {
+                        listener.forget();
+                        continue;
+                    }
+                }
+                if let Some(event) = listener.push(&samples)? {
+                    self.handle(event);
+                }
+            }
+            drop(stream);
+        }
+    }
+
+    /// Records the name 5 times from the live microphone, then makes it the bot's name and wake word.
+    fn teach(&self, id: &str, name: &str) -> Result<String> {
+        let state = State::load(&state_path())?;
+        let name = state.check_name(id, name)?;
+        let rate = *self.rate.get().ok_or("The microphone is not ready")?;
+        let engine = Engine::load(&models_dir())?;
+        let (sender, mic) = channel();
+        *self.training.lock().unwrap() = Some(sender);
+        let takes = (1..=TAKES).map(|take| {
+            self.host.emit(TRAINING, json!(take));
+            self.host.play(Sound::Take);
+            while mic.try_recv().is_ok() {}
+            let mut audio = Vec::new();
+            while audio.len() < rate as usize * TAKE_SECONDS {
+                audio.extend(mic.recv().map_err(|_| "Cancelled")?);
+            }
+            Ok(audio)
+        });
+        let takes = takes.collect::<Result<Vec<_>>>();
+        *self.training.lock().unwrap() = None;
+        let takes = takes?;
+        self.host.emit(TRAINING, json!(TAKES + 1));
+        let word = engine.enroll(&name, &takes, rate)?;
+        let voice = engine.embedding(rate, &takes.concat())?;
+        self.change_state(|state| state.rename(id, &name, word, voice))?;
+        Ok(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_bar_lines_read_well() {
+        assert_eq!(
+            [week_line(0), week_line(1), week_line(3)],
+            [
+                "No prompts this week",
+                "1 prompt this week",
+                "3 prompts this week"
+            ]
+        );
+        let mut state = State::default();
+        assert_eq!(talk_label(&state), "Choose a Primary Bot…");
+        let id = state.add_bot("Nova", harness::DEFAULT).unwrap();
+        state.primary = Some(id);
+        assert_eq!(talk_label(&state), "Talk to Nova");
+    }
+
+    #[test]
+    fn a_bot_view_names_its_harness_and_wake_word() {
+        let mut state = State::default();
+        let id = state.add_bot("Nova", harness::DEFAULT).unwrap();
+        let view = bot_view(&state, state.bot(&id).unwrap());
+        assert_eq!((view.harness_name.as_str(), view.has_word), ("No agent yet", false));
+        assert_eq!(view.name_problem, None);
+    }
+
+    #[test]
+    fn a_missing_argument_reads_as_none() {
+        let args = json!({ "bot": "bot-1" });
+        assert_eq!(arg::<String>(&args, "bot").unwrap(), "bot-1");
+        assert_eq!(arg::<Option<bool>>(&args, "task").unwrap(), None);
+        assert!(arg::<String>(&args, "text").is_err());
+    }
+}

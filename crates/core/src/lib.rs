@@ -1,6 +1,7 @@
 //! Crewdy without a window. The desktop app in crates/app is one host for this crate. It does not depend on Tauri,
 //! so `cargo test -p crewdy-core` tests it alone, and a server can use it later.
 
+pub mod api;
 pub mod bpe;
 pub mod harness;
 pub mod history;
@@ -23,8 +24,11 @@ fn data_dir_named(mac: &str, linux: &str) -> PathBuf {
         .join(linux)
 }
 
+/// Tests and `crewdy serve --test` set this to a temp folder, so they never touch real bots or chats.
+pub const DATA_DIR_VAR: &str = "CREWDY_DATA_DIR";
+
 pub fn data_dir() -> PathBuf {
-    data_dir_named("Crewdy", "crewdy")
+    std::env::var_os(DATA_DIR_VAR).map_or_else(|| data_dir_named("Crewdy", "crewdy"), PathBuf::from)
 }
 
 pub fn state_path() -> PathBuf {
@@ -38,6 +42,9 @@ pub fn models_dir() -> PathBuf {
 /// The app was named Crew, and Intercom before that. The old folder holds the models and the voice print, so it
 /// moves once.
 pub fn move_old_data() -> std::io::Result<()> {
+    if std::env::var_os(DATA_DIR_VAR).is_some() {
+        return Ok(());
+    }
     let new = data_dir();
     if new.exists() {
         return Ok(());

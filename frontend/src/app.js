@@ -1,5 +1,5 @@
-const { invoke } = window.__TAURI__.core;
-const { listen } = window.__TAURI__.event;
+// Commands and events go through the Crewdy server (bridge.js). Tests with mock.js use window.__TAURI__.
+const { invoke, listen } = window.crewdyBridge ?? { invoke: window.__TAURI__.core.invoke, listen: window.__TAURI__.event.listen };
 
 const REFRESH_MS = 3000;
 const PHOTO_SIZE = 256;
@@ -1749,7 +1749,7 @@ try { zoom = ZOOM_STEPS.includes(Number(localStorage.getItem("zoom"))) ? Number(
 function setZoom(level) {
   zoom = level;
   try { localStorage.setItem("zoom", String(level)); } catch { /* The level then lasts until Crewdy quits. */ }
-  window.__TAURI__.webview?.getCurrentWebview().setZoom(level).catch(() => {});
+  window.__TAURI__?.webview?.getCurrentWebview().setZoom(level).catch(() => {});
 }
 
 function stepZoom(step) {
@@ -1775,7 +1775,7 @@ async function toggleListening() {
 }
 
 async function toggleFullscreen() {
-  const current = window.__TAURI__.window?.getCurrentWindow();
+  const current = window.__TAURI__?.window?.getCurrentWindow();
   if (current) await current.setFullscreen(!(await current.isFullscreen()));
 }
 

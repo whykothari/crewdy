@@ -13,12 +13,27 @@ The repo is one Cargo workspace and one web frontend.
 | Folder | What it is | Depends on |
 | --- | --- | --- |
 | `crates/protocol` | The serde types that the backend and the frontend send to each other. No logic. | serde |
-| `crates/core` | Crewdy without a window: bots, chat history, harnesses, wake words, speech, sounds. No Tauri. | protocol |
-| `crates/app` | The Tauri desktop app. Thin commands that check input and call core. Window, tray, menu, microphone thread. | core, protocol, tauri |
-| `frontend/src` | The window: plain HTML, CSS, and JavaScript, with no build step and no framework. | the commands of `crates/app` |
-| `frontend/tests` | Playwright tests of the window with a fake Tauri bridge. | |
+| `crates/core` | Crewdy without a window: bots, chat history, harnesses, wake words, speech, sounds, and every command (`api`). No Tauri. | protocol |
+| `crates/server` | One WebSocket on 127.0.0.1 with a token, for the window, a browser, and tests. | core, protocol |
+| `crates/app` | The Tauri desktop app: window, tray, menu, microphone thread. Also `crewdy serve --test`. | core, server, protocol, tauri |
+| `frontend/src` | The window: plain HTML, CSS, and JavaScript, with no build step and no framework. | the commands of `crates/core/src/api.rs` |
+| `frontend/tests` | Playwright tests of the window: with a fake bridge, and with the real core. | |
 
-The frontend can call only the commands in the `generate_handler!` list in `crates/app/src/main.rs`. The CSP in `crates/app/tauri.conf.json` blocks inline and remote scripts. A later server for the phone app can use `crates/core` and `crates/protocol` with no change.
+The window and a browser send every command over the same WebSocket. The server listens on 127.0.0.1 only, makes a new token at each start, and refuses another Host or Origin, so other computers and other web pages cannot use it. The CSP in `crates/app/tauri.conf.json` blocks inline and remote scripts.
+
+## Open the page in a browser
+
+This starts the server with a temp data folder and the stub harness, with no window and no sound. It prints an address with a one-time token. Open it in Chrome to use the real core with DevTools.
+
+```bash
+cargo run -p crewdy -- serve --test
+```
+
+To see each request of the app itself in the terminal:
+
+```bash
+CREWDY_LOG=1 cargo run -p crewdy
+```
 
 ## How one prompt moves
 
@@ -114,10 +129,16 @@ This test prints the CPU cost of the wake word step for 30 seconds of room noise
 cargo test --release -p crewdy-core --test flow wake_listening_cost -- --ignored --nocapture
 ```
 
-The window tests open `frontend/src` in Chromium and WebKit with a fake Tauri bridge (`frontend/tests/mock.js`). They also check the speed and memory of the page. They need Node.js and get Playwright with `npx`.
+The window tests open `frontend/src` in Chromium and WebKit two ways: with a fake bridge (`frontend/tests/mock.js`), and against the real core with `crewdy serve --test` (`frontend/tests/server.test.mjs`). They also check the speed and memory of the page. They need Node.js 22 or newer and get Playwright with `npx`.
 
 ```bash
 ./scripts/test-ui.sh
+```
+
+This runs every layer and writes one report page with the result, time, log, and screenshots of each layer: `target/test-report/index.html`. It does not run the speech tests.
+
+```bash
+./scripts/test-all.sh
 ```
 
 This check builds the app and its tests on Debian in Docker, to find Linux build errors from a Mac. It needs a running Docker engine.
