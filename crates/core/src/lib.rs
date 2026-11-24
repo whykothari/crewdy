@@ -46,25 +46,65 @@ pub fn move_old_data() -> std::io::Result<()> {
         return Ok(());
     }
     let new = data_dir();
-    if new.exists() {
-        return Ok(());
+    if !new.exists() {
+        let old = [("Crew", "crew"), ("Intercom", "intercom")]
+            .into_iter()
+            .map(|(mac, linux)| data_dir_named(mac, linux))
+            .find(|old| old.exists());
+        if let Some(old) = old {
+            std::fs::rename(old, &new)?;
+        }
     }
-    let old = [("Crew", "crew"), ("Intercom", "intercom")]
-        .into_iter()
-        .map(|(mac, linux)| data_dir_named(mac, linux))
-        .find(|old| old.exists());
-    match old {
-        Some(old) => std::fs::rename(old, new),
-        None => Ok(()),
-    }?;
     // Avatars were alias icons when Crewdy imported other products' bots.
-    let (old, new) = (data_dir().join("alias-icons"), avatars_dir());
-    if old.exists() && !new.exists() {
-        std::fs::rename(old, new)?;
+    let (old, avatars) = (new.join("alias-icons"), avatars_dir());
+    if old.exists() && !avatars.exists() {
+        std::fs::rename(old, avatars)?;
+    }
+    // A file that stays does no harm, so Crewdy still starts.
+    if let Err(error) = remove_bridge_files(&new) {
+        eprintln!("Crewdy could not delete the old bridge files in {}: {error}", new.display());
+    }
+    Ok(())
+}
+
+/// The files of the removed bridge. `bridge.json` can hold a bridge token, so Crewdy deletes them and does not move them.
+const BRIDGE_FILES: [&str; 3] = ["bridge.json", "requests.log", "host-icons"];
+
+fn remove_bridge_files(dir: &std::path::Path) -> std::io::Result<()> {
+    for name in BRIDGE_FILES {
+        let path = dir.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path)?,
+            Ok(_) => std::fs::remove_file(&path)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
     }
     Ok(())
 }
 
 pub fn avatars_dir() -> PathBuf {
     data_dir().join("avatars")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_old_bridge_files_are_deleted_and_the_rest_stays() {
+        let dir = std::env::temp_dir().join(format!("crewdy-bridge-files-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("host-icons")).unwrap();
+        std::fs::write(dir.join("host-icons/dot.png"), b"png").unwrap();
+        std::fs::write(dir.join("bridge.json"), b"{\"token\":\"old\"}").unwrap();
+        std::fs::write(dir.join("requests.log"), b"log").unwrap();
+        std::fs::write(dir.join("state.json"), b"{}").unwrap();
+        remove_bridge_files(&dir).unwrap();
+        remove_bridge_files(&dir).unwrap();
+        for name in BRIDGE_FILES {
+            assert!(!dir.join(name).exists(), "{name} is still there");
+        }
+        assert!(dir.join("state.json").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
