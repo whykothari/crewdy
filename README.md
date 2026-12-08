@@ -158,3 +158,7 @@ Crewdy ships Inter 4.1 (`frontend/src/fonts/InterVariable.woff2`) under the SIL 
 | Wake words and speech-to-text | sherpa-onnx-streaming-zipformer-en-2023-06-26 | Apache 2.0, trained on LibriSpeech (CC BY) |
 | Voice detection | silero_vad (Silero VAD v4) | MIT |
 | Voice match | 3dspeaker_speech_campplus_sv_en_voxceleb_16k | See the 3D-Speaker project |
+
+## Licence
+
+Crewdy is under the Apache License 2.0, in `LICENSE`. The fonts and models above keep their own licences.

@@ -3,6 +3,7 @@ name = "crewdy-server"
 description = "The Crewdy server: one WebSocket on 127.0.0.1 for the window, a browser, and tests."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

@@ -3,6 +3,7 @@ name = "crewdy-core"
 description = "Crewdy without a window: bots, chat history, harnesses, wake words, and speech."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

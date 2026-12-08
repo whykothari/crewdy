@@ -3,6 +3,7 @@ name = "crewdy"
 description = "The Crewdy desktop app: a Tauri shell around crewdy-core."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]
