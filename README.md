@@ -1,53 +1,84 @@
-# Crewdy
+<p align="center">
+  <picture>
+    <source srcset="frontend/src/brand/crewdy-horizontal-dark.svg" media="(prefers-color-scheme: dark)">
+    <img src="frontend/src/brand/crewdy-horizontal-light.svg" alt="Crewdy" width="280">
+  </picture>
+</p>
 
-A desktop app for macOS and Linux where you build your own crew of bots and talk to them by voice. Say the name of a bot, then a prompt. Crewdy writes the prompt as text, sends it to the bot's harness, shows the reply, and reads it aloud.
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-Apache--2.0-blue?style=for-the-badge&labelColor=black" alt="Licence: Apache-2.0"></a>
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey?style=for-the-badge&labelColor=black" alt="Platform: macOS and Linux">
+  <img src="https://img.shields.io/badge/status-early%20preview-orange?style=for-the-badge&labelColor=black" alt="Status: early preview">
+</p>
 
-Crewdy owns each bot: its name, wake word, avatar, voice, and chat. A harness does the bot's work. The plan is to run bots on the agents that you already pay for: Claude Code, Codex, and Grok Build. For now the only harness is a stub that sends a fixed reply, so the app works end to end with no agent.
+<p align="center"><b>Build a crew of your own bots, and talk to them by voice.</b></p>
 
-Wake words, speech-to-text, and voice match run on the computer. Audio stays in memory and is never saved.
+![The Crewdy window: a bot list, a chat with Nova, and Nova's profile](docs/readme/app.png)
 
-## Layout
+Crewdy is a desktop app for macOS and Linux. Say the name of a bot, then a prompt. Crewdy writes the prompt as text, sends it to the bot, shows the reply, and reads it aloud.
 
-The repo is one Cargo workspace and one web frontend.
+Crewdy owns each bot: its name, wake word, avatar, voice, and chat. A harness does the work of the bot. The plan is to run bots on the agents that you already pay for: Claude Code, Codex, and Grok Build.
 
-| Folder | What it is | Depends on |
-| --- | --- | --- |
-| `crates/protocol` | The serde types that the backend and the frontend send to each other. No logic. | serde |
-| `crates/core` | Crewdy without a window: bots, chat history, harnesses, wake words, speech, sounds, and every command (`api`). No Tauri. | protocol |
-| `crates/server` | One WebSocket on 127.0.0.1 with a token, for the window, a browser, and tests. | core, protocol |
-| `crates/app` | The Tauri desktop app: window, tray, menu, microphone thread. Also `crewdy serve --test`. | core, server, protocol, tauri |
-| `frontend/src` | The window: plain HTML, CSS, and JavaScript, with no build step and no framework. | the commands of `crates/core/src/api.rs` |
-| `frontend/tests` | Playwright tests of the window: with a fake bridge, and with the real core. | |
+Wake words, speech-to-text, and voice match run on your computer. Crewdy keeps audio in memory and never saves it.
 
-The window and a browser send every command over the same WebSocket. The server listens on 127.0.0.1 only, makes a new token at each start, and refuses another Host or Origin, so other computers and other web pages cannot use it. The CSP in `crates/app/tauri.conf.json` blocks inline and remote scripts.
+> [!NOTE]
+> Crewdy is an early preview. The only harness today is a stub that sends a fixed reply. The app works end to end, but a bot cannot do real work yet.
 
-## Open the page in a browser
+## Contents
 
-This starts the server with a temp data folder and the stub harness, with no window and no sound. It prints an address with a one-time token. Open it in Chrome to use the real core with DevTools.
+- [Features](#features)
+- [How it works](#how-it-works)
+- [Quick start](#quick-start)
+- [Use Crewdy](#use-crewdy)
+- [Your data](#your-data)
+- [Development](#development)
+- [Roadmap](#roadmap)
+- [Contributing](#contributing)
+- [Credits](#credits)
+- [Licence](#licence)
 
-```bash
-cargo run -p crewdy -- serve --test
+## Features
+
+- **A crew of named bots.** Each bot has its own name, wake word, avatar, voice, and chat history.
+- **Wake words with no training data.** Type a name, then say it 5 times. Crewdy builds the wake word from the name.
+- **Voice match.** Crewdy sends a spoken prompt only when the voice is yours.
+- **On-device speech.** Wake words, speech-to-text, and voice match use local models. No audio leaves your computer.
+- **Low CPU in a quiet room.** A small voice detector runs first, and the wake word model runs only when someone talks.
+- **Type or talk.** Every bot also has a normal chat box.
+- **Replies read aloud.** Each bot can have its own system voice and speed.
+- **Bring your own agent.** A harness connects a bot to an agent. A new harness is one entry in a list.
+- **Local only.** The app talks to its window over one WebSocket on 127.0.0.1, with a new token at each start.
+
+## How it works
+
+```mermaid
+flowchart LR
+  MIC[Microphone] --> VAD[Voice detector]
+  VAD --> WAKE[Wake word]
+  WAKE --> STT[Speech-to-text]
+  STT --> MATCH[Voice match]
+  MATCH --> HARNESS[Bot harness]
+  HARNESS --> REPLY[Show and speak reply]
 ```
 
-To see each request of the app itself in the terminal:
+1. A small voice detector checks the microphone. The wake word model runs only while someone talks.
+2. The wake word model hears the name of a bot and checks it again on the last 2 seconds of audio. A near miss gives the same name a second chance for 6 seconds.
+3. While Crewdy reads a reply aloud, and for 0.5 seconds after, it ignores the microphone. A reply that says a bot name cannot wake that bot.
+4. The speech model writes the prompt. It stops after 1.5 seconds of silence.
+5. Voice match compares the wake word and the prompt with your voice print. Crewdy does not send a prompt in another voice.
+6. Crewdy does not send a prompt that ends with "cancel".
+7. Crewdy sends the prompt to the harness of the bot on its own thread.
+8. Crewdy saves the reply, shows it, and reads it aloud.
 
-```bash
-CREWDY_LOG=1 cargo run -p crewdy
-```
+A prompt that you type in the chat starts at step 7.
 
-## How one prompt moves
+## Quick start
 
-1. A small voice detector checks the microphone. The wake word model runs only while someone talks, so a quiet room costs almost no CPU.
-2. The wake word model hears the name of a bot and checks it again on the last 2 seconds of audio. A near miss gives the same name a second chance for 6 seconds. While Crewdy reads a reply aloud, and for 0.5 seconds after, it ignores the microphone, so a reply that says a bot name cannot wake that bot.
-3. The speech model writes the prompt. It stops after 1.5 seconds of silence.
-4. Voice match compares the wake word and the prompt with your voice print. Another voice gets no send.
-5. A prompt that ends with "cancel" is not sent.
-6. Crewdy sends the prompt to the bot's harness on its own thread.
-7. Crewdy saves the reply, shows it, and reads it aloud.
+You need [Rust](https://rustup.rs) (edition 2024) and Git. Crewdy has no release builds yet, so you build it from source.
 
-A prompt typed in the chat starts at step 6.
+### macOS
 
-## Set up on macOS
+Get the speech models, build the app, and open it:
 
 ```bash
 ./scripts/fetch-models.sh
@@ -61,17 +92,17 @@ A prompt typed in the chat starts at step 6.
 open target/Crewdy.app
 ```
 
-Allow the microphone when macOS asks. macOS shows the prompt only for a bundled, signed app. The build script signs Crewdy with your Apple Development or Developer ID certificate, so macOS asks only once. Without a certificate, it signs ad hoc and macOS asks again after each build.
+Allow the microphone when macOS asks. macOS shows this prompt only for a bundled, signed app. The build script signs Crewdy with your Apple Development or Developer ID certificate, so macOS asks only once. With no certificate, the script signs ad hoc, and macOS asks again after each build.
 
-For a quick run without the microphone prompt:
+To run Crewdy with no microphone prompt:
 
 ```bash
 cargo run -p crewdy
 ```
 
-## Set up on Linux
+### Linux
 
-The target is Ubuntu 24.04 or newer with GNOME. Install the build libraries and `speech-dispatcher`, which gives the `spd-say` voice.
+The target is Ubuntu 24.04 or newer with GNOME. Install the build libraries and `speech-dispatcher`, which gives the `spd-say` voice:
 
 ```bash
 sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libxdo-dev libssl-dev pkg-config build-essential speech-dispatcher
@@ -85,11 +116,15 @@ sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
 cargo run --release -p crewdy --features tauri/custom-protocol
 ```
 
-The data folder is `~/.local/share/crewdy`. Linux has no microphone prompt.
+Linux has no microphone prompt.
 
-## Bots
+## Use Crewdy
 
-Add Bot asks for a name and a harness. A name has 2 to 20 English letters or spaces, and two bots cannot share a name. Crewdy then asks you to teach the wake name: say the name after each tone, 5 times. The takes also update your voice print. Crewdy saves the name only after it hears it in at least 4 of the 5 takes.
+### Add a bot
+
+Click Add Bot, then give a name and a harness. A name has 2 to 20 English letters or spaces, and two bots cannot have the same name.
+
+Crewdy then asks you to teach the wake name. Say the name after each tone, 5 times. These takes also update your voice print. Crewdy saves the name only when it hears it in at least 4 of the 5 takes.
 
 To teach a wake word from the command line:
 
@@ -97,19 +132,66 @@ To teach a wake word from the command line:
 cargo run -p crewdy -- add Nova
 ```
 
-## Data
+### Talk to a bot
 
-All data is in the data folder: `~/Library/Application Support/Crewdy` on macOS.
+Say the name of the bot, then your prompt. Stop talking to send it. To stop a prompt, end it with "cancel". You can also type a prompt in the chat of the bot.
+
+## Your data
+
+Crewdy keeps all data on your computer, in one folder:
+
+- macOS: `~/Library/Application Support/Crewdy`
+- Linux: `~/.local/share/crewdy`
 
 | File | What it holds |
 | --- | --- |
-| `state.json` | Bots, wake words, voice print, primary bot, sidebar flags. |
-| `history.json` | The prompts and replies of each bot, up to 200 for each bot. |
-| `settings.json` | App settings. |
-| `avatars/<id>.png` | Bot avatars, 256 px. |
-| `models/` | The speech models from `fetch-models.sh`. |
+| `state.json` | Bots, wake words, voice print, primary bot, and sidebar flags |
+| `history.json` | The prompts and replies of each bot, up to 200 for each bot |
+| `settings.json` | App settings |
+| `avatars/<id>.png` | Bot avatars, 256 px |
+| `models/` | The speech models from `fetch-models.sh` |
 
-## Test
+Crewdy saves no audio. The voice print is a list of numbers, not a recording.
+
+## Development
+
+### Layout
+
+The repo is one Cargo workspace and one web frontend. Dependencies point one way: app, then server, then core, then protocol.
+
+| Folder | What it is |
+| --- | --- |
+| `crates/protocol` | The serde types that the backend and the frontend send to each other. No logic. |
+| `crates/core` | Crewdy with no window: bots, chat history, harnesses, wake words, speech, sounds, and every command (`api`). No Tauri. |
+| `crates/server` | One WebSocket on 127.0.0.1 with a token, for the window, a browser, and tests. |
+| `crates/app` | The Tauri desktop app: window, tray, menu, and microphone thread. Also `crewdy serve --test`. |
+| `frontend/src` | The window: plain HTML, CSS, and JavaScript, with no build step and no framework. |
+| `frontend/tests` | Playwright tests of the window, with a fake bridge and with the real core. |
+| `scripts` | Model download, app build, and test scripts. |
+
+The window and a browser send every command over the same WebSocket. The server listens on 127.0.0.1 only, makes a new token at each start, and refuses another Host or Origin. Other computers and other web pages cannot use it. The CSP in `crates/app/tauri.conf.json` blocks inline and remote scripts.
+
+### Open the window in a browser
+
+This command starts the real core with a temp data folder and the stub harness, with no window and no sound. It prints an address with a one-time token. Open the address in Chrome to use DevTools.
+
+```bash
+cargo run -p crewdy -- serve --test
+```
+
+To see each request of the app in the terminal:
+
+```bash
+CREWDY_LOG=1 cargo run -p crewdy
+```
+
+### Test
+
+Run every layer and write one report page, `target/test-report/index.html`, with the result, time, log, and screenshots of each layer:
+
+```bash
+./scripts/test-all.sh
+```
 
 Unit tests of all crates:
 
@@ -117,41 +199,58 @@ Unit tests of all crates:
 cargo test --workspace --lib --bins
 ```
 
-The speech flow tests use the real models and speech from the macOS `say` command. The Claude Code sandbox stops `say` from making audio, so run them outside it.
-
-```bash
-cargo test -p crewdy-core --test flow
-```
-
-This test prints the CPU cost of the wake word step for 30 seconds of room noise and 30 seconds of talk.
-
-```bash
-cargo test --release -p crewdy-core --test flow wake_listening_cost -- --ignored --nocapture
-```
-
-The window tests open `frontend/src` in Chromium and WebKit two ways: with a fake bridge (`frontend/tests/mock.js`), and against the real core with `crewdy serve --test` (`frontend/tests/server.test.mjs`). They also check the speed and memory of the page. They need Node.js 22 or newer and get Playwright with `npx`.
+Window tests in Chromium and WebKit, with a fake bridge (`frontend/tests/mock.js`) and against the real core (`frontend/tests/server.test.mjs`). They also check the speed and memory of the page. They need Node.js 22 or newer and get Playwright with `npx`.
 
 ```bash
 ./scripts/test-ui.sh
 ```
 
-This runs every layer and writes one report page with the result, time, log, and screenshots of each layer: `target/test-report/index.html`. It does not run the speech tests.
+Speech flow tests, with the real models and speech from the macOS `say` command. A sandbox can stop `say` from making audio, so run these tests outside a sandbox. `test-all.sh` does not run them.
 
 ```bash
-./scripts/test-all.sh
+cargo test -p crewdy-core --test flow
 ```
 
-This check builds the app and its tests on Debian in Docker, to find Linux build errors from a Mac. It needs a running Docker engine.
+The CPU cost of the wake word step for 30 seconds of room noise and 30 seconds of talk:
+
+```bash
+cargo test --release -p crewdy-core --test flow wake_listening_cost -- --ignored --nocapture
+```
+
+A Linux build check on Debian in Docker, to find Linux build errors from a Mac. It needs a running Docker engine.
 
 ```bash
 ./scripts/check-linux.sh
 ```
 
-## Fonts
+## Roadmap
 
-Crewdy ships Inter 4.1 (`frontend/src/fonts/InterVariable.woff2`) under the SIL Open Font License 1.1, in `frontend/src/fonts/Inter-LICENSE.txt`. macOS uses SF Pro. Linux uses Inter.
+- Harnesses for Claude Code, Codex, and Grok Build, which run on your own plan.
+- Packages for Linux: AppImage, `.deb`, and `.rpm`.
+- Remote access, with its own sign-in first.
 
-## Models
+## Contributing
+
+Contributions are welcome. Open an issue before a large change, so we can agree on the plan first.
+
+- Put logic in `crates/core`, with a unit test. Core has no Tauri, network, or UI code.
+- Add each new command to `Crewdy::call` in `crates/core/src/api.rs`. The frontend can call nothing else.
+- Keep all frontend code in `.js` and `.css` files. The CSP blocks inline scripts and styles.
+- Run `./scripts/test-all.sh` before you open a pull request.
+
+Do not report a security problem in a public issue. Use **Report a vulnerability** on the Security tab of this repository.
+
+## Credits
+
+Crewdy uses these projects:
+
+- [Tauri](https://tauri.app) for the desktop app
+- [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) for wake words, speech-to-text, and voice match
+- [Silero VAD](https://github.com/snakers4/silero-vad) for voice detection
+- [3D-Speaker](https://github.com/modelscope/3D-Speaker) for the voice match model
+- [Inter](https://rsms.me/inter/) for the font on Linux
+
+### Models
 
 | Job | Model | Licence |
 | --- | --- | --- |
@@ -159,6 +258,10 @@ Crewdy ships Inter 4.1 (`frontend/src/fonts/InterVariable.woff2`) under the SIL 
 | Voice detection | silero_vad (Silero VAD v4) | MIT |
 | Voice match | 3dspeaker_speech_campplus_sv_en_voxceleb_16k | See the 3D-Speaker project |
 
+### Fonts
+
+Crewdy ships Inter 4.1 (`frontend/src/fonts/InterVariable.woff2`) under the SIL Open Font License 1.1, in `frontend/src/fonts/Inter-LICENSE.txt`. macOS uses SF Pro. Linux uses Inter.
+
 ## Licence
 
-Crewdy is under the Apache License 2.0, in `LICENSE`. The fonts and models above keep their own licences.
+Crewdy is under the [Apache License 2.0](LICENSE). The fonts and models above keep their own licences.
