@@ -4,7 +4,7 @@ These images show the user journeys of other agent products. The feature issues 
 
 Git ignores the images, so they stay on the founder's computer only. The issues link to copies in older commits.
 
-Most images come from a public open-source repository, under that repository's licence. The founder shared `connect-apps-reference.png` from a product that is not named here. Do not publish it.
+Most images come from a public open-source repository, under that repository's licence. The founder shared `connect-apps-reference.png` from a product that is not named here.
 
 | Files | Source | Licence |
 | --- | --- | --- |
