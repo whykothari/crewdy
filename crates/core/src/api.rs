@@ -142,8 +142,11 @@ fn history_path() -> PathBuf {
     data_dir().join("history.json")
 }
 
-fn avatar_path(id: &str) -> PathBuf {
-    avatars_dir().join(format!("{id}.png"))
+/// The avatar file of a bot in the state. A client sends the id, so an unknown id gets no path: a made-up id such
+/// as `../x` must not reach a file outside the avatars folder.
+fn avatar_path(state: &State, id: &str) -> Result<PathBuf> {
+    let bot = state.bot(id).ok_or_else(|| format!("no bot {id}"))?;
+    Ok(avatars_dir().join(format!("{}.png", bot.id)))
 }
 
 fn sentence(text: &str) -> String {
@@ -275,7 +278,7 @@ impl Crewdy {
             "set_avatar" => self.set_avatar(&arg::<String>(args, "bot")?, &arg::<String>(args, "png")?).and_then(|()| done()),
             "remove_avatar" => {
                 let bot: String = arg(args, "bot")?;
-                let _ = std::fs::remove_file(avatar_path(&bot));
+                let _ = std::fs::remove_file(avatar_path(&State::load(&state_path())?, &bot)?);
                 self.change_bot(&bot, |b| b.avatar = None)?;
                 done()
             }
@@ -413,13 +416,17 @@ impl Crewdy {
 
     /// Deletes a bot: its wake word, avatar, and chat.
     fn delete_bot(&self, bot: &str) -> Result<()> {
+        let mut avatar = None;
         self.change_state(|state| {
             if state.primary.as_deref() == Some(bot) {
                 return Err("Replace the primary bot before you delete it".into());
             }
+            avatar = Some(avatar_path(state, bot)?);
             state.remove_bot(bot).map(drop)
         })?;
-        let _ = std::fs::remove_file(avatar_path(bot));
+        if let Some(avatar) = avatar {
+            let _ = std::fs::remove_file(avatar);
+        }
         self.history.lock().unwrap().remove(bot);
         self.changed();
         Ok(())
@@ -431,15 +438,16 @@ impl Crewdy {
         if !bytes.starts_with(PNG_START) || bytes.len() > IMAGE_LIMIT {
             return Err("Use a PNG image under 2 MB".into());
         }
+        let path = avatar_path(&State::load(&state_path())?, bot)?;
         std::fs::create_dir_all(avatars_dir())?;
-        std::fs::write(avatar_path(bot), &bytes)?;
+        std::fs::write(path, &bytes)?;
         self.change_bot(bot, |b| b.avatar = Some(state::now()))
     }
 
     /// The avatar as a data URL, because the page loads only local images.
     fn avatar(&self, bot: &str) -> Result<String> {
         use base64::Engine as _;
-        let bytes = std::fs::read(avatar_path(bot))?;
+        let bytes = std::fs::read(avatar_path(&State::load(&state_path())?, bot)?)?;
         Ok(format!(
             "data:image/png;base64,{}",
             base64::prelude::BASE64_STANDARD.encode(bytes)
@@ -800,6 +808,16 @@ mod tests {
         let view = bot_view(&state, state.bot(&id).unwrap());
         assert_eq!((view.harness_name.as_str(), view.has_word), ("No agent yet", false));
         assert_eq!(view.name_problem, None);
+    }
+
+    #[test]
+    fn only_a_known_bot_has_an_avatar_path() {
+        let mut state = State::default();
+        let id = state.add_bot("Nova", harness::DEFAULT).unwrap();
+        assert_eq!(avatar_path(&state, &id).unwrap(), avatars_dir().join(format!("{id}.png")));
+        for id in ["../state", "../../x", "/tmp/x", "bot-unknown", ""] {
+            assert!(avatar_path(&state, id).is_err(), "{id}");
+        }
     }
 
     #[test]
