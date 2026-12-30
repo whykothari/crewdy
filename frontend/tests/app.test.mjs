@@ -258,7 +258,7 @@ await test("the details panel shows status, agent, voice, and an Activity tab", 
 await test("Configure voice and Configure wake collapse and keep their state", async (page) => {
   await page.click("nav button:has-text('Grok')");
   await page.waitForFunction(() => document.querySelector(".who h1")?.textContent === "Grok");
-  assert.deepEqual(await page.$$eval(".group .group-title", (nodes) => nodes.map((node) => node.textContent)), ["Rules", "Configure voice", "Configure notices", "Configure wake"]);
+  assert.deepEqual(await page.$$eval(".group .group-title", (nodes) => nodes.map((node) => node.textContent)), ["Apps", "Rules", "Configure voice", "Configure notices", "Configure wake"]);
   assert.match(await page.textContent("[data-group=voice] summary"), /System voice, 1.0x/);
   assert.equal(await page.evaluate(() => document.querySelector("[data-group=voice]").open), false);
   assert.match(await page.textContent("[data-group=wake] summary"), /Not ready/);
