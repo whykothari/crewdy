@@ -47,7 +47,7 @@ Wake words, speech-to-text, and voice match run on your computer. Crewdy keeps a
 - **Type or talk.** Every bot also has a normal chat box.
 - **Replies read aloud.** Each bot can have its own system voice and speed.
 - **Bring your own agent.** Each bot runs on Claude Code, Codex, or Antigravity, with your own plan. Change the agent of a bot at any time, and the chat goes on.
-- **You approve risky actions.** A bot asks before it deletes, sends, pays, or leaves its sandbox. Allow once, always allow, or refuse.
+- **You approve risky actions.** A bot asks before it deletes, sends, pays, reads a password file, or leaves its sandbox. Allow it once, always allow that exact command, or refuse.
 - **A full history.** Search each chat, see each tool that a bot used, and read the activity log.
 - **Local only.** The app talks to its window over one WebSocket on 127.0.0.1, with a new token at each start.
 

@@ -18,6 +18,7 @@ mod redact;
 mod routines;
 mod schedule;
 pub mod settings;
+mod shell;
 pub mod speech;
 pub mod state;
 mod turns;

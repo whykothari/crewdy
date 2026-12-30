@@ -147,14 +147,14 @@ const commands = {
   decide_approval: ({ id, decision }) => {
     const approval = views.approvals.find((item) => item.id === id);
     if (!approval) throw "This request ended already";
-    if (approval.sensitive && decision === "always") throw "This needs a click each time";
+    if (!approval.rule && decision === "always") throw "This needs a click each time";
     views.approvals = views.approvals.filter((item) => item !== approval);
     const turn = openTurn(approval.chat);
     const call = turn.calls.at(-1);
     turn.status = "working";
     Object.assign(call, { who: "you", ...(decision === "refuse" ? { status: "refused", output: "refused" } : {}) });
     log("decision", approval.bot, call, decision === "refuse" ? "refused" : "allowed", "you");
-    if (decision === "always") commands.set_rule({ bot: approval.bot, tool: `${call.name}: ${call.input.split(" ")[0]}`, level: "allow" });
+    if (decision === "always") commands.set_rule({ bot: approval.bot, tool: approval.rule, level: "allow" });
   },
   list_rules: ({ bot: id }) => structuredClone(rules.filter((rule) => !id || rule.bot === id)),
   set_rule: ({ bot: id, tool, level }) => {
@@ -261,7 +261,7 @@ window.mockAsk = (chat, command, change = {}) => {
   mockTool(chat, { name: "Shell", input: command });
   const turn = openTurn(chat);
   turn.status = "waiting";
-  views.approvals.push({ id: `ask-${(lastId += 1)}`, chat, bot: chat, exchange: turn.id, tool: "Shell", title: "Run a command", detail: command, sensitive: null, created: now(), expires: now() + 600, ...change });
+  views.approvals.push({ id: `ask-${(lastId += 1)}`, chat, bot: chat, exchange: turn.id, tool: "Shell", title: "Run a command", detail: command, sensitive: null, rule: change.sensitive ? null : `Shell: ${command}`, created: now(), expires: now() + 600, ...change });
   mockEmit("changed");
 };
 window.mockFail = (chat, error, status = "failed") => { endTurn(chat, { status, error }); mockEmit("changed"); };

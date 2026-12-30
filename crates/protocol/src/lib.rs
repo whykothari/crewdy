@@ -124,6 +124,8 @@ pub struct Approval {
     pub detail: String,
     /// "delete", "message", "money", or "password". These need a click each time and cannot get a rule.
     pub sensitive: Option<String>,
+    /// The rule that "Always allow" makes. None when no rule can hold this action.
+    pub rule: Option<String>,
     pub created: u64,
     pub expires: u64,
 }

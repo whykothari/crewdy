@@ -1050,14 +1050,14 @@ await test("a tool shows as one closed line that opens to its input, output, and
   await page.waitForFunction(() => document.querySelector(".call-status").textContent === "Done");
   await page.click(".call summary");
   assert.match(await page.textContent(".call-body"), /npm run lint.*12 passed.*Allowed by a rule/s);
-  await page.evaluate(() => { for (const [id, who, status] of [["call-2", "sandbox", "done"], ["call-3", "agent review", "done"], ["call-4", "read tool", "done"], ["call-5", "no answer", "refused"], ["call-6", "you", "failed"]]) mockTool("NOVA", { id, who, status, input: `step ${id}`, output: "ok" }); });
+  await page.evaluate(() => { for (const [id, who, status] of [["call-2", "sandbox", "done"], ["call-3", "agent review", "done"], ["call-4", "no answer", "refused"], ["call-5", "you", "failed"], ["call-6", "you", "done"]]) mockTool("NOVA", { id, who, status, input: `step ${id}`, output: "ok" }); });
   await page.waitForSelector(".calls-more");
   assert.equal(await page.locator(".call").count(), 5);
   await page.click(".calls-more");
   assert.equal(await page.locator(".call").count(), 6);
   assert.equal(await page.$eval(".call", (n) => n.open), true, "an open card stays open");
   assert.deepEqual(await page.$$eval(".call-who", (n) => n.map((w) => w.textContent)), ["Allowed by a rule", "Ran in the sandbox", "Checked by the agent",
-    "Only reads, so it needs no approval", "Refused, because no answer came in time", "Allowed by you"]);
+    "Refused, because no answer came in time", "Allowed by you", "Allowed by you"]);
   await shot(page, "tools");
 });
 
@@ -1071,7 +1071,7 @@ async function approvals(page, name) {
   assert.equal(await page.textContent(".approval-title"), "Run a command");
   assert.equal(await page.textContent(".approval-detail"), "touch notes.txt\nls -la");
   assert.match(await page.textContent(".approval .expires"), /^Expires in 10 min$/);
-  assert.deepEqual(await page.$$eval(".approval button", (n) => n.map((b) => b.textContent)), ["Refuse", "Always allow", "Allow once"]);
+  assert.deepEqual(await page.$$eval(".approval button", (n) => n.map((b) => b.textContent)), ["Refuse", "Always allow this command", "Allow once"]);
   assert.match(await page.textContent(".status-card"), /Needs your approval/);
   assert.equal(await page.textContent(".call-status"), "Waiting");
   assert.equal(await page.textContent("nav [data-bot=NOVA] .badge.needs"), "1");
@@ -1235,17 +1235,17 @@ await test("the role and the instructions save when the person leaves the box, a
 
 await test("rules show in plain words, change their level, and go away", async (page) => {
   await page.evaluate(async () => {
-    for (const [bot, tool, level] of [["NOVA", "Shell: git", "allow"], ["NOVA", "Shell: npm test && ls", "allow"], ["GROK", "WebSearch", "never"]]) await window.__TAURI__.core.invoke("set_rule", { bot, tool, level });
+    for (const [bot, tool, level] of [["NOVA", "Shell: git status", "allow"], ["NOVA", "Shell: npm test && ls", "allow"], ["GROK", "WebSearch", "never"]]) await window.__TAURI__.core.invoke("set_rule", { bot, tool, level });
   });
   await page.click("nav button[data-bot=GROK]");
   await page.click("nav button[data-bot=NOVA]");
   await page.waitForFunction(() => document.querySelector("[data-group=rules] summary").textContent === "Rules2");
   await page.click("[data-group=rules] summary");
-  assert.deepEqual(await page.$$eval(".rule-text", (n) => n.map((t) => t.textContent)), ["Run git commands", "Run this command: npm test && ls"]);
+  assert.deepEqual(await page.$$eval(".rule-text", (n) => n.map((t) => t.textContent)), ["Run this command: git status", "Run this command: npm test && ls"]);
   await shot(page, "rules");
-  await page.selectOption("select[aria-label='Rule for Run git commands']", "ask");
+  await page.selectOption("select[aria-label='Rule for Run this command: git status']", "ask");
   await page.waitForFunction(() => calls.some(([cmd, a]) => cmd === "set_rule" && a.level === "ask"));
-  await page.click("[aria-label='Remove the rule Run git commands']");
+  await page.click("[aria-label='Remove the rule Run this command: git status']");
   await page.waitForFunction(() => document.querySelectorAll(".rule").length === 1);
   await page.keyboard.press(process.platform === "darwin" ? "Meta+Comma" : "Control+Comma");
   await page.click("#settings-nav >> text=Rules");

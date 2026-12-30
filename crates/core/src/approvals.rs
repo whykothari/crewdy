@@ -6,9 +6,11 @@ use crate::Result;
 use crate::db::Db;
 use crate::harness::Stop;
 use crate::redact::redact;
+use crate::shell;
 use crate::state::now;
 use crewdy_protocol::{Approval, Rule};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
@@ -20,8 +22,9 @@ pub const LEVELS: [&str; 3] = ["allow", "ask", "never"];
 
 pub const SHELL: &str = "Shell";
 pub const EDIT: &str = "Edit files";
-/// Tools that only read. A read of a secret file still asks.
-const READ_TOOLS: [&str; 7] = ["Read", "Glob", "Grep", "WebSearch", "Web search", "List files", "Search"];
+const FETCH: &str = "WebFetch";
+/// The longest action that a rule can hold.
+const RULE_LIMIT: usize = 500;
 
 /// One action that an agent wants to take.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -32,166 +35,117 @@ pub struct Ask {
     pub tool: String,
     /// The exact input: the command, the file, or the address.
     pub input: String,
+    /// The files that the action names, when the tool is not the shell.
+    pub paths: Vec<String>,
     /// The agent's own review, or its sandbox, sent this action to the person.
     pub flagged: bool,
     /// The agent says that this action deletes something.
     pub deletes: bool,
     /// The tool belongs to Crewdy, and the gateway checks each call itself.
     pub own: bool,
+    /// The agent reviews the action itself after Crewdy lets it through. An agent that has only a sandbox does not.
+    pub reviewed: bool,
 }
 
 /// What Crewdy does with an action before it asks anyone.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Verdict {
-    Allow(&'static str),
+    /// A rule of the person allows it.
+    Allow,
     /// The agent's own review or sandbox decides.
     Pass,
     Ask(Option<&'static str>),
     Refuse,
 }
 
-/// The programs that a shell line starts, with the words after each one.
-fn commands(line: &str) -> Vec<Vec<String>> {
-    line.split(['\n', ';', '|', '&', '(', ')', '`', '{', '}'])
-        .map(|part| {
-            part.split_whitespace()
-                .map(|word| word.trim_matches(['"', '\'', '$']).to_string())
-                // Skip words that run the next word, and settings such as `A=b`.
-                .skip_while(|word| {
-                    word.is_empty()
-                        || (word.contains('=') && !word.starts_with('-'))
-                        || ["sudo", "env", "command", "exec", "nohup", "time", "xargs", "then", "do", "else", "if", "!", "builtin"]
-                            .contains(&word.as_str())
-                })
-                .collect::<Vec<_>>()
-        })
-        .filter(|words| !words.is_empty())
-        .collect()
-}
-
-fn program(word: &str) -> &str {
-    word.rsplit('/').next().unwrap_or(word)
-}
-
-const SECRET_PATHS: [&str; 12] = [
-    "/.ssh/", "/.aws/", "/.gnupg/", "/.config/gcloud", "/.azure/", ".env", "id_rsa", "id_ed25519", "credentials",
-    "/keychains", ".pem", "auth.json",
-];
-
-fn is_secret_path(text: &str) -> bool {
-    let text = text.to_lowercase();
-    text.split([' ', '"', '\'', '\n', '=', ':']).any(|word| {
-        SECRET_PATHS.iter().any(|path| match *path {
-            // `.env` and `.env.local` hold secrets. `.environment` and `x.envelope` do not.
-            ".env" => word.rsplit('/').next().is_some_and(|file| file == ".env" || file.starts_with(".env.")),
-            _ => word.contains(path) || word.starts_with(path.trim_start_matches('/')) && path.starts_with('/'),
-        })
-    })
-}
-
-/// The kind of sensitive action in a shell line. It knows common commands only, so the agent's review and its sandbox
-/// stay in place behind it.
-fn shell_kind(line: &str) -> Option<&'static str> {
-    let has = |words: &[String], wanted: &[&str]| words.iter().any(|word| wanted.contains(&word.as_str()));
-    for words in commands(line) {
-        let (first, rest) = (program(&words[0]).to_lowercase(), &words[1..]);
-        match first.as_str() {
-            "rm" | "rmdir" | "unlink" | "shred" | "srm" | "trash" | "mkfs" | "dd" | "truncate" | "diskutil" => return Some("delete"),
-            "find" if has(rest, &["-delete", "rm", "/bin/rm"]) => return Some("delete"),
-            "git" if has(rest, &["clean", "filter-branch"])
-                || (has(rest, &["reset"]) && has(rest, &["--hard"]))
-                || (has(rest, &["push"]) && has(rest, &["--force", "-f", "--force-with-lease", "--delete"]))
-                || (has(rest, &["branch", "tag"]) && has(rest, &["-d", "-D", "--delete"])) => return Some("delete"),
-            "gh" if has(rest, &["delete"]) => return Some("delete"),
-            "gh" if has(rest, &["create", "comment", "review", "merge", "close"]) => return Some("message"),
-            "mail" | "mailx" | "sendmail" | "mutt" | "msmtp" | "swaks" | "imessage" | "slack" => return Some("message"),
-            "osascript" => return Some("message"),
-            "stripe" => return Some("money"),
-            "security" | "secret-tool" | "op" | "pass" | "printenv" | "ssh-add" | "gpg" => return Some("password"),
-            // A shell inside the shell hides its command in the words after it.
-            "sh" | "bash" | "zsh" | "eval" | "python" | "python3" | "node" | "perl" | "ruby" => {
-                let inner = rest.join(" ").to_lowercase();
-                if ["rm -", "rmtree", "unlink(", "os.remove", "rmsync"].iter().any(|word| inner.contains(word)) {
-                    return Some("delete");
-                }
-            }
-            _ => {}
-        }
-    }
-    let lower = line.to_lowercase();
-    if lower.contains("drop table") || lower.contains("drop database") || lower.contains("delete from") {
-        return Some("delete");
-    }
-    is_secret_path(line).then_some("password")
-}
-
 /// "delete", "message", "money", "password", or none for a routine action.
-pub fn sensitive(ask: &Ask) -> Option<&'static str> {
+fn sensitive(ask: &Ask, data: &Path, folder: &Path) -> Option<&'static str> {
     if ask.deletes {
         return Some("delete");
     }
     match ask.tool.as_str() {
-        SHELL => shell_kind(&ask.input),
+        SHELL => shell::kind(&ask.input).or_else(|| shell::reaches(&ask.input, data, folder).then_some("password")),
         // A web search for ".env" reads no file.
         "WebSearch" | "Web search" => None,
-        _ => is_secret_path(&ask.input).then_some("password"),
+        tool => {
+            // The text of an edit can speak about any file, so only its paths count.
+            let named = tool != EDIT && shell::is_secret_path(&ask.input);
+            let secret = |path: &String| shell::is_secret_path(path) || shell::is_private(path, data, folder);
+            (named || ask.paths.iter().any(secret)).then_some("password")
+        }
     }
 }
 
-/// The name that a rule uses. A shell rule covers one program and its subcommand, or one exact line when the line runs
-/// more than one program. So "always allow" for `git status` never covers `git push`, or `curl`.
-pub fn rule_name(tool: &str, input: &str) -> String {
-    if tool != SHELL {
-        return tool.into();
+/// The site of a web address in a text.
+fn site(input: &str) -> Option<&str> {
+    let (_, rest) = input.split_once("://")?;
+    rest.split(|c: char| c == '/' || c == '?' || c == '#' || c.is_whitespace()).next().filter(|site| !site.is_empty())
+}
+
+/// The rule that "Always allow" makes. It covers exactly this action, or one web site, so it cannot cover a worse one.
+/// None when no rule can hold the action: a file change shows other text each time, and a masked key must not be saved.
+fn rule_name(ask: &Ask) -> Option<String> {
+    let input = ask.input.trim();
+    if ask.tool == EDIT || input.is_empty() || input.len() > RULE_LIMIT || redact(input) != input {
+        return None;
     }
-    let runs = commands(input);
-    let plain = !input.contains(['`', '$', '>', '<', '\n', ';', '&', '|', '(']);
-    match runs.as_slice() {
-        [words] if plain => {
-            let sub = words.get(1).filter(|word| word.chars().all(|c| c.is_ascii_alphabetic() || c == '-') && !word.starts_with('-'));
-            let shown = std::iter::once(program(&words[0])).chain(sub.map(String::as_str)).collect::<Vec<_>>().join(" ");
-            format!("{SHELL}: {shown}")
+    let what = if ask.tool == FETCH { site(input)? } else { input };
+    // A yes to a line in the sandbox is no yes to the same line outside it.
+    let place = if ask.flagged && !ask.reviewed { OUTSIDE } else { "" };
+    Some(format!("{}: {what}{place}", ask.tool))
+}
+
+const OUTSIDE: &str = " (outside the sandbox)";
+
+/// True when a "never" or "ask" rule holds this action. Its text is a tool, or a tool and the start of its input.
+fn holds(rule: &str, ask: &Ask) -> bool {
+    let Some(rest) = rule.strip_prefix(&ask.tool) else {
+        return false;
+    };
+    let Some(start) = rest.strip_prefix(": ") else {
+        return rest.is_empty();
+    };
+    let start = start.trim_end_matches(OUTSIDE);
+    let input = ask.input.trim();
+    input == start
+        || match ask.tool.as_str() {
+            SHELL => shell::runs(input, start),
+            FETCH => site(input) == Some(start),
+            _ => false,
         }
-        _ => format!("{SHELL}: {}", redact(input.trim())),
-    }
 }
 
 /// One plain line for the card.
-pub fn title(ask: &Ask) -> String {
+fn title(ask: &Ask) -> String {
     match ask.tool.as_str() {
+        SHELL if ask.flagged && !ask.reviewed => "Run a command outside the sandbox".into(),
         SHELL => "Run a command".into(),
-        EDIT | "Edit" | "Write" => "Change files".into(),
-        "WebFetch" => "Open a web page".into(),
+        EDIT => "Change files".into(),
+        FETCH => "Open a web page".into(),
         "Read" => "Read a file".into(),
         tool => format!("Use {tool}"),
     }
 }
 
-pub fn judge(db: &Db, bot: &str, ask: &Ask) -> Result<Verdict> {
-    if ask.own {
-        return Ok(Verdict::Allow("Crewdy"));
-    }
-    let level = rule_level(db, bot, &rule_name(&ask.tool, &ask.input))?;
-    if level.as_deref() == Some("never") {
+/// Decides about an action of a bot that works in `folder`. `data` is Crewdy's own folder.
+pub fn judge(db: &Db, bot: &str, ask: &Ask, data: &Path, folder: &Path) -> Result<Verdict> {
+    let rules = rules(db, Some(bot))?;
+    let held = |level: &str| rules.iter().any(|rule| rule.level == level && holds(&rule.tool, ask));
+    if held("never") {
         return Ok(Verdict::Refuse);
     }
-    if let Some(kind) = sensitive(ask) {
+    if let Some(kind) = sensitive(ask, data, folder) {
         return Ok(Verdict::Ask(Some(kind)));
     }
-    Ok(match level.as_deref() {
-        Some("allow") => Verdict::Allow("rule"),
-        Some(_) => Verdict::Ask(None),
-        None if READ_TOOLS.contains(&ask.tool.as_str()) => Verdict::Allow("read tool"),
-        None if ask.flagged => Verdict::Ask(None),
-        None => Verdict::Pass,
-    })
-}
-
-fn rule_level(db: &Db, bot: &str, tool: &str) -> Result<Option<String>> {
-    Ok(db
-        .conn()
-        .query_row("SELECT level FROM rules WHERE bot = ? AND tool = ?", [bot, tool], |row| row.get(0))
-        .optional()?)
+    if held("ask") {
+        return Ok(Verdict::Ask(None));
+    }
+    if rule_name(ask).is_some_and(|name| rules.iter().any(|rule| rule.level == "allow" && rule.tool == name)) {
+        return Ok(Verdict::Allow);
+    }
+    // With no review behind it, a command runs only when Crewdy knows that it is harmless.
+    let unknown = ask.tool == SHELL && !ask.reviewed && !shell::is_plain(&ask.input, folder);
+    Ok(if ask.flagged || unknown { Verdict::Ask(None) } else { Verdict::Pass })
 }
 
 pub fn set_rule(db: &Db, bot: &str, tool: &str, level: &str) -> Result<()> {
@@ -199,9 +153,13 @@ pub fn set_rule(db: &Db, bot: &str, tool: &str, level: &str) -> Result<()> {
         return Err("Use allow, ask, or never".into());
     }
     let tool = tool.trim();
-    let line = tool.strip_prefix(&format!("{SHELL}: ")).unwrap_or(tool);
-    if level == "allow" && shell_kind(line).is_some() {
-        return Err("This action always asks. A rule cannot allow it.".into());
+    if level == "allow" {
+        let Some((_, input)) = tool.split_once(": ") else {
+            return Err("A rule can allow one exact action, not a whole tool".into());
+        };
+        if tool.starts_with(SHELL) && shell::kind(input).is_some() {
+            return Err("This action always asks. A rule cannot allow it.".into());
+        }
     }
     if tool.is_empty() {
         return Err("Name the tool".into());
@@ -272,6 +230,7 @@ impl Approvals {
             title: title(ask),
             detail: redact(&ask.input),
             sensitive: kind.map(Into::into),
+            rule: rule_name(ask).filter(|_| kind.is_none()),
             created: now(),
             expires: now() + WAIT_SECONDS,
         };
@@ -308,8 +267,8 @@ impl Approvals {
             .iter_mut()
             .find(|w| w.approval.id == id && w.choice.is_none() && now() < w.approval.expires)
             .ok_or("This action does not wait any more")?;
-        if choice == Choice::Always && found.approval.sensitive.is_some() {
-            return Err("This action always asks. Use Allow once.".into());
+        if choice == Choice::Always && found.approval.rule.is_none() {
+            return Err("No rule can allow this action. Use Allow once.".into());
         }
         found.choice = Some(choice);
         self.decided.notify_all();
@@ -321,64 +280,77 @@ impl Approvals {
 mod tests {
     use super::*;
 
+    const DATA: &str = "/data/crewdy";
+    const FOLDER: &str = "/data/crewdy/bots/b1/files";
+
     fn shell(input: &str) -> Ask {
-        Ask { tool: SHELL.into(), input: input.into(), ..Ask::default() }
+        Ask { tool: SHELL.into(), input: input.into(), reviewed: true, ..Ask::default() }
+    }
+
+    fn verdict(db: &Db, ask: &Ask) -> Verdict {
+        judge(db, "b1", ask, Path::new(DATA), Path::new(FOLDER)).unwrap()
     }
 
     #[test]
-    fn deletes_messages_money_and_passwords_are_sensitive() {
-        for (line, kind) in [
-            ("rm -rf build", "delete"),
-            ("cd x && sudo /bin/rm a", "delete"),
-            ("ls | xargs rm", "delete"),
-            ("find . -name '*.tmp' -delete", "delete"),
-            ("git push --force origin main", "delete"),
-            ("bash -c 'rm -r x'", "delete"),
-            ("echo $(rm x)", "delete"),
-            ("sqlite3 a.db 'DROP TABLE users'", "delete"),
-            ("echo hi | mail -s hi sam@example.com", "message"),
-            ("gh pr comment 3 -b hi", "message"),
-            ("stripe refunds create", "money"),
-            ("cat .env", "password"),
-            ("cat ~/.ssh/id_ed25519", "password"),
-            ("security find-generic-password -w", "password"),
-        ] {
-            assert_eq!(shell_kind(line), Some(kind), "{line}");
+    fn a_secret_file_or_a_file_of_crewdy_asks_with_any_tool() {
+        let kind = |ask: &Ask| sensitive(ask, Path::new(DATA), Path::new(FOLDER));
+        let read = |path: &str| Ask { tool: "Read".into(), input: path.into(), paths: vec![path.into()], ..Ask::default() };
+        for path in ["/home/me/.aws/credentials", "/home/me/.ssh", "/data/crewdy/crewdy.db", "/data/crewdy/bots/b2/files/a", "../instructions.md"] {
+            assert_eq!(kind(&read(path)), Some("password"), "{path}");
         }
-        for line in ["ls -la", "git status", "cargo test", "echo form > a.txt", "cat environment.md", "npm run build"] {
-            assert_eq!(shell_kind(line), None, "{line}");
-        }
-        let read = Ask { tool: "Read".into(), input: "/home/me/.aws/credentials".into(), ..Ask::default() };
-        assert_eq!(sensitive(&read), Some("password"));
-        let edit = Ask { tool: EDIT.into(), input: "delete a.txt".into(), deletes: true, ..Ask::default() };
-        assert_eq!(sensitive(&edit), Some("delete"));
+        assert_eq!(kind(&read("/data/crewdy/bots/b1/files/a.md")), None);
+        assert_eq!(kind(&read("notes/a.md")), None);
+        assert_eq!(kind(&shell("cat ../../../state.json")), Some("password"));
+        let edit = Ask { tool: EDIT.into(), input: "a.md\ncontent: put keys in .env".into(), paths: vec!["a.md".into()], ..Ask::default() };
+        assert_eq!(kind(&edit), None);
+        assert_eq!(kind(&Ask { deletes: true, ..edit }), Some("delete"));
     }
 
     #[test]
-    fn a_shell_rule_covers_one_program_or_one_exact_line() {
-        assert_eq!(rule_name(SHELL, "git status -s"), "Shell: git status");
-        assert_eq!(rule_name(SHELL, "/usr/bin/curl https://x.example"), "Shell: curl");
-        assert_eq!(rule_name(SHELL, "ls && curl x"), "Shell: ls && curl x");
-        assert_eq!(rule_name(SHELL, "echo $(curl x)"), "Shell: echo $(curl x)");
-        assert_eq!(rule_name("WebFetch", "https://x.example"), "WebFetch");
+    fn a_rule_covers_one_exact_action_or_one_site() {
+        let name = |tool: &str, input: &str| rule_name(&Ask { tool: tool.into(), input: input.into(), reviewed: true, ..Ask::default() });
+        assert_eq!(name(SHELL, "bash build.sh").unwrap(), "Shell: bash build.sh");
+        assert_eq!(name(FETCH, "https://docs.rs/serde?q=1\nprompt: x").unwrap(), "WebFetch: docs.rs");
+        assert_eq!(name(EDIT, "a.md"), None);
+        assert_eq!(name(SHELL, ""), None);
+        assert_eq!(name(SHELL, &format!("curl -H 'Authorization: Bearer {}'", "x1".repeat(15))), None);
     }
 
     #[test]
     fn a_rule_decides_and_a_sensitive_action_still_asks() {
         let db = Db::in_memory();
         let flagged = Ask { flagged: true, ..shell("npm install") };
-        assert_eq!(judge(&db, "b1", &shell("npm install")).unwrap(), Verdict::Pass);
-        assert_eq!(judge(&db, "b1", &flagged).unwrap(), Verdict::Ask(None));
+        assert_eq!(verdict(&db, &shell("npm install")), Verdict::Pass);
+        assert_eq!(verdict(&db, &flagged), Verdict::Ask(None));
         set_rule(&db, "b1", "Shell: npm install", "allow").unwrap();
-        assert_eq!(judge(&db, "b1", &flagged).unwrap(), Verdict::Allow("rule"));
-        assert_eq!(judge(&db, "b2", &flagged).unwrap(), Verdict::Ask(None));
+        assert_eq!(verdict(&db, &flagged), Verdict::Allow);
+        assert_eq!(verdict(&db, &Ask { input: "npm install x".into(), ..flagged.clone() }), Verdict::Ask(None));
+        assert_eq!(judge(&db, "b2", &flagged, Path::new(DATA), Path::new(FOLDER)).unwrap(), Verdict::Ask(None));
         set_rule(&db, "b1", "Shell: npm install", "never").unwrap();
-        assert_eq!(judge(&db, "b1", &flagged).unwrap(), Verdict::Refuse);
-        assert_eq!(rules(&db, Some("b1")).unwrap().len(), 1);
-        assert!(set_rule(&db, "b1", "Shell: rm", "allow").is_err());
-        set_rule(&db, "b1", "Read", "allow").unwrap();
-        let secret = Ask { tool: "Read".into(), input: "/x/.env".into(), ..Ask::default() };
-        assert_eq!(judge(&db, "b1", &secret).unwrap(), Verdict::Ask(Some("password")));
+        for line in ["npm install", "cd x && npm install y", "sudo npm install", "sh -c 'npm install'"] {
+            assert_eq!(verdict(&db, &shell(line)), Verdict::Refuse, "{line}");
+        }
+        set_rule(&db, "b1", "Shell: make", "ask").unwrap();
+        assert_eq!(verdict(&db, &shell("ls; make all")), Verdict::Ask(None));
+        assert_eq!(rules(&db, Some("b1")).unwrap().len(), 2);
+        for wide in ["Shell: rm", "Shell", "Read", "Edit files"] {
+            assert!(set_rule(&db, "b1", wide, "allow").is_err(), "{wide}");
+        }
+    }
+
+    #[test]
+    fn an_agent_with_only_a_sandbox_asks_before_an_unknown_command() {
+        let db = Db::in_memory();
+        let sandboxed = |line: &str| Ask { reviewed: false, ..shell(line) };
+        assert_eq!(verdict(&db, &sandboxed("ls -la")), Verdict::Pass);
+        for line in ["python3 a.py", "cargo test", "", "cat /etc/hosts"] {
+            assert_eq!(verdict(&db, &sandboxed(line)), Verdict::Ask(None), "{line}");
+        }
+        set_rule(&db, "b1", "Shell: cargo test", "allow").unwrap();
+        assert_eq!(verdict(&db, &sandboxed("cargo test")), Verdict::Allow);
+        let leaves = Ask { flagged: true, ..sandboxed("cargo test") };
+        assert_eq!(verdict(&db, &leaves), Verdict::Ask(None));
+        assert_eq!(title(&leaves), "Run a command outside the sandbox");
     }
 
     #[test]
