@@ -1,12 +1,19 @@
 //! One web request with the system's `curl`, for the apps and their sign-in. The address, the headers, and the body can
 //! hold a token, so they go in through the standard input, where no other program can see them.
 
+use crate::mcp::STOPPED;
 use crate::fetch::Address;
+use crate::harness::Stop;
 use crate::{Result, platform};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, Stdio};
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::thread;
+use std::time::Duration;
 
 const CONNECT_SECONDS: &str = "15";
+/// How often a running request looks at its `Stop`.
+const TICK: Duration = Duration::from_millis(100);
 /// The longest answer that Crewdy reads.
 const BYTES: u64 = 10_000_000;
 
@@ -20,6 +27,8 @@ pub struct Request<'a> {
     /// Refuse an address on this computer or a private network, because the address comes from a server and not from the
     /// person.
     pub public: bool,
+    /// Ends the request early.
+    pub stop: Option<&'a Stop>,
 }
 
 #[derive(Debug, Default)]
@@ -124,10 +133,33 @@ pub fn send(request: &Request, wanted: &mut dyn FnMut(&str) -> bool) -> Result<R
             .map_err(|error| format!("Crewdy could not start curl: {error}"))?,
     );
     curl.0.stdin.take().ok_or("curl has no input")?.write_all(config.as_bytes())?;
-    let mut lines = BufReader::new(curl.0.stdout.take().ok_or("curl has no output")?.take(BYTES));
+    let (output, errors) = (curl.0.stdout.take().ok_or("curl has no output")?, curl.0.stderr.take().ok_or("curl has no error output")?);
+    let (done, running) = channel::<()>();
+    let answer = thread::scope(|scope| {
+        if let Some(stop) = request.stop {
+            let curl = &mut curl.0;
+            scope.spawn(move || {
+                while running.recv_timeout(TICK) == Err(RecvTimeoutError::Timeout) {
+                    if stop.is_stopped() {
+                        let _ = curl.kill();
+                        break;
+                    }
+                }
+            });
+        }
+        let answer = read(output, errors, wanted);
+        drop(done);
+        answer
+    });
+    if request.stop.is_some_and(Stop::is_stopped) { Err(STOPPED.into()) } else { answer }
+}
+
+/// The answer that curl writes.
+fn read(output: ChildStdout, mut errors: ChildStderr, wanted: &mut dyn FnMut(&str) -> bool) -> Result<Response> {
+    let mut lines = BufReader::new(output.take(BYTES));
     let Some(mut response) = head(&mut lines)? else {
         let mut why = String::new();
-        curl.0.stderr.take().ok_or("curl has no error output")?.read_to_string(&mut why)?;
+        errors.read_to_string(&mut why)?;
         let why = why.trim();
         return Err(why.split_once(") ").map_or(why, |(_, why)| why).to_string().into());
     };
@@ -206,7 +238,7 @@ pub mod tests {
 
     pub fn serve_on(server: TcpListener, answers: Vec<String>) -> std::thread::JoinHandle<Vec<String>> {
         std::thread::spawn(move || {
-            let mut got = Vec::new();
+            let (mut got, mut open) = (Vec::new(), Vec::new());
             for answer in answers {
                 let (mut stream, _) = server.accept().unwrap();
                 let mut lines = BufReader::new(stream.try_clone().unwrap());
@@ -226,6 +258,8 @@ pub mod tests {
                 lines.read_exact(&mut body).unwrap();
                 got.push(request + &String::from_utf8(body).unwrap());
                 stream.write_all(answer.as_bytes()).unwrap();
+                // An answer that says that more comes stays open until the end.
+                open.push(stream);
             }
             got
         })
@@ -244,7 +278,7 @@ pub mod tests {
             headers: vec![("Authorization".into(), "Bearer \"t\"".into())],
             body: Some(body.into()),
             seconds: 5,
-            public: false,
+            ..Request::default()
         };
         let response = send(&request, &mut |_| false).unwrap();
         assert_eq!((response.status, response.header("x-id"), response.body.as_str()), (201, Some("7"), "hi"));

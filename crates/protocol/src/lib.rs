@@ -358,6 +358,8 @@ pub struct Skill {
     pub on: bool,
     /// The app or the agent that it comes from. Empty for a skill of Crewdy, which the person can edit.
     pub source: String,
+    /// An app wrote it, and not the person.
+    pub from_app: bool,
 }
 
 /// An app that the person connected: one MCP server. Bots reach it only through Crewdy.
@@ -403,7 +405,8 @@ pub struct AppTool {
     pub says_read: bool,
     /// The bots that must not use it.
     pub off_for: Vec<String>,
-    /// Why it asks each time, also as "read": "delete", "message", "money", or "password". Empty when it does not.
+    /// Why it asks each time, also as "read": "delete", "message", "money", "password", or "change", where a rule can allow
+    /// one exact call. Empty when it does not.
     pub always: String,
 }
 
