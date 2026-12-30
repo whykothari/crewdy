@@ -620,7 +620,13 @@ await test("an app source shows its apps, and changed code asks for a new yes", 
   assert.equal((await call(server, "approve_app", { app: made.id, place: made.place })).state, "connected");
   await call(server, "set_app_bot", { app: made.id, bot: nova, on: true });
   assert.deepEqual((await call(server, "list_skills")).map((skill) => [skill.name, skill.source, skill.bots]), [["tidy-notes", "Notes", [nova]]]);
+  // Update leaves an app open whose code is the same, and this app has its notes only in memory.
+  await act(server, nova, "notes__add_note", { text: "Tea" }, "once");
+  await call(server, "refresh_app_sources");
+  assert.match((await act(server, nova, "notes__list_notes", {}, "once")).turn.answer, /Tea/);
+  assert.match((await say(server, nova, "/tidy-notes")).answer, /You said/);
   write("apps/notes/app.mjs", `${readFileSync(NOTES, "utf8")}\n// changed`);
+  await assert.rejects(call(server, "send_prompt", { bot: nova, text: "/tidy-notes" }), /Notes waits for you/);
   const again = await call(server, "reconnect_app", { app: made.id });
   assert.deepEqual([again.state, /changed/.test(again.problem)], ["approve", true]);
 });
@@ -655,6 +661,13 @@ await test("an outside agent reaches only its bots, and never speaks for the per
     assert.equal((await turns(server, nova))[0].origin, "outside:Claude Code");
     const log = await call(server, "audit_page", { bot: null, tool: "ask_bot", before: null });
     assert.deepEqual([log.length, log.every((row) => row.who === "Claude Code")], [4, true]);
+    // A turn that the person tries again still belongs to its agent.
+    assert.match((await use("ask_bot", { bot: "Nova", task: "fail" }))[0], /failed on purpose/);
+    const failed = (await turns(server, nova)).at(-1);
+    await call(server, "retry", { turn: failed.id });
+    const again = (await until(() => turns(server, nova), (list) => list.at(-1).id > failed.id && ended(list))).at(-1);
+    assert.equal(again.origin, "outside:Claude Code");
+    assert.match((await use("bot_status", { bot: "Nova", id: again.id }))[0], /failed on purpose/);
     const [{ id }] = await call(server, "list_outside_agents");
     await call(server, "set_outside_agent", { id, level: "read", bots: [nova], on: true });
     assert.deepEqual(await use("ask_bot", { bot: "Nova", task: "hi" }), ["You cannot use ask_bot", true]);
@@ -687,6 +700,7 @@ await test("the setup of other agents reaches a bot only with the switch on and 
   for (const item of items.slice(0, 3)) await call(server, "set_existing_setup", { key: item.key, bots: [nova] });
   assert.deepEqual((await call(server, "list_skills")).map((skill) => [skill.name, skill.source, skill.on]), [["trip", "Claude Code", true]]);
   const notes = await app(server, "notes");
+  assert.deepEqual((await call(server, "scan_existing_setup")).map((item) => item.app), ["", "", "notes", ""]);
   assert.deepEqual([notes.state, notes.source, notes.secrets, notes.bots], ["secrets", "Claude Code", ["NOTES_KEY"], [nova]]);
   for (const file of ["crewdy.db", "crewdy.db-wal"]) assert.ok(!readFileSync(path.join(server.data, file), "latin1").includes("very-secret-1"), file);
   const ready = await call(server, "set_app_secret", { app: "notes", name: "NOTES_KEY", value: "abc" });

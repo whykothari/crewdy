@@ -1,5 +1,9 @@
 //! SHA-256, for the sign-in to an app, the code of a local app, and the tokens of outside agents.
 
+use std::io::Read;
+
+/// How much of a file is in memory at one time. It is a whole number of blocks.
+const PIECE: usize = 64 * 1024;
 const START: [u32; 8] =
     [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
 const ROUNDS: [u32; 64] = [
@@ -37,14 +41,14 @@ fn mix(state: &mut [u32; 8], block: &[u8; 64]) {
     }
 }
 
-pub fn sha256(data: &[u8]) -> [u8; 32] {
-    let mut state = START;
-    let (blocks, rest) = data.as_chunks();
+/// Mixes in the last part of the data, and gives the hash. `length` is that of all the data.
+fn finish(mut state: [u32; 8], last: &[u8], length: u64) -> [u8; 32] {
+    let (blocks, rest) = last.as_chunks();
     let mut end = rest.to_vec();
     blocks.iter().for_each(|block| mix(&mut state, block));
     end.push(0x80);
     end.resize(if end.len() > 56 { 120 } else { 56 }, 0);
-    end.extend((data.len() as u64 * 8).to_be_bytes());
+    end.extend((length * 8).to_be_bytes());
     end.as_chunks().0.iter().for_each(|block| mix(&mut state, block));
     let mut out = [0; 32];
     for (bytes, word) in out.as_chunks_mut().0.iter_mut().zip(state) {
@@ -53,8 +57,29 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     out
 }
 
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    finish(START, data, data.len() as u64)
+}
+
+fn text(hash: [u8; 32]) -> String {
+    hash.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 pub fn hex(data: &[u8]) -> String {
-    sha256(data).iter().map(|byte| format!("{byte:02x}")).collect()
+    text(sha256(data))
+}
+
+/// The hash of a file, which can be too large for the memory.
+pub fn hex_of(mut file: impl Read) -> std::io::Result<String> {
+    let (mut state, mut piece, mut length) = (START, Vec::with_capacity(PIECE), 0);
+    loop {
+        piece.clear();
+        length += file.by_ref().take(PIECE as u64).read_to_end(&mut piece)? as u64;
+        if piece.len() < PIECE {
+            return Ok(text(finish(state, &piece, length)));
+        }
+        piece.as_chunks().0.iter().for_each(|block| mix(&mut state, block));
+    }
 }
 
 #[cfg(test)]
@@ -73,6 +98,14 @@ mod tests {
             ("a".repeat(1_000_000), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"),
         ] {
             assert_eq!(hex(text.as_bytes()), wanted);
+        }
+    }
+
+    #[test]
+    fn a_file_in_pieces_has_the_same_hash() {
+        for length in [0, 1, PIECE - 1, PIECE, PIECE + 1, 3 * PIECE + 60] {
+            let data: Vec<u8> = (0..length).map(|at| (at % 251) as u8).collect();
+            assert_eq!(hex_of(data.as_slice()).unwrap(), hex(&data), "{length}");
         }
     }
 

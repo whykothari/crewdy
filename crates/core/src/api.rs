@@ -364,6 +364,10 @@ impl Crewdy {
             "approve_app" => Ok(serde_json::to_value(self.approve_app(&arg::<String>(args, "app")?, &arg::<String>(args, "place")?)?)?),
             "reconnect_app" => Ok(serde_json::to_value(self.connect(&arg::<String>(args, "app")?)?)?),
             "sign_in_app" => self.sign_in(&arg::<String>(args, "app")?).and_then(|()| done()),
+            "stop_sign_in" => {
+                self.stop_sign_in(&arg::<String>(args, "app")?);
+                done()
+            }
             "set_app_secret" => {
                 let (app, name, value): (String, String, String) = (arg(args, "app")?, arg(args, "name")?, arg(args, "value")?);
                 Ok(serde_json::to_value(self.set_app_secret(&app, &name, &value)?)?)
@@ -967,7 +971,7 @@ impl Crewdy {
         } else {
             chats::targets(&chats::get(&self.db, chat)?.ok_or("This bot is not in your crew")?, &state, text)
         };
-        let skills = setup::all_skills(&self.db)?;
+        let skills = self.skills_for(text)?;
         bots.into_iter().map(|bot| skills::expand(&skills, &bot, text).map(|text| (bot, text))).collect()
     }
 

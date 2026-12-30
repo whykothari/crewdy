@@ -205,9 +205,9 @@ fn scan(db: &Db, home: &Path) -> Result<Vec<SetupItem>> {
     if settings.setup_servers {
         let connected = apps::list(db)?;
         for (key, agent, path, name, entry) in servers(home) {
-            let bots = connected.iter().find(|entry| entry.origin == key).map(|entry| entry.app.bots.clone()).unwrap_or_default();
+            let app = connected.iter().find(|entry| entry.origin == key).map(|entry| entry.app.clone()).unwrap_or_default();
             let (place, problem) = server(&entry).map_or_else(|error| (String::new(), error.to_string()), |server| (server.place(), String::new()));
-            items.push(SetupItem { key, kind: SERVER.into(), name, agent: agent.into(), path: path.display().to_string(), place, bots, problem });
+            items.push(SetupItem { key, kind: SERVER.into(), name, agent: agent.into(), path: path.display().to_string(), place, app: app.id, bots: app.bots, problem });
         }
     }
     Ok(items)
@@ -241,6 +241,11 @@ pub fn memory_for(db: &Db, bot: &str) -> Result<String> {
     Ok(mine.map(|item| format!("From {}:\n{}", item.name, redact(&memory_text(Path::new(&item.path), &home, IMPORT_DEPTH)))).collect::<Vec<_>>().join("\n\n"))
 }
 
+/// True for an app whose skills a bot can get. Before the person approved the app, its text must not reach a bot.
+fn brings_skills(entry: &Entry) -> bool {
+    !entry.server.root.is_empty() && !entry.app.bots.is_empty() && entry.app.state == CONNECTED
+}
+
 /// Every skill: Crewdy's own first, then those of the person's setup and of the connected apps.
 pub fn all_skills(db: &Db) -> Result<Vec<Skill>> {
     let mut all = skills::list(db)?;
@@ -248,11 +253,7 @@ pub fn all_skills(db: &Db) -> Result<Vec<Skill>> {
     for item in scan(db, &home())?.into_iter().filter(|item| item.kind == SKILL && !item.bots.is_empty()) {
         found.extend(skills::in_file(Path::new(&item.path)).map(|skill| Skill { bots: item.bots, source: item.agent, on: true, ..skill }));
     }
-    for entry in apps::list(db)?.into_iter().filter(|entry| !entry.server.root.is_empty() && !entry.app.bots.is_empty()) {
-        // Before the person approved the app, its text must not reach a bot.
-        if entry.app.state != CONNECTED {
-            continue;
-        }
+    for entry in apps::list(db)?.into_iter().filter(brings_skills) {
         let from_app = skills::of_app(Path::new(&entry.server.root)).into_iter();
         found.extend(from_app.map(|skill| Skill { bots: entry.app.bots.clone(), source: entry.app.name.clone(), on: true, from_app: true, ..skill }));
     }
@@ -265,6 +266,23 @@ pub fn all_skills(db: &Db) -> Result<Vec<Skill>> {
 }
 
 impl Crewdy {
+    /// The skills for a prompt. When the prompt runs a skill of an app, the code of the app must still be the approved
+    /// code. This check reads all of the code, so no other prompt waits for it.
+    pub(crate) fn skills_for(&self, text: &str) -> Result<Vec<Skill>> {
+        let skills = all_skills(&self.db)?;
+        let Some((skill, _)) = skills::called(&skills, text).filter(|(skill, _)| skill.from_app) else {
+            return Ok(skills);
+        };
+        for entry in apps::list(&self.db)?.iter().filter(|entry| entry.app.name == skill.source && brings_skills(entry)) {
+            if let Some((state, problem)) = self.blocked(entry)? {
+                apps::set_state(&self.db, &entry.app.id, state, &problem)?;
+                self.changed();
+                return Err(format!("{} waits for you in Settings, Apps", entry.app.name).into());
+            }
+        }
+        Ok(skills)
+    }
+
     pub(crate) fn scan_setup(&self) -> Result<Vec<SetupItem>> {
         scan(&self.db, &home())
     }

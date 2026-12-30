@@ -788,9 +788,10 @@ impl Crewdy {
         let (lane, text) = if history::author(&old.origin, |id| id.into()).is_some() {
             (Lane::Bot, delegate::request(&old.origin, &old.prompt, |id| self.name_of(id)))
         } else {
-            (Lane::Person, skills::expand(&setup::all_skills(&self.db)?, &old.bot, &old.prompt)?)
+            (Lane::Person, skills::expand(&self.skills_for(&old.prompt)?, &old.bot, &old.prompt)?)
         };
-        let new = history::add(&self.db, &chat, &old.bot, &old.origin, &old.prompt, "queued")?;
+        // The new turn keeps the ID of its outside agent, so this agent can still ask for the answer.
+        let new = history::add(&self.db, &chat, &old.bot, &history::origin(&self.db, turn)?, &old.prompt, "queued")?;
         tasks::move_turn(&self.db, turn, new)?;
         self.queue_job(Job::new(new, &chat, &old.bot, before + &text, lane));
         Ok(())

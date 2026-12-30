@@ -144,6 +144,27 @@ await test("a new tool stays off until the person chooses", async (page) => {
   assert.match(await page.textContent("#apps .problem"), /a new tool. No bot can use it/);
 });
 
+await test("a long description opens with the keyboard, and two tools with the same words show their names", async (page) => {
+  const tool = (name, description) => ({ name, description, class: "write", says_read: false, always: "", off_for: [] });
+  await page.evaluate((tools) => mockConnected({ name: "Notes", bots: ["NOVA"], tools }), [tool("add_note", "Adds a note. ".repeat(60)), tool("addNote", "Adds a note."), tool("tag", "Adds a tag.")]);
+  await openApps(page);
+  await page.click(".app-row:has-text('Notes')");
+  const more = page.locator("[data-key=about-add_note]");
+  assert.deepEqual(await page.$$eval(".app-more", (nodes) => nodes.map((node) => node.hidden)), [false, true, true]);
+  assert.equal(await more.textContent(), "Show all");
+  const height = () => page.$eval(".app-tool .muted", (node) => node.clientHeight);
+  const cut = await height();
+  await more.focus();
+  await page.keyboard.press("Enter");
+  assert.deepEqual([await focused(page), await more.textContent(), await more.getAttribute("aria-expanded")], ["about-add_note", "Show less", "true"]);
+  assert.ok(await height() > cut, "the whole text shows");
+  await shot(page, "apps-tool-text");
+  await page.keyboard.press("Enter");
+  assert.equal(await height(), cut);
+  assert.deepEqual(await page.$$eval(".app-real", (nodes) => nodes.map((node) => node.textContent)), ["add_note", "addNote"]);
+  assert.equal(await page.getAttribute("[data-key=tool-addNote]", "aria-label"), "Nova can use Add note (addNote)");
+});
+
 await test("a program on this computer shows its whole command, and a change asks again", async (page) => {
   await openApps(page);
   await page.click("#apps >> text=Add an app…");
@@ -153,6 +174,18 @@ await test("a program on this computer shows its whole command, and a change ask
   await page.fill("[data-key=name]", "Notes");
   await page.fill("[data-key=place]", "https://notes.example.com/mcp");
   assert.equal(await page.textContent("#app-place-hint"), "Crewdy contacts notes.example.com when you click Connect.");
+  await page.fill("[data-key=place]", "npx -y mcp-remote https://x.example/sse");
+  assert.match(await page.textContent("#app-place-hint"), /This is a program/);
+  // Escape goes one step back, and the typed text stays until the window closes.
+  await page.keyboard.press("Escape");
+  await heading(page, "Connect Apps");
+  await page.click("#apps >> text=Add an app…");
+  assert.deepEqual([await page.inputValue("[data-key=name]"), await page.inputValue("[data-key=place]")], ["Notes", "npx -y mcp-remote https://x.example/sse"]);
+  await page.click("#apps-close");
+  await openApps(page);
+  await page.click("#apps >> text=Add an app…");
+  assert.deepEqual([await page.inputValue("[data-key=name]"), await page.inputValue("[data-key=place]")], ["", ""]);
+  await page.fill("[data-key=name]", "Notes");
   await page.fill("[data-key=place]", "npx x sk-123");
   await page.click("#apps .push.default");
   await status(page, "Leave the key out of this text.");
@@ -188,7 +221,7 @@ await test("the sign-in waits for the browser, and an access token is the other 
   await page.evaluate(() => mockConnected({ name: "Notes", state: "sign_in", tools: [] }));
   await openApps(page);
   await page.click(".app-row:has-text('Notes')");
-  assert.match(await page.textContent(".app-ask"), /opens the sign-in page of notes.example.com in your browser/);
+  assert.match(await page.textContent(".app-ask"), /Your browser opens the sign-in page that Notes names/);
   await page.evaluate(() => { mockApps().signInError = "Crewdy found no sign-in page for this app"; });
   await page.click("[data-key=sign-in]");
   await status(page, "Crewdy found no sign-in page");
@@ -198,6 +231,7 @@ await test("the sign-in waits for the browser, and an access token is the other 
   await shot(page, "apps-waiting");
   await page.click("#apps >> text=Cancel");
   await page.waitForSelector("text=Sign in to Notes");
+  assert.deepEqual(await last(page, "stop_sign_in"), { app: "notes" });
   await page.click("[data-key=sign-in]");
   await page.waitForSelector("text=Finish the sign-in in your browser");
   await page.evaluate(() => mockAppChange("notes", { state: "sign_in", problem: "The app did not sign you in: access_denied" }));
@@ -289,6 +323,9 @@ await test("an outside agent gets a secret once, bots, a switch, and Remove", as
   await page.click("#outside [data-key=outside-save]");
   assert.equal(await page.textContent("#outside .field-error"), "Choose one bot or more");
   assert.equal(await focused(page), "reach-NOVA");
+  // It starts with the least that an agent can get.
+  assert.deepEqual([await page.isChecked("[data-key=level-read]"), await page.locator("#outside .pick input:checked").count()], [true, 0]);
+  await page.check("[data-key=level-ask]");
   await page.check("[data-key=reach-NOVA]");
   await shot(page, "outside-add");
   await page.click("#outside [data-key=outside-save]");
@@ -353,8 +390,12 @@ await test("Your setup is off at first, and each item needs its bots", async (pa
   assert.equal(await page.textContent(".setup-item:has-text('calendar') .app-place"), "https://calendar.example.com/mcp");
   await shot(page, "your-setup");
   await page.click(".setup-item:has-text('calendar') .pick:has-text('Nova') input");
+  // The item knows its app also when another app has the same name.
+  await page.waitForSelector(".setup-item:has-text('calendar') >> text=Needs sign-in…");
+  await page.evaluate(() => mockConnected({ name: "calendar", source: "Claude Code", place: "https://other.example.com/mcp" }));
   await page.click(".setup-item:has-text('calendar') >> text=Needs sign-in…");
   await heading(page, "calendar");
+  assert.match(await page.textContent("#apps-body"), /https:\/\/calendar\.example\.com/);
   assert.match(await page.textContent("#apps-body"), /From your Claude Code setup/);
   await page.keyboard.press("Escape");
   await page.click(".setup-item:has-text('trip') .switch");

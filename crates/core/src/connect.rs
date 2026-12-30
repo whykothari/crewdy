@@ -50,7 +50,7 @@ impl Connections {
     }
 
     /// Closes an app. A call that runs now ends first.
-    fn close(&self, app: &str) {
+    pub fn close(&self, app: &str) {
         self.open.lock().unwrap().remove(app);
     }
 
@@ -108,7 +108,7 @@ fn server_from(place: &str, secrets: Vec<String>) -> Result<Server> {
     if redact(place) != place {
         return Err(KEY_IN_TEXT.into());
     }
-    if place.contains("://") {
+    if ["http://", "https://"].iter().any(|start| place.starts_with(start)) {
         web::check(place)?;
         let server = Server { url: place.into(), secrets, ..Server::default() };
         return if server.holds_key() { Err(KEY_IN_TEXT.into()) } else { Ok(server) };
@@ -118,6 +118,9 @@ fn server_from(place: &str, secrets: Vec<String>) -> Result<Server> {
     let first = words.iter().position(|word| !is_env(word)).ok_or("Type a web address or a command")?;
     let env = words.drain(..first).filter_map(|word| word.split_once('=').map(|(name, value)| (name.into(), value.into()))).collect();
     let command = words.remove(0);
+    if command.contains("://") {
+        return Err("An address starts with https://".into());
+    }
     let server = Server { command, args: words, env, secrets, ..Server::default() };
     if server.holds_key() { Err(KEY_IN_TEXT.into()) } else { Ok(server) }
 }
@@ -358,6 +361,11 @@ impl Crewdy {
         Ok(())
     }
 
+    /// The person does not go on with a sign-in, so an answer of the browser comes too late.
+    pub(crate) fn stop_sign_in(&self, id: &str) {
+        self.connections.pending.lock().unwrap().retain(|pending| pending.app != id);
+    }
+
     /// The browser came back from a sign-in page with this query. Returns the line that the person sees there.
     pub fn signed_in(&self, query: &str) -> String {
         let answer = web::read_query(query);
@@ -399,6 +407,8 @@ mod tests {
         let local = server_from("MODE=fast npx -y 'my pkg' --at \"C:\\\\a b\" ''", Vec::new()).unwrap();
         assert_eq!((local.command.as_str(), local.env["MODE"].as_str()), ("npx", "fast"));
         assert_eq!(local.args, ["-y", "my pkg", "--at", "C:\\a b", ""]);
+        let proxy = server_from("npx -y mcp-remote https://x.example/sse", Vec::new()).unwrap();
+        assert_eq!((proxy.command.as_str(), proxy.args.len(), proxy.is_local()), ("npx", 3, true));
         for bad in ["", "A=b", "http://a.example", "ftp://a.example", "npx 'a", "API_KEY=sk-1234567890abcdefghij npx x", "NOTES_KEY=abc npx x", "https://a.example/9f8a7b6c5d4e3f2a1b0c/mcp"] {
             assert!(server_from(bad, Vec::new()).is_err(), "{bad}");
         }

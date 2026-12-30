@@ -26,6 +26,7 @@ function newApp(change) {
   appStore.connected.push(app);
   return app;
 }
+const isWeb = (place) => /^https?:\/\//.test(place);
 const slowly = async (run) => { await wait(appStore.wait); return run(); };
 Object.assign(mockSettings, { setup_skills: false, setup_memory: false, setup_servers: false });
 Object.assign(commands, {
@@ -33,7 +34,7 @@ Object.assign(commands, {
     catalog: appStore.catalog.map(({ servers, ...card }) => ({ ...card, connected: appStore.connected.filter((app) => app.card === `${card.source}|${card.folder}`).map((app) => app.id) })) }),
   add_connection: ({ name, place, secrets }) => slowly(() => {
     if (/sk-/.test(place)) throw "Leave the key out of this text. Crewdy asks for it in a field that stays secret.";
-    return appView(openApp(newApp({ name, place, local: !place.includes("://"), secrets: secrets ?? [] })));
+    return appView(openApp(newApp({ name, place, local: !isWeb(place), secrets: secrets ?? [] })));
   }),
   connect_app: ({ source, folder }) => slowly(() => {
     const card = appStore.catalog.find((item) => item.source === source && item.folder === folder);
@@ -47,6 +48,7 @@ Object.assign(commands, {
   }),
   reconnect_app: ({ app }) => slowly(() => appView(openApp(mockApp(app)))),
   sign_in_app: ({ app: id }) => slowly(() => { mockApp(id); if (appStore.signInError) throw appStore.signInError; }),
+  stop_sign_in: ({ app }) => { mockApp(app); },
   set_app_secret: ({ app: id, name, value }) => slowly(() => {
     const app = mockApp(id);
     const extra = name === "Access token" && !app.local;
@@ -78,12 +80,15 @@ Object.assign(commands, {
   set_outside_agent: ({ id, level, bots, on }) => { Object.assign(appStore.outside.find((agent) => agent.id === id), { level, bots, on }); },
   remove_outside_agent: ({ id }) => { appStore.outside = appStore.outside.filter((agent) => agent.id !== id); },
   scan_existing_setup: () => structuredClone(appStore.setup.filter((item) => mockSettings[{ skill: "setup_skills", memory: "setup_memory", server: "setup_servers" }[item.kind]])
-    .map((item) => (item.kind === "server" ? { ...item, bots: appStore.connected.find((app) => app.origin === item.key)?.bots ?? [] } : item))),
+    .map((item) => {
+      const app = appStore.connected.find((known) => known.origin === item.key);
+      return item.kind === "server" ? { ...item, app: app?.id ?? "", bots: app?.bots ?? [] } : item;
+    })),
   set_existing_setup: ({ key, bots }) => slowly(() => {
     const item = appStore.setup.find((known) => known.key === key);
     if (item.problem) throw item.problem;
     if (item.kind !== "server") { item.bots = bots; return; }
-    const app = appStore.connected.find((known) => known.origin === key) ?? openApp(newApp({ name: item.name, place: item.place, local: !item.place.includes("://"), source: item.agent, origin: key }));
+    const app = appStore.connected.find((known) => known.origin === key) ?? openApp(newApp({ name: item.name, place: item.place, local: !isWeb(item.place), source: item.agent, origin: key }));
     app.bots = bots;
   }),
 });
@@ -104,4 +109,4 @@ window.mockCatalog = (cards) => {
   mockEmit("changed");
 };
 window.mockOutside = (change) => { appStore.outside.push({ id: (lastId += 1), name: "Claude Code", level: "ask", bots: ["NOVA"], on: true, created: now(), used: 0, ...change }); return lastId; };
-window.mockSetup = (items) => { appStore.setup = items.map((item) => ({ key: `${item.kind}:${item.agent}:${item.name}`, path: "", place: "", bots: [], problem: "", ...item })); };
+window.mockSetup = (items) => { appStore.setup = items.map((item) => ({ key: `${item.kind}:${item.agent}:${item.name}`, path: "", place: "", app: "", bots: [], problem: "", ...item })); };
