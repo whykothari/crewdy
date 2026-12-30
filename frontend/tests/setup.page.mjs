@@ -107,7 +107,7 @@ await test("Test it shows each check, and Reset its files asks first", async (pa
 await test("the window claims no limits that an agent does not have", async (page) => {
   await openGroup(page);
   const text = () => page.textContent("#profile .access");
-  assert.match(await text(), /On every level: Claude Code can open web pages.*connected apps have their own access/);
+  assert.match(await text(), /On every level: Claude Code can search the web.*connected apps have their own access/);
   await page.evaluate(() => { Object.assign(mockState().bots[0], { harness: "codex", harness_name: "Codex" }); mockEmit("changed"); });
   await page.waitForFunction(() => document.querySelector("#profile .access").textContent.includes("Codex can search the web"));
   await page.evaluate(() => { Object.assign(mockState().bots[0], { harness: "antigravity", harness_name: "Antigravity" }); mockEmit("changed"); });
