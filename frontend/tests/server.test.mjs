@@ -83,6 +83,7 @@ async function addBot(page, name) {
   await page.click("text=Add Your First Bot");
   await page.waitForSelector("#add-bot[open]");
   await page.fill("#add-name", name);
+  await page.click("#add-agents .agent:has-text('Test agent')");
   await page.click("#add-submit");
   // Teach needs the microphone, which test mode does not have.
   await page.waitForSelector("#teach[open]");
@@ -119,13 +120,18 @@ await test("a new install shows the welcome page from the real core", async ({ p
   assert.ok(server.log.includes("view ok 0ms") || server.log.some((line) => line.startsWith("view ok")));
 });
 
-await test("a new bot answers a typed prompt with the stub reply", async ({ page, server }) => {
+async function ask(page, text) {
+  await page.fill("#prompt", text);
+  await page.press("#prompt", "Enter");
+  await page.waitForSelector(`.bubble.you >> text=${text}`);
+}
+
+await test("a new bot answers a typed prompt with the test agent", async ({ page, server }) => {
   await open(page, server);
   await addBot(page, "Nova");
-  await page.fill("#prompt", "Plan the launch");
-  await page.press("#prompt", "Enter");
-  await page.waitForSelector(".bubble.you >> text=Plan the launch");
-  await page.waitForSelector(".reply >> text=I am Nova, and I have no agent yet");
+  await ask(page, "Plan the launch");
+  await page.waitForSelector(".message.latest .reply >> text=I am Nova, a test agent. You said: Plan the launch");
+  assert.match(await page.textContent(".message.latest .meta"), /^Test agent · test-model · .+ · 10 tokens in, 5 out$/);
   await shot(page, "reply");
   assert.ok(server.log.some((line) => line.startsWith("send_prompt ok")));
 });
@@ -140,6 +146,90 @@ await test("the chat and the bot stay after a reload", async ({ page, server }) 
   await page.waitForSelector(".bubble.you >> text=Remember this");
   await page.waitForSelector(".reply >> text=I am Nova");
   assert.equal(await page.$eval("#title", (node) => node.textContent.slice(1)), "Nova");
+});
+
+await test("a command waits for approval, runs after Allow once, and leaves a receipt and a log line", async ({ page, server }) => {
+  await open(page, server);
+  await addBot(page, "Nova");
+  await ask(page, "run touch notes.txt");
+  await page.waitForSelector(".approval");
+  assert.equal(await page.textContent(".approval-detail"), "touch notes.txt");
+  assert.deepEqual(await page.$$eval(".approval button", (n) => n.map((b) => b.textContent)), ["Refuse", "Always allow", "Allow once"]);
+  await shot(page, "approval");
+  await page.click(".approval >> text=Allow once");
+  await page.waitForSelector(".message.latest .reply >> text=Done");
+  assert.equal(await page.textContent(".call-who"), "Allowed by you");
+  await page.click("#corner");
+  await page.click("#corner-menu >> text=Settings…");
+  await page.click("#settings-nav >> text=Activity log");
+  await page.waitForSelector(".log tbody tr");
+  assert.match(await page.textContent(".log tbody"), /touch notes\.txt.*You/);
+  await shot(page, "log");
+});
+
+await test("a refused command does not run, and a delete has no Always allow", async ({ page, server }) => {
+  await open(page, server);
+  await addBot(page, "Nova");
+  await ask(page, "run rm notes.txt");
+  await page.waitForSelector(".approval");
+  assert.deepEqual(await page.$$eval(".approval button", (n) => n.map((b) => b.textContent)), ["Refuse", "Allow once"]);
+  assert.match(await page.textContent(".approval-why"), /deletes something/);
+  await page.click(".approval >> text=Refuse");
+  await page.waitForSelector(".message.latest .reply >> text=I did not run it");
+  assert.equal(await page.textContent(".call-status"), "Refused");
+});
+
+await test("Always allow makes a rule, and the next command of the same program does not ask", async ({ page, server }) => {
+  await open(page, server);
+  await addBot(page, "Nova");
+  await ask(page, "run touch one.txt");
+  await page.click(".approval >> text=Always allow");
+  await page.waitForSelector(".message.latest .reply >> text=Done");
+  await ask(page, "run touch two.txt");
+  await page.waitForFunction(() => document.querySelectorAll(".call-status").length === 2 && [...document.querySelectorAll(".reply")].filter((n) => n.textContent === "Done").length === 2);
+  assert.equal(await page.locator(".call-who").nth(1).textContent(), "Allowed by a rule");
+  await page.click("[data-group=rules] summary");
+  assert.equal(await page.textContent(".rule-text"), "Run touch commands");
+});
+
+await test("a slow reply streams, a second prompt waits, and Stop ends both", async ({ page, server }) => {
+  await open(page, server);
+  await addBot(page, "Nova");
+  await ask(page, "slow");
+  await page.waitForSelector(".live .reply >> text=word 3");
+  await ask(page, "Next one");
+  await page.waitForSelector(".queued");
+  await shot(page, "stream");
+  await page.click("#stop");
+  await page.waitForFunction(() => document.querySelectorAll(".turn-error").length === 2);
+  assert.match(await page.locator(".turn-error").first().textContent(), /You stopped this turn/);
+  assert.ok(await page.isHidden("#stop"));
+});
+
+await test("a failed turn shows why, and Try again sends the prompt again", async ({ page, server }) => {
+  await open(page, server);
+  await addBot(page, "Nova");
+  await ask(page, "fail");
+  await page.waitForSelector(".turn-error >> text=The test agent failed on purpose");
+  await shot(page, "failed");
+  await page.click("#retry >> text=Try again");
+  await page.waitForFunction(() => document.querySelectorAll(".turn-error").length === 2);
+});
+
+await test("Search finds a message in the real history, and the role stays after a reload", async ({ page, server }) => {
+  await open(page, server);
+  await addBot(page, "Nova");
+  await ask(page, "Find the purple whale");
+  await page.waitForSelector(".message.latest");
+  await page.waitForFunction(() => !document.querySelector(".profile-editor input").disabled);
+  await page.getByLabel("Role").fill("Whale expert");
+  await page.click("#side-search");
+  await page.waitForFunction(() => document.querySelector(".profile-state").textContent === "Saved");
+  await page.keyboard.type("purple");
+  await page.click("#palette-list li >> text=purple whale");
+  await page.waitForSelector(".turn.found");
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector(".profile-editor input")?.value === "Whale expert");
 });
 
 await test("a name that two bots share is refused by the core", async ({ page, server }) => {
