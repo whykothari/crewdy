@@ -1,0 +1,93 @@
+/* The sheets that bring in a bot, share a chat, and report a problem. The title and the buttons stay in view. */
+.sheet.flow { width: 620px; padding: 0; overflow: hidden; }
+.sheet.flow[open] { display: flex; flex-direction: column; }
+.sheet.flow.wide { width: 920px; }
+.flow > h2 { flex: none; margin: 0; padding: 18px 22px 10px; outline: none; }
+.flow-body { flex: 1; min-height: 0; padding: 2px 22px 16px; overflow-y: auto; }
+.flow-body h3 { margin: 16px 0 4px; font-size: 13px; font-weight: 600; }
+.flow-foot { flex: none; padding: 12px 22px 16px; border-top: 1px solid var(--line); }
+.flow-acts { display: flex; align-items: center; gap: 8px; }
+.flow-acts > .muted { flex: 1; min-width: 0; font-size: 12px; }
+.flow-acts .push { flex: none; }
+.flow .push:hover:not(.default, :disabled) { background: var(--hover); }
+.flow .field-error { margin: 0 0 10px; }
+.flow .banner { margin-top: 10px; }
+.flow .problem { margin-top: 8px; line-height: 1.45; }
+
+/* Import a bot. */
+.days.import-sources { margin-top: 14px; }
+.import-sources input:disabled + span { opacity: 0.5; }
+.import-steps { margin: 12px 0 0; padding-left: 20px; line-height: 1.5; }
+.import-steps li + li { margin-top: 3px; }
+#import .flow-body > .push { margin-top: 8px; }
+#import .flow-body > .card.lines { margin-top: 12px; }
+.import-file { display: flex; align-items: center; gap: 8px; padding: 3px 4px 3px 8px; }
+.import-file > svg { width: 16px; height: 16px; flex: none; fill: none; stroke: var(--muted); stroke-width: var(--stroke); stroke-linejoin: round; }
+.import-file .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.import-file .muted { font-size: 12px; }
+.import-agent { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 16px 0 6px; font-weight: 500; }
+.import-agent .popup { max-width: 260px; }
+#import .flow-body > .muted + .muted { margin-top: 10px; }
+.card.import-bot { margin-top: 12px; padding: 0 14px; }
+.import-head { display: flex; align-items: center; gap: 10px; }
+.import-head input, .import-line > input { flex: none; margin: 0; accent-color: var(--accent); }
+.import-toggle { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 12px 0; border: 0; border-radius: var(--r-sm); background: none; color: inherit; font: inherit; text-align: left; }
+.import-toggle::after { content: ""; flex: none; width: 6px; height: 6px; margin: 0 4px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+.import-toggle[aria-expanded="true"]::after { transform: rotate(45deg); }
+.import-toggle:disabled::after { visibility: hidden; }
+.import-toggle .item-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.import-toggle .muted { font-size: 12px; }
+.import-bot.is-out .item-name { color: var(--muted); font-weight: 500; }
+.import-fields { padding-bottom: 14px; }
+.import-fields .problem { margin: 0 0 8px; }
+.import-pair { display: grid; grid-template-columns: 1fr 1.6fr; gap: 12px; }
+.import-pair .field { margin-top: 0; }
+.import-line { display: flex; align-items: flex-start; gap: 10px; margin-top: 8px; }
+.import-line > input { margin-top: 8px; }
+.import-line textarea, .import-line input[type="text"] { width: 100%; padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg); color: var(--text); font: 13px/1.45 var(--font); resize: vertical; user-select: text; -webkit-user-select: text; }
+.import-line textarea:focus, .import-line input[type="text"]:focus { border-color: var(--focus); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 25%, transparent); }
+.import-line textarea:disabled, .import-routine:disabled { opacity: 0.45; }
+.import-routine { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0 0 6px; border: 0; }
+.import-routine .popup { max-width: 260px; }
+.import-routine .problem { margin: 0; }
+.import-apps { margin-top: 14px; }
+.import-made { display: flex; align-items: center; gap: 10px; padding: 10px 0; }
+.import-made + .import-made { border-top: 1px solid var(--line); }
+.import-made .label { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.import-made .item-name { font-weight: 600; }
+.import-made .muted { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.import-next { margin: 14px 0 0; padding-left: 20px; line-height: 1.6; }
+.welcome .link-button { align-self: center; }
+
+/* Share a chat: the choices on the left, and the file on the right. The file has the look that a browser gives it. */
+.flow.wide .flow-body { display: grid; grid-template-columns: 264px minmax(0, 1fr); gap: 20px; overflow: hidden; }
+.flow.wide[open] { height: 660px; }
+.share-options { overflow-y: auto; padding-right: 2px; }
+.share-options > .muted, .share-switch .muted { font-size: 12px; }
+.share-options .pick { padding-left: 0; }
+.share-options .pick:hover { background: none; }
+.share-switch { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.share-switch > span { display: flex; flex-direction: column; }
+.picks.share-details { max-height: none; margin-bottom: 8px; padding: 4px 10px; }
+.share-details .pick { align-items: flex-start; }
+.share-details .pick input { margin-top: 2px; }
+.share-details .pick .label { display: flex; flex-direction: column; white-space: normal; overflow-wrap: anywhere; }
+.share-gone { text-decoration: line-through; }
+.share-file { padding: 18px 20px 24px; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg); user-select: text; -webkit-user-select: text; }
+.share-name { font-size: 18px; font-weight: 700; }
+.share-file > .muted { font-size: 12px; }
+.share-turn { position: relative; display: flex; align-items: flex-start; gap: 12px; margin-top: 18px; content-visibility: auto; contain-intrinsic-size: auto 120px; }
+.share-turn > input { flex: none; margin: 3px 0 0; accent-color: var(--accent); }
+.share-parts { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.share-author { margin-bottom: 3px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.share-words { font-size: 14px; line-height: 21px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.share-me { padding: 9px 12px; border-radius: var(--r-lg); background: var(--bubble); }
+.share-bot pre { margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-md); font: 12px/18px ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.share-turn > .link-button { position: absolute; top: 0; right: 0; padding: 0 6px; border-radius: var(--r-xs); background: var(--card); line-height: 20px; opacity: 0; }
+.share-turn:hover > .link-button, .share-turn > .link-button:focus-visible { opacity: 1; }
+.share-short { flex: 1; min-width: 0; padding-right: 70px; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-decoration: line-through; }
+.card.share-path { margin-top: 12px; padding: 9px 12px; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+
+/* Report a problem. */
+.field textarea.report-body { font: 12px/18px ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace; }
+.retry-bar.crash { margin: 10px auto 0; }
