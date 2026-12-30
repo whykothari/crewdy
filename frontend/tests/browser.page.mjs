@@ -205,3 +205,81 @@ await test("the sheets fit a window of 760 px", at({ width: 760, height: 560 }, 
   await inside(page, "#computer-done");
   await shot(page, "computer-sheet-narrow");
 }));
+
+const teach = async (page) => {
+  await page.click("#profile >> text=Routines");
+  await page.click("text=Teach by doing…");
+  await page.waitForSelector("#computer[open] >> text=Teach Nova a task");
+  await page.fill("#computer-address", "shop.example/orders");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelector("#computer-page img")?.naturalWidth > 0);
+};
+
+await test("a task that the person does once becomes a routine", async (page) => {
+  await page.evaluate(() => { window.mockWriter = new Promise((resolve) => { window.mockWrite = resolve; }); });
+  await teach(page);
+  await page.waitForSelector("#computer-steps >> text=Step 1: Open https://shop.example/orders");
+  await page.click("#computer-page img");
+  await page.waitForSelector('#computer-steps >> text=Step 2: Click the button "Open orders"');
+  await inside(page, "#computer");
+  await shot(page, "teach-sheet");
+  await page.click("#computer-done");
+  await page.waitForSelector("#routine[open]");
+  assert.equal(await page.isVisible("#computer"), false);
+  assert.deepEqual([(await invoked(page, "end_lesson")).length, (await invoked(page, "control_computer")).length], [1, 0]);
+  assert.equal(await page.inputValue("#routine-name"), "Task on shop.example");
+  assert.equal(await page.inputValue("#routine-steps"), 'Open https://shop.example/orders\nClick the button "Open orders"');
+  assert.match(await page.getAttribute("#routine-instruction", "placeholder"), /Nova writes this/);
+  assert.equal(await page.isVisible("#routine-kind"), false);
+  await page.evaluate(() => mockWrite());
+  await page.waitForFunction(() => document.getElementById("routine-instruction").value.startsWith("Look at the open orders"));
+  await inside(page, "#routine");
+  await shot(page, "teach-routine");
+  await page.fill("#routine-steps", "Open https://shop.example/orders");
+  await page.click("#routine >> text=Save");
+  await page.waitForSelector("#routine", { state: "hidden" });
+  const { routine } = (await invoked(page, "save_routine")).at(-1);
+  assert.deepEqual([routine.name, routine.steps, routine.kind, routine.schedule], ["Task on shop.example", "Open https://shop.example/orders", "routine", "0 8 * * mon-fri"]);
+  await page.waitForSelector("#profile .item >> text=You taught this");
+  await shot(page, "teach-card");
+  await page.click('[aria-label="Edit Task on shop.example"]');
+  assert.equal(await page.inputValue("#routine-steps"), "Open https://shop.example/orders");
+  await page.click("#routine-cancel");
+  await page.click("text=New routine…");
+  assert.equal(await page.isVisible("#routine-steps"), false);
+});
+
+await test("the words of the person stay, and a lesson with no step saves nothing", async (page) => {
+  await page.evaluate(() => { window.mockWriter = new Promise((resolve) => { window.mockWrite = resolve; }); });
+  await browse(page);
+  await page.click(`${group} >> text=Teach…`);
+  await page.waitForSelector("#computer[open]");
+  await page.click("#computer-done");
+  await page.waitForSelector("text=Crewdy saw no step");
+  assert.equal(await page.isVisible("#routine"), false);
+  await teach(page);
+  await page.click("#computer-done");
+  await page.fill("#routine-instruction", "My own words");
+  await page.evaluate(() => mockWrite());
+  await page.waitForTimeout(100);
+  assert.equal(await page.inputValue("#routine-instruction"), "My own words");
+  await page.click("#routine-cancel");
+  await page.evaluate(() => { window.mockNoWriter = true; });
+  await page.click("text=Teach by doing…");
+  await page.fill("#computer-address", "shop.example");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector("#computer-steps >> text=Step 1");
+  await page.click("#computer-done");
+  await page.waitForSelector('#routine-instruction[placeholder^="Nova could not write this"]');
+});
+
+await test("the Teach sheets fit a small dark window", at({ width: 1180, height: 600 }, "dark", async (page) => {
+  await teach(page);
+  await inside(page, "#computer-done");
+  await shot(page, "teach-sheet-dark");
+  await page.click("#computer-done");
+  await page.waitForFunction(() => document.getElementById("routine-instruction").value);
+  await shot(page, "teach-routine-dark");
+  await page.locator("#routine >> text=Save").scrollIntoViewIfNeeded();
+  await inside(page, "#routine");
+}));

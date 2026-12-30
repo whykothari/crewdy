@@ -80,6 +80,7 @@ function computerParts(assistant, now) {
       : [element("p", { className: "muted" }, `${name} has a ${now.browser} of its own, apart from yours. No page is open.`)]),
     element("div", { className: "buttons" },
       button("Reset…", "", () => resetBrowser(assistant)),
+      now.control ? "" : button("Teach…", "", () => takeControl(assistant, { teaching: true })),
       button(now.control ? "Open again" : shows ? "Take control" : "Open its browser", "", () => takeControl(assistant)),
       now.control ? button("Give back", "default", () => giveBack(assistant.id)) : ""));
   const sites = listOf("list_logins", "") ?? [];
@@ -100,8 +101,9 @@ async function resetBrowser({ id, name }) {
   lookAtComputer();
 }
 
-// The sheet where the person uses the browser. login is the sign-in that the person does by hand here.
-const steering = { dialog: null, bot: "", login: "", ended: false, queue: Promise.resolve(), busy: 0, wheel: null };
+// The sheet where the person uses the browser. login is the sign-in that the person does by hand here. While teaching is on,
+// Crewdy writes down the steps.
+const steering = { dialog: null, bot: "", login: "", teaching: false, ended: false, queue: Promise.resolve(), busy: 0, wheel: null };
 
 function steeringSheet() {
   if (steering.dialog) return steering.dialog;
@@ -114,7 +116,7 @@ function steeringSheet() {
   const done = element("button", { type: "button", id: "computer-done", className: "push default" }, "Give back");
   const dialog = element("dialog", { id: "computer", className: "sheet computer-sheet" },
     element("h2", { id: "computer-name" }), form, page,
-    element("div", { className: "computer-foot" }, element("p", { className: "muted", id: "computer-note" }), done));
+    element("div", { className: "computer-foot" }, element("div", { className: "text" }, element("p", { className: "muted", id: "computer-note" }), element("p", { id: "computer-steps", className: "one-line", role: "status" })), done));
   dialog.setAttribute("aria-labelledby", "computer-name");
   Object.assign(steering, { dialog, address, picture, page });
   document.body.append(dialog);
@@ -154,13 +156,14 @@ function steeringSheet() {
     const text = event.clipboardData.getData("text/plain");
     if (text) steer({ kind: "text", text });
   });
-  done.addEventListener("click", () => dialog.close());
+  done.addEventListener("click", () => (isTeaching() ? endLesson() : dialog.close()));
+  dialog.addEventListener("cancel", (event) => { if (isTeaching()) { event.preventDefault(); endLesson(); } });
   // Each way out of the sheet gives the control back, so no bot waits for a sheet that is gone.
   dialog.addEventListener("close", async () => {
     picture.removeAttribute("src");
-    const { bot, login } = steering;
+    const { bot, login, given } = steering;
     steering.login = "";
-    await giveBack(bot);
+    if (!given) await giveBack(bot);
     if (login && await confirmSheet("Did you sign in?", `${nameOf(bot)} goes on when you say yes.`, "Yes", "default")) await runCommand("answer_login", { id: login, by_hand: true });
   });
   return dialog;
@@ -191,15 +194,61 @@ async function drawSteering() {
   }
   if (document.activeElement !== steering.address) steering.address.value = now.url;
   if (now.picture) steering.picture.src = pictureUrl(now);
+  if (now.steps) showSteps(now.steps);
 }
 
-async function takeControl(assistant, login = "") {
-  if (!await runCommand("control_computer", { bot: assistant.id, on: true })) return;
+const isTeaching = () => steering.teaching && !steering.ended;
+
+function showSteps(steps) {
+  const line = document.getElementById("computer-steps");
+  const text = steps.length ? `Step ${steps.length}: ${steps.at(-1)}` : "";
+  if (line.textContent !== text) Object.assign(line, { textContent: text, title: text });
+}
+
+// The steps of the lesson go to the sheet of a new routine, where the person corrects them.
+async function endLesson() {
+  const { dialog, bot } = steering;
+  const done = document.getElementById("computer-done");
+  done.disabled = true;
+  await steering.queue;
+  try {
+    const steps = await invoke("end_lesson", { bot });
+    steering.given = true;
+    dialog.close();
+    lookAtComputer();
+    if (steps) openTaught(bot, steps); else toast("Crewdy saw no step, so there is nothing to save");
+  } catch (error) {
+    toast(String(error));
+  } finally {
+    done.disabled = false;
+  }
+}
+
+async function openTaught(bot, steps) {
+  const name = nameOf(bot);
+  const host = steps.match(/https?:\/\/([^/\s?#]+)/)?.[1];
+  const routine = { id: 0, bot, name: (host ? `Task on ${host}` : "").slice(0, 60), instruction: "", steps, schedule: FIRST_SCHEDULE.routine, on: true, kind: "routine", url: "", level: "notice" };
+  openRoutine(routine);
+  const box = routineSheet.instruction;
+  const say = (text) => { box.placeholder = text; };
+  say(`${name} writes this from your steps. You can also type it.`);
+  let text = "";
+  try { text = await invoke("write_lesson", { bot, steps }); } catch { /* The person can write it. */ }
+  // The person can be in another routine by now, or have typed their own words.
+  if (routineSheet.routine !== routine || !routineSheet.dialog.open) return;
+  if (!text) return say(`${name} could not write this. Type what it must do with these steps.`);
+  if (!box.value.trim()) box.value = text;
+}
+
+async function takeControl(assistant, { login = "", teaching = false } = {}) {
+  if (!await runCommand(...(teaching ? ["start_lesson", { bot: assistant.id }] : ["control_computer", { bot: assistant.id, on: true }]))) return;
   const dialog = steeringSheet();
-  Object.assign(steering, { bot: assistant.id, login, ended: false });
-  document.getElementById("computer-done").textContent = "Give back";
-  document.getElementById("computer-name").textContent = `The browser of ${assistant.name}`;
-  document.getElementById("computer-note").textContent = `${assistant.name} waits while you have the control. It can read the page that you leave open.`;
+  Object.assign(steering, { bot: assistant.id, login, teaching, ended: false, given: false });
+  showSteps([]);
+  document.getElementById("computer-done").textContent = teaching ? "Done" : "Give back";
+  document.getElementById("computer-name").textContent = teaching ? `Teach ${assistant.name} a task` : `The browser of ${assistant.name}`;
+  document.getElementById("computer-note").textContent = teaching ? "Do the task once. Crewdy writes down each step, but never a password, a code, or a card number."
+    : `${assistant.name} waits while you have the control. It can read the page that you leave open.`;
   steering.address.value = "";
   dialog.showModal();
   await drawSteering();
@@ -311,7 +360,7 @@ function openLogin(login) {
     error,
     element("p", { className: "muted login-note" }, `Crewdy types it on the page, and ${name} never sees it.`),
     element("div", { className: "buttons" },
-      button("Do it in the browser", "login-hand", () => { dialog.close(); takeControl(botOf(login.bot), id); }),
+      button("Do it in the browser", "login-hand", () => { dialog.close(); takeControl(botOf(login.bot), { login: id }); }),
       button("Refuse", "", () => send({ refuse: true })),
       button("Sign in", login.saved ? "" : "default", null, "submit")));
   form.addEventListener("submit", (event) => {

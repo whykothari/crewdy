@@ -13,11 +13,20 @@ views.logins = [];
 Object.assign(commands, {
   computer: ({ bot, picture }) => {
     const page = mockPages[bot];
-    return { browser: window.mockNoBrowser ? "" : "Google Chrome", open: Boolean(page), control: page?.control ?? false, url: page?.url ?? "", title: page?.title ?? "", picture: page?.url && picture ? PICTURE() : "", width: 1280, height: 800 };
+    return { browser: window.mockNoBrowser ? "" : "Google Chrome", open: Boolean(page), control: page?.control ?? false, url: page?.url ?? "", title: page?.title ?? "", picture: page?.url && picture ? PICTURE() : "", width: 1280, height: 800, steps: page?.steps ?? null };
   },
   control_computer: ({ bot, on }) => { if (on) mockPages[bot] ??= { url: "", title: "" }; if (mockPages[bot]) mockPages[bot].control = on; },
+  start_lesson: ({ bot }) => { mockPages[bot] = { url: "", title: "", ...mockPages[bot], control: true, steps: [] }; },
+  end_lesson: ({ bot }) => {
+    const { steps } = mockPages[bot];
+    Object.assign(mockPages[bot], { control: false, steps: null });
+    return steps.join("\n");
+  },
+  write_lesson: async () => { if (window.mockNoWriter) throw "The agent is signed out"; await window.mockWriter; return "Look at the open orders, and tell me which ones are late."; },
   steer_computer: ({ bot, step }) => {
     if (!mockPages[bot]?.control) throw "Take the control first";
+    if (step.kind === "go") mockPages[bot].steps?.push(`Open ${step.url}`);
+    if (step.kind === "click") mockPages[bot].steps?.push('Click the button "Open orders"');
     if (step.kind === "go") Object.assign(mockPages[bot], { url: step.url, title: "Another page" });
   },
   reset_browser: ({ bot }) => { delete mockPages[bot]; },

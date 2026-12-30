@@ -10,6 +10,7 @@ import { act, call, calls, crew, openCrew, shot, test, tool, turns, until } from
 const PASSWORD = "Winter-boat-77!";
 const seen = { posts: [], paths: [], file: false };
 
+const PLACED = "<style>a, input, select, button, label, textarea { position: absolute; left: 0; width: 300px; height: 40px; box-sizing: border-box } label input { width: 20px; height: 20px }</style>";
 const PAGES = {
   "/": `<title>Small shop</title><h1>Welcome</h1><p>We sell <b>red</b> shoes.</p>
     <nav><a href="/list?page=2">Next page</a> <a href="/logout">Log out</a> <a href="#">Menu</a> <a href="http://localhost:PORT/other">Partner</a> <a href="/list" target="_blank">New tab</a></nav>
@@ -36,6 +37,13 @@ const PAGES = {
   "/frames": '<title>Frames</title><h1>Outside</h1><iframe src="http://localhost:PORT/inner"></iframe>',
   // Chrome can load these pages before the click, in a frame of their own.
   "/ahead": '<title>Ahead</title><script type="speculationrules">{"prerender":[{"source":"list","urls":["/list","/jump"],"eagerness":"immediate"}]}</script><a href="/list">Next page</a> <a href="/jump">Jump</a>',
+  // Each part has a fixed place, so a test can click on it as a person does.
+  "/desk": `${PLACED}<a style="top:0" href="/orders?t=1">Open orders</a>`,
+  "/orders": `${PLACED}<input style="top:0" aria-label="Customer"><select style="top:50px" aria-label="Size"><option>Small</option><option>Large</option></select>
+    <button style="top:100px" onclick="this.textContent = 'Shown'"><b>Show</b></button><input style="top:150px" aria-label="Box 1" maxlength="1"><input style="top:200px" aria-label="Number">
+    <label style="top:250px"><input type="checkbox"> Late only</label><textarea style="top:300px" aria-label="Note"></textarea>`,
+  "/keys": `${PLACED}<form action="/order" method="post"><input style="top:0" name="email" aria-label="Email"><input style="top:50px" name="password" type="password"><button style="top:100px">Sign in</button></form>
+    <input style="top:150px" aria-label="Card number">`,
   "/covered": `<title>Covered</title><button>Next</button><div style="position:fixed;inset:0;background:#fff">Win a prize</div>`,
 };
 
@@ -393,4 +401,69 @@ await chrome("a call ends before the agent gives up, and a late yes does nothing
   await call(server, "decide_approval", { id: approval.id, decision: "once" }).catch(() => {});
   await new Promise((resolve) => setTimeout(resolve, 1000));
   assert.equal(seen.posts.length, count);
+});
+
+await chrome("a task that the person does once becomes a routine, with no secret in its steps", async ({ server }) => {
+  const [bot] = await crew(server, "Nova");
+  const site = base.replace("127.0.0.1", "localhost");
+  const step = (kind, more) => call(server, "steer_computer", { bot, step: { kind, ...more } });
+  const clickAt = async (y) => { await step("click", { x: 100, y: y + 20, count: 1 }); await new Promise((resolve) => setTimeout(resolve, 300)); };
+  const type = async (text) => { for (const letter of text) await step("key", { key: letter, code: "", number: letter.toUpperCase().charCodeAt(0), text: letter }); };
+  const fill = async (y, text) => { await clickAt(y); await type(text); };
+  await call(server, "start_lesson", { bot });
+  await step("go", { url: `${site}/desk` });
+  await clickAt(0);
+  await fill(0, "Ada L");
+  await fill(50, "L");
+  await clickAt(100);
+  await fill(150, "7");
+  await fill(200, "482913");
+  await clickAt(250);
+  await clickAt(300);
+  await step("text", { text: "Two words" });
+  assert.equal((await call(server, "computer", { bot, picture: false })).steps.at(-1), 'Click the checkbox "Late only"');
+  await step("go", { url: `${site}/keys` });
+  await fill(0, "ada@example.com");
+  await step("key", { key: "Tab", code: "Tab", number: 9, text: "" });
+  await type(PASSWORD);
+  await fill(150, "4111 1111 1111 1111");
+  await step("scroll", { x: 10, y: 10, dx: 0, dy: 50 });
+  const steps = await call(server, "end_lesson", { bot });
+  assert.deepEqual(steps.split("\n"), [
+    `Open ${site}/desk`,
+    `Click the link "Open orders"`,
+    `Type "Ada L" in the text box "Customer" (on ${site}/orders)`,
+    'Pick "Large" in the list "Size"',
+    'Click the button "Show"',
+    "Sign in",
+    'Fill in the text box "Number" by hand',
+    'Click the checkbox "Late only"',
+    'Type "Two words" in the text box "Note"',
+    `Open ${site}/keys`,
+    "Sign in",
+    'Fill in the text box "Card number" by hand',
+  ]);
+  assert.equal((await call(server, "computer", { bot, picture: false })).steps, null);
+  assert.match(await call(server, "write_lesson", { bot, steps }), /^Look at the open orders/);
+  await call(server, "reset_browser", { bot });
+  const routine = { id: 0, bot, name: "Orders", instruction: tool("browser_open", { url: `${site}/orders` }), steps, schedule: "0 8 * * *", on: true };
+  const id = await call(server, "save_routine", { routine });
+  // The site was open while the person taught, and a run still asks for it.
+  const run = async () => {
+    const count = (await turns(server, bot)).length;
+    await call(server, "run_routine", { id });
+    const { approvals: [approval] } = await until(() => call(server, "view"), (view) => view.approvals.length === 1);
+    assert.equal(approval.title, "Open localhost in its browser");
+    await call(server, "decide_approval", { id: approval.id, decision: "once" });
+    const all = await until(() => turns(server, bot), (all) => all.length === count + 1 && all.at(-1).status === "done");
+    await call(server, "reset_browser", { bot });
+    return all.at(-1).answer;
+  };
+  assert.match(await run(), /text box "Customer"/);
+  const tasks = await until(() => call(server, "list_tasks", {}), (list) => list.length === 1);
+  assert.deepEqual([tasks[0].title, tasks[0].state], ["Check the first run of “Orders”", "needs_input"]);
+  await run();
+  assert.equal((await call(server, "list_tasks", {})).length, 1);
+  const kept = everything(server);
+  for (const secret of [PASSWORD, "482913", "4111 1111", "ada@example.com"]) assert.ok(!kept.includes(secret), secret);
 });

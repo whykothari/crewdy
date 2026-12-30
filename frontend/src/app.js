@@ -2164,6 +2164,7 @@ function routineCard(routine) {
   const level = LEVEL_NAMES.find(([value]) => value === routine.level)?.[1];
   return element("div", { className: `card item${routine.on ? "" : " is-off"}`, role: "group", ariaLabel: routine.name, dataset: { key: `routine-${routine.id}` } },
     element("div", { className: "item-head" }, element("p", { className: "item-text item-name" }, routine.name), on),
+    routine.steps ? element("p", { className: "muted" }, "You taught this") : "",
     kind === "routine" || routine.name === ROUTINE_KINDS[kind][1] ? "" : element("p", { className: "muted" }, kind === "tracker" ? [ROUTINE_KINDS.tracker[0], level].filter(Boolean).join(" · ") : ROUTINE_KINDS.brief[1]),
     element("p", {}, scheduleText(routine.schedule)),
     element("p", { className: "muted" }, routine.on ? `Next ${kind === "tracker" ? "check" : "run"}: ${timeLabel(routine.next)}` : "Paused"),
@@ -2181,10 +2182,12 @@ const routineSignature = (assistant) => JSON.stringify([lists.get(listName("list
 function routineParts(assistant) {
   const list = listOf("list_routines", assistant.id);
   const add = element("button", { type: "button", className: "push wide", dataset: { key: "new-routine" } }, "New routine…");
+  const teach = element("button", { type: "button", className: "push wide", title: "Do a task once in its browser, and save it as a routine", dataset: { key: "teach-routine" } }, "Teach by doing…");
+  teach.addEventListener("click", () => takeControl(assistant, { teaching: true }));
   add.addEventListener("click", () => openRoutine({ id: 0, bot: assistant.id, name: "", instruction: "", schedule: "0 8 * * mon-fri", on: true, kind: "routine", url: "", level: "notice" }));
   if (!list) return [element("p", { className: "tab-empty" }, "Loading…")];
-  if (!list.length) return [add, element("p", { className: "tab-empty" }, `No routines yet. A routine is work that ${assistant.name} does on a schedule, such as a plan for your day at 8:00, a morning brief, or a look at a web page. You can also ask for one in the chat.`)];
-  return [add, ...list.map(routineCard), element("p", { className: "muted note" }, "Routines run only while this computer is awake and Crewdy is open.")];
+  if (!list.length) return [add, teach, element("p", { className: "tab-empty" }, `No routines yet. A routine is work that ${assistant.name} does on a schedule, such as a plan for your day at 8:00, a morning brief, or a look at a web page. You can also ask for one in the chat, or teach one by doing it.`)];
+  return [add, teach, ...list.map(routineCard), element("p", { className: "muted note" }, "Routines run only while this computer is awake and Crewdy is open.")];
 }
 
 // The sheet that makes or changes a routine.
@@ -2192,6 +2195,7 @@ const routineSheet = {
   dialog: document.getElementById("routine"),
   name: document.getElementById("routine-name"),
   instruction: document.getElementById("routine-instruction"),
+  steps: document.getElementById("routine-steps"),
   when: document.getElementById("routine-when"),
   error: document.getElementById("routine-error"),
   url: document.getElementById("routine-url"),
@@ -2260,6 +2264,7 @@ const ROUTINE_TEXTS = {
   brief: { label: "Anything to add (optional)", example: "For example, Start with my first meeting", note: "One brief a day, when you are at the computer after this time. It says what needs you and what can wait, and Crewdy reads the start of it aloud." },
   tracker: { label: "What to look for", example: "For example, The price is under $300", note: "Crewdy reads the page, and the bot tells you only when there is something new. It can read public pages only, every 5 minutes or less often." },
 };
+const TAUGHT_NOTE = "The bot follows your steps, and still asks before it sends, buys, or deletes something. After the first run it asks you to check the result.";
 const FIRST_SCHEDULE = { routine: "0 8 * * mon-fri", brief: "0 8 * * mon-fri", tracker: "0 * * * *" };
 
 function drawRoutineKind() {
@@ -2269,14 +2274,15 @@ function drawRoutineKind() {
   routineSheet.instruction.placeholder = example;
   routineSheet.instruction.rows = kind === "routine" ? 4 : 2;
   routineSheet.name.placeholder = kind === "tracker" ? "For example, Flight price" : "For example, Morning plan";
-  document.getElementById("routine-note").textContent = note;
+  document.getElementById("routine-note").textContent = routineSheet.routine.steps ? TAUGHT_NOTE : note;
   for (const node of routineSheet.dialog.querySelectorAll("[data-kind]")) node.hidden = node.dataset.kind !== kind;
+  document.getElementById("routine-steps-field").hidden = !routineSheet.routine.steps;
 }
 
-// The kind of a saved routine does not change, so only a new one has the choice.
+// The kind of a saved routine does not change, and only a plain routine has steps, so only a new one has the choice.
 function drawKindChoice() {
   const box = document.getElementById("routine-kind");
-  box.parentElement.hidden = Boolean(routineSheet.routine.id);
+  box.parentElement.hidden = Boolean(routineSheet.routine.id || routineSheet.routine.steps);
   box.replaceChildren(popup("Kind", Object.entries(ROUTINE_KINDS).map(([value, [, text]]) => [value, text]), routineSheet.kind, (value) => {
     // A name and a schedule that Crewdy filled in follow the kind. What the person typed stays.
     if (lineOf(routineSheet.plan) === FIRST_SCHEDULE[routineSheet.kind]) routineSheet.plan = planOf(FIRST_SCHEDULE[value]);
@@ -2293,6 +2299,7 @@ function openRoutine(routine) {
   document.getElementById("routine-title").textContent = routine.id ? `Edit ${ROUTINE_KINDS[kind][1].toLowerCase()}` : `New routine for ${nameOf(routine.bot)}`;
   routineSheet.name.value = routine.name;
   routineSheet.instruction.value = routine.instruction;
+  routineSheet.steps.value = routine.steps ?? "";
   routineSheet.url.value = routine.url ?? "";
   routineSheet.level.replaceChildren(popup("How to tell you", LEVEL_NAMES, routine.level || "notice", () => {}));
   drawKindChoice();
@@ -2309,7 +2316,7 @@ const webAddress = (text) => (/^[a-z]+:\/\//i.test(text.trim()) ? text.trim() : 
 document.getElementById("routine-form").addEventListener("input", () => routineError(""));
 document.getElementById("routine-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const { name, instruction, url, level, kind, plan, routine } = routineSheet;
+  const { name, instruction, steps, url, level, kind, plan, routine } = routineSheet;
   const needed = { routine: [[name, "Type a name"], [instruction, "Type what the bot must do"]], brief: [[name, "Type a name"]],
     tracker: [[name, "Type a name"], [url, "Type the address of the page"], [instruction, "Type what to look for"]] }[kind];
   const [empty, missing] = needed.find(([box]) => !box.value.trim()) ?? [];
@@ -2317,7 +2324,7 @@ document.getElementById("routine-form").addEventListener("submit", async (event)
   if (problem) { empty?.focus(); return routineError(problem); }
   const tracker = kind === "tracker" ? { url: webAddress(url.value), level: level.querySelector("select").value } : {};
   try {
-    await invoke("save_routine", { routine: { ...routine, name: name.value.trim(), instruction: instruction.value.trim(), schedule: lineOf(plan), kind, ...tracker } });
+    await invoke("save_routine", { routine: { ...routine, name: name.value.trim(), instruction: instruction.value.trim(), steps: steps.value.trim(), schedule: lineOf(plan), kind, ...tracker } });
   } catch (error) {
     return routineError(String(error));
   }
