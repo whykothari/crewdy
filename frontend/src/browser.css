@@ -16,6 +16,10 @@
 
 .login-bar svg { width: 17px; height: 17px; flex: none; fill: none; stroke: var(--wait); stroke-width: var(--stroke); stroke-linecap: round; stroke-linejoin: round; }
 .login-site { margin: 0 0 10px; padding: 8px 10px; border-radius: var(--r-sm); background: var(--hover); font: 13px/18px ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.login-page { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 10px; margin: 0 0 10px; font-size: 12px; }
+.login-page dt { color: var(--muted); }
+.login-page dd { margin: 0; overflow-wrap: anywhere; }
+.login-sheet:focus { outline: none; }
 .login-sheet .push.wide { margin-top: 12px; }
 .login-or { margin-top: 12px; text-align: center; font-size: 12px; }
 .login-sheet .field input { padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg); color: var(--text); font: 13px var(--font); user-select: text; -webkit-user-select: text; }

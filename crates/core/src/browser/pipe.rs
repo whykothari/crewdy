@@ -23,7 +23,8 @@ const TICK: Duration = Duration::from_millis(50);
 type Answer = std::result::Result<Value, String>;
 
 pub struct Pipe {
-    child: Mutex<Child>,
+    /// None after the end, so nothing sends a signal to a group that is gone.
+    child: Mutex<Option<Child>>,
     input: Mutex<ChildStdin>,
     /// The calls with no answer yet. None after the browser ended.
     waiting: Mutex<Option<HashMap<u64, Sender<Answer>>>>,
@@ -41,7 +42,7 @@ impl Pipe {
         let output = child.stdout.take().ok_or("The browser has no output")?;
         let input = child.stdin.take().ok_or("The browser has no input")?;
         let pipe = Arc::new(Self {
-            child: Mutex::new(child),
+            child: Mutex::new(Some(child)),
             input: Mutex::new(input),
             waiting: Mutex::new(Some(HashMap::new())),
             count: AtomicU64::new(1),
@@ -107,12 +108,14 @@ impl Pipe {
 
     /// Lets the browser save its data, then ends all of its processes.
     pub fn close(&self) {
+        let mut held = self.child.lock().unwrap();
+        let Some(mut child) = held.take() else { return };
         self.post("", "Browser.close", &json!({}));
         let start = Instant::now();
         while start.elapsed() < GOODBYE && self.is_open() {
             thread::sleep(TICK);
         }
-        end(&mut self.child.lock().unwrap());
+        end(&mut child);
     }
 }
 
@@ -132,7 +135,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(events.recv_timeout(Duration::from_secs(5)).unwrap(), ("s".into(), "Hi".into(), json!({"a": 1})));
-        end(&mut pipe.child.lock().unwrap());
+        pipe.close();
         while pipe.is_open() {
             thread::sleep(TICK);
         }

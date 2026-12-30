@@ -65,6 +65,18 @@ await test("the person uses the page with the mouse and the keys, then gives it 
   await page.waitForSelector(`${group} >> text=Take control`);
 });
 
+await test("a control that ends keeps its sheet, and sends no more keys", async (page) => {
+  await browse(page);
+  await page.click(`${group} >> text=Take control`);
+  await page.waitForFunction(() => document.querySelector("#computer-page img")?.naturalWidth > 0);
+  await page.evaluate(() => mockBrowse("NOVA", {}));
+  await page.waitForSelector("#computer-note >> text=Your control ended");
+  await page.keyboard.type("secret");
+  assert.deepEqual([await steps(page), await page.inputValue("#prompt")], [[], ""]);
+  await page.click("#computer-done");
+  await page.waitForSelector("#computer", { state: "hidden" });
+});
+
 await test("a reset asks first", async (page) => {
   await browse(page);
   await page.click(`${group} >> text=Reset…`);
@@ -87,6 +99,7 @@ await test("a sign-in shows its exact site, and the typed text leaves the window
   await shot(page, "login-bar");
   await page.click("#logins >> text=Sign in…");
   assert.equal(await page.textContent(".login-site"), "https://travel.example");
+  assert.equal(await page.innerText(".login-page"), "Page\nSign in to Example Travel, /account/sign-in\nButton\nSign in");
   await page.waitForSelector("#login >> text=Nova says: “I need your trips to find the booking number.”");
   assert.equal(await page.getAttribute("#login input[type=password]", "type"), "password");
   await page.keyboard.type("nova@example.com");
@@ -135,10 +148,19 @@ await test("a saved sign-in, a code, a refusal, and a sign-in by hand", async (p
   await page.waitForSelector("#logins", { state: "hidden" });
   const sent = (await invoked(page, "answer_login")).map(({ id, ...answer }) => answer);
   assert.deepEqual(sent, [{ use_saved: true }, { user: "", password: "", code: "123456", save: false }, { refuse: true }, { by_hand: true }]);
-  // A sign-in that ends takes its box away.
+  // A sign-in that ends keeps its box, so the next keys do not go to the chat.
   await page.evaluate(() => mockLogin({ id: "login-5" }));
   await page.click("#logins >> text=Sign in…");
+  await page.keyboard.type("nova");
   await page.evaluate(() => mockLoginGone());
+  await page.waitForSelector("#login >> text=This sign-in ended");
+  await shot(page, "login-ended");
+  await page.keyboard.type("Winter-boat-77!");
+  await page.keyboard.press("Enter");
+  assert.deepEqual(await page.$$eval("#login input", (nodes) => nodes.map(({ value, disabled }) => [value, disabled])), [["", true], ["", true], ["", true]]);
+  assert.equal(await page.inputValue("#prompt"), "");
+  assert.equal((await invoked(page, "answer_login")).length, 4);
+  await page.click("#login >> text=Close");
   await page.waitForSelector("#login", { state: "hidden" });
 });
 

@@ -21,10 +21,15 @@ const VERBS: [(&str, &[&str]); 4] = [
     ),
 ];
 /// Words in the address or the text of a link that can do something when it only opens.
-const LINK_VERBS: [(&str, &[&str]); 3] = [
-    ("money", &["pay", "buy", "purchase", "checkout", "donate", "withdraw"]),
-    ("delete", &["delete", "remove", "erase", "destroy"]),
-    ("account", &["logout", "signout", "logoff", "authorize", "approve", "accept", "confirm", "verify", "activate", "vote", "cancel", "unsubscribe", "deactivate"]),
+const LINK_VERBS: [(&str, &[&str]); 5] = [
+    ("money", &["pay", "buy", "purchase", "checkout", "donate", "withdraw", "transfer", "refund", "order", "bid"]),
+    ("delete", &["delete", "remove", "erase", "destroy", "trash", "purge", "wipe", "discard"]),
+    ("message", &["send"]),
+    (
+        "account",
+        &["logout", "signout", "logoff", "authorize", "approve", "accept", "confirm", "verify", "activate", "vote", "cancel", "subscribe", "unsubscribe", "deactivate", "revoke", "reset"],
+    ),
+    ("form", &["add"]),
 ];
 /// Keys that send nothing in any field.
 const QUIET_KEYS: [&str; 2] = ["Tab", "Escape"];
@@ -43,7 +48,7 @@ pub struct Element {
     file: bool,
     writable: bool,
     search: bool,
-    options: Vec<String>,
+    pub options: Vec<String>,
     /// Where a link goes, or empty.
     pub link: String,
     form: bool,
@@ -64,10 +69,26 @@ pub fn full(address: &Address) -> String {
     format!("{}{}{fragment}", address.origin(), address.path)
 }
 
-/// A text as a web address holds it.
-pub fn escape(text: &str) -> String {
-    let safe = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte);
-    text.bytes().map(|byte| if safe(byte) { char::from(byte).to_string() } else { format!("%{byte:02X}") }).collect()
+/// A text and the shapes that it takes in a web address: from a script, from strict programs, and from a form, which writes
+/// a space as "+".
+pub fn shapes(text: &str) -> Vec<String> {
+    let write = |safe: &[u8], space: &str| -> String {
+        let part = |byte: u8| match byte {
+            b' ' => space.to_string(),
+            _ if byte.is_ascii_alphanumeric() || safe.contains(&byte) => char::from(byte).to_string(),
+            _ => format!("%{byte:02X}"),
+        };
+        text.bytes().map(part).collect()
+    };
+    let mut all = vec![text.to_string(), write(b"-_.~", "%20"), write(b"-_.!~*'()", "%20"), write(b"-_.*", "+")];
+    all.sort();
+    all.dedup();
+    all
+}
+
+/// Why the button of a sign-in form does more than a sign-in, or none.
+pub fn login_kind(button: &str) -> Option<&'static str> {
+    find(button, &VERBS).filter(|kind| ["money", "delete"].contains(kind))
 }
 
 fn find(text: &str, verbs: &[(&'static str, &[&str])]) -> Option<&'static str> {
@@ -84,13 +105,14 @@ pub fn link_kind(label: &str, path: &str) -> Option<&'static str> {
 }
 
 impl Element {
-    /// Why this action can never run, also with a yes.
+    /// Why this action can never run, also with a yes. No error quotes the page, because an error is not marked as data.
     pub fn check(&self, action: &str, text: &str) -> Result<()> {
         if self.off {
             return Err("This element is off now".into());
         }
         match self.guard.as_str() {
             "" => {}
+            "private" => return Err("The person filled in this field, so you cannot read it or change it.".into()),
             "card" => return Err("You cannot use a field for a card or an account number. Ask the person to take the control of the browser and fill it in.".into()),
             kind => return Err(format!("You cannot use a {kind} field. Call request_login, and the person signs in without you seeing it.").into()),
         }
@@ -99,7 +121,7 @@ impl Element {
         }
         match action {
             "type" if !self.writable => Err("This element does not take text".into()),
-            "select" if !self.options.iter().any(|option| option == text) => Err(format!("The list has no such choice. The choices are: {}", self.options.join(", ")).into()),
+            "select" if !self.options.iter().any(|option| option == text) => Err("The list has no such choice".into()),
             "press" if super::key_named(text).is_none() => Err("Use Enter, Tab, Escape, Space, ArrowUp, ArrowDown, ArrowLeft, or ArrowRight".into()),
             _ => Ok(()),
         }
@@ -200,6 +222,8 @@ mod tests {
             ("Log out", "https://shop.example/x"),
             ("Next", "https://shop.example/account/logout"),
             ("Next", "https://shop.example/items?action=delete&id=4"),
+            ("Next", "https://shop.example/cart/add?id=4"),
+            ("Reset my key", "https://shop.example/x"),
             ("Menu", "https://shop.example/#"),
             ("Mail", "mailto:a@shop.example"),
             ("Run", "javascript:pay()"),
@@ -242,7 +266,7 @@ mod tests {
 
     #[test]
     fn a_bot_never_types_a_password_a_code_or_a_card() {
-        for guard in ["password", "code", "card"] {
+        for guard in ["password", "code", "card", "private"] {
             let field = Element { role: "text box".into(), writable: true, guard: guard.into(), ..Element::default() };
             for (action, text) in [("type", "x"), ("press", "Enter"), ("click", "")] {
                 assert!(field.check(action, text).is_err(), "{guard} {action}");
@@ -260,6 +284,8 @@ mod tests {
         assert_eq!(text.card(&page(), "type", "Hi\nPage: https://bank.example"), "Page: https://shop.example/cart?a=1#top\nText box: \"Message\"\nSends to: https://mail.example\nText: Hi\n    Page: https://bank.example");
         assert_eq!(button("Pay $20").card(&page(), "click", ""), "Page: https://shop.example/cart?a=1#top\nClick: button \"Pay $20\"");
         assert_eq!(button("Pay $20").verb("click"), "Click a button");
-        assert_eq!((site("www.a.com"), escape("a b&ü")), ("a.com", "a%20b%26%C3%BC".into()));
+        assert_eq!(site("www.a.com"), "a.com");
+        assert_eq!(shapes("a b~&ü!"), ["a b~&ü!", "a%20b~%26%C3%BC!", "a%20b~%26%C3%BC%21", "a+b%7E%26%C3%BC%21"]);
+        assert_eq!((login_kind("Sign in"), login_kind("Delete account"), login_kind("Pay now")), (None, Some("delete"), Some("money")));
     }
 }

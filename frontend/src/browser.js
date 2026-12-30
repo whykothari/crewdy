@@ -101,7 +101,7 @@ async function resetBrowser({ id, name }) {
 }
 
 // The sheet where the person uses the browser. login is the sign-in that the person does by hand here.
-const steering = { dialog: null, bot: "", login: "", queue: Promise.resolve(), busy: 0, wheel: null };
+const steering = { dialog: null, bot: "", login: "", ended: false, queue: Promise.resolve(), busy: 0, wheel: null };
 
 function steeringSheet() {
   if (steering.dialog) return steering.dialog;
@@ -169,6 +169,7 @@ function steeringSheet() {
 // The steps go one after the other, so the letters stay in order.
 function steer(step) {
   const { bot } = steering;
+  if (steering.ended) return;
   steering.busy += 1;
   steering.queue = steering.queue.then(() => invoke("steer_computer", { bot, step: typeof step === "function" ? step() : step }))
     .catch((error) => toast(String(error)))
@@ -176,12 +177,18 @@ function steer(step) {
 }
 
 async function drawSteering() {
-  if (!steering.dialog.open) return;
+  if (!steering.dialog.open || steering.ended) return;
   const { bot } = steering;
   let now = null;
   try { now = await invoke("computer", { bot, picture: true }); } catch { /* The next look can work. */ }
   if (!now || !steering.dialog.open || bot !== steering.bot) return;
-  if (!now.control) return steering.dialog.close();
+  // The sheet stays, because the next key of the person would else go to the chat behind it.
+  if (!now.control) {
+    steering.ended = true;
+    document.getElementById("computer-note").textContent = "Your control ended, because this browser closed or was given back.";
+    document.getElementById("computer-done").textContent = "Close";
+    return;
+  }
   if (document.activeElement !== steering.address) steering.address.value = now.url;
   if (now.picture) steering.picture.src = pictureUrl(now);
 }
@@ -189,7 +196,8 @@ async function drawSteering() {
 async function takeControl(assistant, login = "") {
   if (!await runCommand("control_computer", { bot: assistant.id, on: true })) return;
   const dialog = steeringSheet();
-  Object.assign(steering, { bot: assistant.id, login });
+  Object.assign(steering, { bot: assistant.id, login, ended: false });
+  document.getElementById("computer-done").textContent = "Give back";
   document.getElementById("computer-name").textContent = `The browser of ${assistant.name}`;
   document.getElementById("computer-note").textContent = `${assistant.name} waits while you have the control. It can read the page that you leave open.`;
   steering.address.value = "";
@@ -210,12 +218,12 @@ async function giveBack(bot) {
 // The sign-ins that wait, for the bar above the chat.
 const loginAsks = () => (view.logins ?? []).map(({ chat, bot, site, expires }) => ({ chat, bot, title: `Sign in to ${siteName(site)}`, created: expires }));
 
-const loginSheet = { dialog: null, id: "" };
+const loginSheet = { dialog: null, id: "", sending: false };
 
 // The first sign-in that waits in the open chat, above the prompt box. The sheet opens only on a click, so it never takes
 // what the person types at that moment.
 function renderLogins() {
-  if (loginSheet.dialog?.open && !view.logins.some((login) => login.id === loginSheet.id)) loginSheet.dialog.close();
+  if (loginSheet.dialog?.open && !loginSheet.sending && !view.logins.some((login) => login.id === loginSheet.id)) endLogin();
   let bar = document.getElementById("logins");
   const login = (view.logins ?? []).find((item) => item.chat === view.page);
   if (!bar && !login) return;
@@ -236,12 +244,27 @@ function renderLogins() {
   bar.replaceChildren(icon("alert"), element("div", { className: "text" }, element("p", {}, `${nameOf(login.bot)} asks you to sign in to ${siteName(login.site)}`), expires), refuse, open);
 }
 
+// The sheet stays until the person closes it, because the next key would else go to the chat behind it.
+function endLogin() {
+  const { dialog } = loginSheet;
+  if (dialog.dataset.ended) return;
+  dialog.dataset.ended = "true";
+  dialog.focus();
+  for (const node of dialog.querySelectorAll("input")) Object.assign(node, { value: "", disabled: true });
+  const close = element("button", { type: "button", className: "push" }, "Close");
+  close.addEventListener("click", () => dialog.close());
+  dialog.querySelector(".buttons").replaceChildren(close);
+  dialog.querySelector(".push.wide")?.remove();
+  Object.assign(dialog.querySelector(".field-error"), { textContent: "This sign-in ended. Ask the bot again if you still need it.", hidden: false });
+}
+
 function openLogin(login) {
-  loginSheet.dialog ??= document.body.appendChild(element("dialog", { id: "login", className: "sheet login-sheet" }));
+  loginSheet.dialog ??= document.body.appendChild(element("dialog", { id: "login", className: "sheet login-sheet", tabIndex: -1 }));
   const { dialog } = loginSheet;
   const { id, site } = login;
   const name = nameOf(login.bot);
   loginSheet.id = id;
+  delete dialog.dataset.ended;
   const field = (label, type) => {
     const input = element("input", { type, autocomplete: "off", spellcheck: false, autocapitalize: "off", maxLength: 500 });
     return { input, node: element("label", { className: "field" }, element("span", {}, label), input) };
@@ -260,6 +283,7 @@ function openLogin(login) {
   };
   const send = async (values) => {
     for (const node of dialog.querySelectorAll("button, input")) node.disabled = true;
+    loginSheet.sending = true;
     try {
       await invoke("answer_login", { id, ...values });
       if (loginSheet.id === id) dialog.close();
@@ -269,11 +293,16 @@ function openLogin(login) {
       for (const node of dialog.querySelectorAll("button, input")) node.disabled = false;
       Object.assign(error, { textContent: String(problem), hidden: false });
       (fields.find(({ input }) => !input.value) ?? fields[0]).input.focus();
+    } finally {
+      loginSheet.sending = false;
     }
   };
   const form = element("form", { noValidate: true },
     element("h2", { id: "login-title" }, "Sign in to"),
     element("p", { className: "login-site" }, site),
+    // The words of the page say what the sign-in is for. A site can ask for the password again before it does something big.
+    element("dl", { className: "login-page" }, ...[["Page", [login.title, login.page].filter(Boolean).join(", ")], ["Button", login.button], ["Sends to", login.sends_to]]
+      .filter(([, text]) => text).flatMap(([label, text]) => [element("dt", {}, label), element("dd", {}, text)])),
     ...(login.reason ? [element("p", { className: "muted" }, `${name} says: “${login.reason}”`)] : []),
     ...(login.saved ? [button("Use the saved sign-in", "default wide", () => send({ use_saved: true })), element("p", { className: "muted login-or" }, "Or type another one")] : []),
     ...fields.map(({ node }) => node),

@@ -33,7 +33,7 @@ Object.assign(commands, {
 });
 window.mockBrowse = (bot, change) => { mockPages[bot] = { url: "https://travel.example/flights", title: "Flights to Oslo", control: false, ...change }; };
 window.mockLogin = (change) => {
-  views.logins.push({ id: "login-1", chat: "NOVA", bot: "NOVA", site: "https://travel.example", reason: "I need your trips to find the booking number.", user: true, password: true, code: false, saved: false, expires: now() + 540, ...change });
+  views.logins.push({ id: "login-1", chat: "NOVA", bot: "NOVA", site: "https://travel.example", page: "/account/sign-in", title: "Sign in to Example Travel", button: "Sign in", sends_to: "", reason: "I need your trips to find the booking number.", user: true, password: true, code: false, saved: false, expires: now() + 540, ...change });
   mockEmit("changed");
 };
 window.mockLoginGone = () => { views.logins = []; mockEmit("changed"); };

@@ -264,6 +264,12 @@ pub struct Login {
     pub bot: String,
     /// The exact site that gets it, such as "https://example.com".
     pub site: String,
+    /// The page and its form, as they are when the bot asks: the path, the title, the words of the button, and the other site
+    /// that gets the form, or empty.
+    pub page: String,
+    pub title: String,
+    pub button: String,
+    pub sends_to: String,
     /// The words of the bot.
     pub reason: String,
     /// What the page asks for now. Some sites ask for the name first and the password on the next page.

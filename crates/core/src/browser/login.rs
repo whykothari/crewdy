@@ -97,9 +97,9 @@ impl Logins {
     /// The same question of a turn, or a new one. True for a new one. A bot asks again to wait longer.
     fn add(&self, turn: i64, login: Login) -> (Login, bool) {
         let mut waiting = self.waiting.lock().unwrap();
-        // The page can have gone on to the password.
-        let same = |old: &Login| (&old.site, old.user, old.password, old.code) == (&login.site, login.user, login.password, login.code);
-        if let Some((_, old, _)) = waiting.iter().find(|(known, old, _)| *known == turn && same(old)) {
+        // The page can have gone on to the password, or to another form.
+        let form = |login: &Login| Login { id: String::new(), expires: 0, reason: String::new(), saved: false, ..login.clone() };
+        if let Some((_, old, _)) = waiting.iter().find(|(known, old, _)| *known == turn && form(old) == form(&login)) {
             return (old.clone(), false);
         }
         waiting.retain(|(known, ..)| *known != turn);
@@ -171,29 +171,52 @@ pub fn forget_login(site: &str) -> Result<()> {
 
 impl Browser {
     /// What the sign-in form of the page asks for: the site, and whether it wants a name, a password, or a code.
-    fn login_form(&self) -> Result<Login> {
+    /// Crewdy fills in only a form that keeps the values out of the address and off a line that others can read. `local` lets
+    /// a page of this computer do without https.
+    fn login_form(&self, local: bool) -> Result<Login> {
+        const BY_HAND: &str = "Ask the person to take the control of your browser when they want to sign in here.";
         let form = self.ask_page("login", &Value::Null)?;
         let has = |name: &str| form[name] == true;
-        let login = Login { site: form["origin"].as_str().unwrap_or_default().into(), user: has("user"), password: has("password"), code: has("code"), ..Login::default() };
+        let text = |name: &str| form[name].as_str().unwrap_or_default().to_string();
+        let mut login = Login { site: text("site"), page: text("page"), title: text("title"), button: text("button"), user: has("user"), password: has("password"), code: has("code"), ..Login::default() };
         if !login.user && !login.password && !login.code {
-            return Err("This page has no sign-in form that Crewdy can fill in. Open the sign-in page first, or ask the person to take the control of your browser.".into());
+            return Err(format!("This page has no sign-in form that Crewdy can fill in. Open the sign-in page first. {BY_HAND}").into());
+        }
+        let secure = |address: &Address| address.scheme == "https" || (local && address.is_local());
+        if !Address::parse(&login.site).is_ok_and(|address| secure(&address)) {
+            return Err("This page is not secure (it has no https), so Crewdy signs in nobody there".into());
+        }
+        let action = text("action");
+        if !action.is_empty() {
+            let to = Address::parse(&action).ok().filter(secure).ok_or_else(|| format!("The form of this page sends the sign-in over a line that is not secure, so Crewdy does not fill it in. {BY_HAND}"))?;
+            if to.origin() != login.site {
+                login.sends_to = to.origin();
+            }
+        }
+        if has("get") && (login.password || login.code) {
+            return Err(format!("The form of this page puts the password in the web address, so Crewdy does not fill it in. {BY_HAND}").into());
+        }
+        if policy::login_kind(&login.button).is_some() {
+            return Err(format!("The button of this form does more than a sign-in, so Crewdy does not fill it in. {BY_HAND}").into());
         }
         Ok(login)
     }
 
     /// Puts the values in the page and sends the form. The page script checks the site in the same step as it writes.
-    fn sign_in(&self, site: &str, user: &str, password: &str, code: &str) -> Result<()> {
+    fn sign_in(&self, shown: &Login, user: &str, password: &str, code: &str) -> Result<()> {
         {
             // A name that is too short to hide is no secret, and a password always is.
             let mut seen = self.seen();
             let secrets = [password, code].into_iter().filter(|value| !value.is_empty()).chain([user].into_iter().filter(|value| value.chars().count() > HIDE_FROM));
             for secret in secrets {
-                seen.hidden.extend([Hidden::new(secret)?, Hidden::new(&policy::escape(secret))?]);
+                for shape in policy::shapes(secret) {
+                    seen.hidden.push(Hidden::new(&shape)?);
+                }
             }
             // A short value can be a part of a longer one.
             seen.hidden.sort_by_key(|hidden| std::cmp::Reverse(hidden.size));
         }
-        let done = self.ask_page("sign", &json!({"origin": site, "user": user, "password": password, "code": code}));
+        let done = self.ask_page("sign", &json!({"shown": shown, "user": user, "password": password, "code": code}));
         match done.as_ref().ok().and_then(Value::as_str) {
             Some("") => {}
             Some("moved") => return Err("The browser is on another site now, so Crewdy typed nothing".into()),
@@ -212,14 +235,10 @@ impl Crewdy {
         if job.lane == Lane::Background && self.host.screen_locked() {
             return Err("The person is away, so nobody can sign in now".into());
         }
-        let form = browser.login_form();
+        let form = browser.login_form(self.host.opens_local_pages());
         // The answer of an older call can have moved the page on, so that call goes first.
         let (login, new) = match form {
             Ok(form) => {
-                let secure = form.site.starts_with("https://") || (self.host.opens_local_pages() && Address::parse(&form.site).is_ok_and(|address| address.is_local()));
-                if !secure {
-                    return Err("This page is not secure (it has no https), so Crewdy signs in nobody there".into());
-                }
                 let kept = saved(&form.site).ok().flatten().is_some_and(|saved| (!form.user || !saved.user.is_empty()) && (!form.password || !saved.password.is_empty()));
                 let login = Login { chat: job.chat.clone(), bot: job.bot.clone(), reason: cut(reason, REASON_LIMIT), saved: kept && !form.code, ..form };
                 self.logins.add(job.turn, login)
@@ -279,7 +298,7 @@ impl Crewdy {
             return Err("Fill in the boxes first".into());
         }
         let browser = self.browsers.get(&login.bot).ok_or("The browser of this bot closed. Refuse this, and let the bot ask again.")?;
-        browser.sign_in(&login.site, &user, &password, &code)?;
+        browser.sign_in(&login, &user, &password, &code)?;
         self.logins.end(&login.id, End::Done);
         log("signed in")?;
         self.changed();
@@ -302,6 +321,9 @@ mod tests {
     fn a_typed_value_is_hidden_and_not_kept() {
         let hidden = Hidden::new("wint€r").unwrap();
         assert_eq!(hidden.mask("wint€r, a wint€rwint€r and €retniw wint€"), format!("{MASK}, a {MASK}{MASK} and €retniw wint€"));
+        // A form with GET would write this one as "a+b%7E" in the address.
+        let text = policy::shapes("a b~").iter().fold("x?p=a+b%7E&q=a%20b~ a b~".to_string(), |text, shape| Hidden::new(shape).unwrap().mask(&text));
+        assert_eq!(text, format!("x?p={MASK}&q={MASK} {MASK}"));
         assert_eq!((hidden.mask(""), hidden.mask("win"), hidden.mask("€€ wint€r")), (String::new(), "win".into(), format!("€€ {MASK}")));
     }
 
@@ -315,6 +337,9 @@ mod tests {
         assert!(logins.list().is_empty());
         assert!(logins.wait(&first.id, Duration::ZERO) == Some(End::Done));
         let (second, _) = logins.add(2, login("https://a.example"));
+        // The same site can show another form, such as one that deletes the account.
+        assert!(logins.add(3, Login { button: "Sign in".into(), ..login("https://a.example") }).1);
+        assert!(logins.add(3, Login { button: "Delete".into(), ..login("https://a.example") }).1);
         // Another page of the same turn takes the place of the first question.
         let (third, new) = logins.add(2, Login { user: false, ..login("https://a.example") });
         assert!(new && logins.wait(&second.id, Duration::ZERO) == Some(End::Refused));

@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::thread;
+use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
 pub const READ: &str = "browser_read";
@@ -40,6 +40,8 @@ const CALL_LIMIT: Duration = Duration::from_secs(48);
 const ASK_LIMIT: Duration = Duration::from_secs(40);
 /// One command of the browser itself.
 const COMMAND: Duration = Duration::from_secs(15);
+/// A browser has this long to start.
+const START_LIMIT: Duration = Duration::from_secs(20);
 /// A page has this long to load. The bot can go on with a page that still loads.
 const LOAD: Duration = Duration::from_secs(20);
 /// An action has this long to start a new page.
@@ -49,6 +51,8 @@ const TICK: Duration = Duration::from_millis(50);
 const IDLE: Duration = Duration::from_secs(10 * 60);
 /// The most browsers that run at one time, because each one takes much memory.
 const OPEN_LIMIT: usize = 3;
+/// The words of a page in an error.
+const QUOTE_LIMIT: usize = 1_000;
 /// The part of a page that one read gives.
 const TEXT_LIMIT: usize = 12_000;
 const URL_LIMIT: usize = 2_000;
@@ -105,7 +109,9 @@ fn options(profile: &std::path::Path, port: u16) -> Vec<String> {
 struct Seen {
     /// The debugging session of the one tab. Empty before it is there.
     session: String,
+    /// The frame of the page itself, and the frames in it.
     frame: String,
+    inner: HashSet<String>,
     loading: bool,
     /// Sites that the person opened for this bot, until the browser closes.
     sites: HashSet<String>,
@@ -120,6 +126,8 @@ struct Seen {
     /// What the person typed to sign in. No result has it.
     hidden: Vec<Hidden>,
     used: Instant,
+    /// When the tool that runs on this thread must have its answer. The window has its own calls at the same time.
+    until: Option<(ThreadId, Instant)>,
 }
 
 pub struct Browser {
@@ -202,12 +210,16 @@ impl Browser {
 
     fn is_idle(&self) -> bool {
         // A tool that waits for the person holds `busy`.
-        !self.pipe.is_open() || (self.seen().used.elapsed() > IDLE && self.busy.try_lock().is_ok())
+        !self.pipe.is_open() || (!self.seen().control && self.seen().used.elapsed() > IDLE && self.busy.try_lock().is_ok())
     }
 
     fn call(&self, method: &str, params: &Value) -> Result<Value> {
-        let session = self.seen().session.clone();
-        self.pipe.call(&session, method, params, COMMAND)
+        let (session, until) = { let seen = self.seen(); (seen.session.clone(), seen.until) };
+        let left = until.filter(|(thread, _)| *thread == thread::current().id()).map(|(_, until)| until.saturating_duration_since(Instant::now()));
+        if left == Some(Duration::ZERO) {
+            return Err("The browser took too long. Read the page before you try again.".into());
+        }
+        self.pipe.call(&session, method, params, left.unwrap_or(COMMAND).min(COMMAND))
     }
 
     /// Runs a command of `page.js` in the document that shows now.
@@ -363,6 +375,7 @@ impl Crewdy {
         let seen = Arc::new(Mutex::new(Seen {
             session: String::new(),
             frame: String::new(),
+            inner: HashSet::new(),
             loading: false,
             sites: HashSet::new(),
             control: false,
@@ -371,15 +384,14 @@ impl Crewdy {
             popup: None,
             hidden: Vec::new(),
             used: Instant::now(),
+            until: Some((thread::current().id(), Instant::now() + START_LIMIT)),
         }));
         let options = options(&profile, proxy.port);
         let ears = Ears { bot: bot.into(), seen: seen.clone(), proxy };
         let pipe = Pipe::start(&program, &options, move |pipe, session, event, params| self.hear(&ears, pipe, session, event, params))?;
         let browser = Arc::new(Browser { pipe, seen, busy: Mutex::default() });
-        if let Err(error) = prepare(&browser) {
-            browser.pipe.close();
-            return Err(format!("The browser did not start: {error}").into());
-        }
+        prepare(&browser).map_err(|error| format!("The browser did not start: {error}"))?;
+        browser.seen().until = None;
         self.browsers.open.lock().unwrap().insert(bot.into(), browser.clone());
         Ok(browser)
     }
@@ -399,6 +411,13 @@ impl Crewdy {
                     pipe.post("", "Target.closeTarget", &json!({"targetId": params["targetInfo"]["targetId"]}));
                 }
             }
+            "Page.frameAttached" => drop(seen.lock().unwrap().inner.insert(params["frameId"].as_str().unwrap_or_default().into())),
+            "Page.frameDetached" if params["reason"] == "remove" => drop(seen.lock().unwrap().inner.remove(params["frameId"].as_str().unwrap_or_default())),
+            "Page.frameNavigated" if params["frame"]["parentId"].is_null() => {
+                let mut seen = seen.lock().unwrap();
+                seen.frame = params["frame"]["id"].as_str().unwrap_or_default().into();
+                seen.inner.clear();
+            }
             "Page.windowOpen" => seen.lock().unwrap().popup = params["url"].as_str().map(Into::into),
             "Page.frameStartedLoading" | "Page.frameStoppedLoading" => {
                 let mut seen = seen.lock().unwrap();
@@ -417,8 +436,9 @@ impl Crewdy {
             }
             "Fetch.requestPaused" => {
                 let url = params["request"]["url"].as_str().unwrap_or_default();
-                let page = of_page(&seen.lock().unwrap());
-                if !page || self.may_go(bot, seen, url) {
+                // Any frame that is not known as a part of the page counts as the page.
+                let inner = params["frameId"].as_str().is_some_and(|frame| seen.lock().unwrap().inner.contains(frame));
+                if inner || self.may_go(bot, seen, url) {
                     return pipe.post(session, "Fetch.continueRequest", &json!({"requestId": params["requestId"]}));
                 }
                 seen.lock().unwrap().blocked = Some(url.into());
@@ -471,12 +491,18 @@ impl Crewdy {
         let browser = self.browser(&job.bot)?;
         let _busy = browser.busy.try_lock().map_err(|_| "Your browser still works on another call. Use one browser tool at a time.")?;
         while browser.seen().control {
+            self.still_runs(job)?;
             if start.elapsed() > ASK_LIMIT {
                 return Err(format!("The person has the control of your browser now. Call {tool} again with the same input to wait longer.").into());
             }
             thread::sleep(TICK);
         }
-        browser.seen().used = Instant::now();
+        self.still_runs(job)?;
+        {
+            let mut seen = browser.seen();
+            (seen.used, seen.until) = (Instant::now(), Some((thread::current().id(), start + CALL_LIMIT)));
+        }
+        let ask_left = || ASK_LIMIT.saturating_sub(start.elapsed());
         let left = |browser: &Browser| {
             browser.seen().used = Instant::now();
             CALL_LIMIT.saturating_sub(start.elapsed())
@@ -484,7 +510,7 @@ impl Crewdy {
         match tool {
             OPEN => {
                 let address = Address::parse(input["url"].as_str().unwrap_or_default().trim())?;
-                self.enter(job, &browser, &address, ASK_LIMIT)?;
+                self.enter(job, &browser, &address, ask_left())?;
                 browser.go(&address, left(&browser))?;
                 if browser.seen().blocked.is_some() {
                     return self.after(job, &browser, "The page did not open.");
@@ -492,20 +518,25 @@ impl Crewdy {
                 self.page_text(job, &browser, 0)
             }
             READ => {
-                self.open_page_of(job, &browser)?;
+                self.open_page_of(job, &browser, ask_left())?;
                 browser.start_step();
                 self.page_text(job, &browser, usize::try_from(input["from"].as_u64().unwrap_or(0)).unwrap_or(0))
             }
             ACT => {
-                let page = self.open_page_of(job, &browser)?;
-                let done = self.act(job, &browser, &page, input, &left)?;
+                let page = self.open_page_of(job, &browser, ask_left())?;
+                let done = self.act(job, &browser, &page, input, &ask_left, &left)?;
                 self.after(job, &browser, &done)
             }
             _ => {
-                self.open_page_of(job, &browser)?;
+                self.open_page_of(job, &browser, ask_left())?;
                 self.request_login(job, &browser, input["reason"].as_str().unwrap_or_default().trim(), start)
             }
         }
+    }
+
+    /// An error when the turn ended while its call waited for the person, so nothing happens after a Stop.
+    fn still_runs(&self, job: &Job) -> Result<()> {
+        if self.queue.stop_of(job).is_some_and(|stop| !stop.is_stopped()) { Ok(()) } else { Err("This turn ended".into()) }
     }
 
     /// Asks the person before the bot opens a site that is not on its list, or an address that does something.
@@ -523,15 +554,16 @@ impl Crewdy {
         };
         self.permit(job, &ask, wait)?;
         browser.free()?;
+        self.still_runs(job)?;
         browser.seen().sites.insert(policy::site(&address.host).into());
         Ok(())
     }
 
     /// The page that is open, when this bot may see it. A redirect or the person can have left another site there.
-    fn open_page_of(&'static self, job: &Job, browser: &Browser) -> Result<Address> {
+    fn open_page_of(&'static self, job: &Job, browser: &Browser, wait: Duration) -> Result<Address> {
         let (address, ..) = browser.place()?.ok_or(CLOSED)?;
         if !self.is_open_site(&job.bot, &browser.seen, &address) {
-            self.enter(job, browser, &Address { path: "/".into(), ..address.clone() }, ASK_LIMIT)?;
+            self.enter(job, browser, &Address { path: "/".into(), ..address.clone() }, wait)?;
         }
         Ok(address)
     }
@@ -550,27 +582,27 @@ impl Crewdy {
         let end = from + part.chars().count();
         let more = if all.chars().count() > end { format!("\n\n(The page goes on. Call {READ} with from = {end} for the next part.)") } else { String::new() };
         let text = format!("Address: {}\nTitle: {title}\n{}\n{part}{more}", cut(&url, URL_LIMIT), notes(browser));
-        Ok(self.page_data(job, browser, &address, &text))
+        Ok(self.page_data(job, browser, &the_page(&address), &text))
     }
 
     /// What the browser shows after an action, in a few lines.
     fn after(&'static self, job: &Job, browser: &Browser, done: &str) -> Result<String> {
         let place = browser.place()?;
         let Some((address, url, title)) = place else {
-            return Ok(browser.hide(&format!("{done}\n{}", notes(browser))));
+            return Ok(format!("{done}\n\n{}", self.page_data(job, browser, "a page with no address", &notes(browser))));
         };
         let known = self.is_open_site(&job.bot, &browser.seen, &address);
         let (url, title) = if known { (cut(&url, URL_LIMIT), title) } else { (address.origin(), String::new()) };
         let text = format!("Address: {url}\nTitle: {title}\n{}", notes(browser));
-        Ok(format!("{done} Call {READ} to see the page.\n\n{}", self.page_data(job, browser, &address, &text)))
+        Ok(format!("{done} Call {READ} to see the page.\n\n{}", self.page_data(job, browser, &the_page(&address), &text)))
     }
 
-    fn page_data(&self, job: &Job, browser: &Browser, address: &Address, text: &str) -> String {
-        self.as_data(&job.bot, READ, &format!("the page {}", address.origin()), "data_from_page", &browser.hide(text))
+    fn page_data(&self, job: &Job, browser: &Browser, source: &str, text: &str) -> String {
+        self.as_data(&job.bot, READ, source, "data_from_page", &browser.hide(text))
     }
 
     /// Does one action on the page. Returns what it did.
-    fn act(&'static self, job: &Job, browser: &Browser, page: &Address, input: &Value, left: &dyn Fn(&Browser) -> Duration) -> Result<String> {
+    fn act(&'static self, job: &Job, browser: &Browser, page: &Address, input: &Value, ask_left: &dyn Fn() -> Duration, left: &dyn Fn(&Browser) -> Duration) -> Result<String> {
         let (action, text) = (input["action"].as_str().unwrap_or_default(), input["text"].as_str().unwrap_or_default());
         match action {
             "scroll" => {
@@ -597,6 +629,10 @@ impl Crewdy {
             serde_json::from_value(found).map_err(|_| "This element is not on the page any more. Call browser_read again.".into())
         };
         let element = find()?;
+        let quoted = |words: &str| self.page_data(job, browser, &the_page(page), &cut(words, QUOTE_LIMIT));
+        if action == "select" && !element.options.is_empty() && !element.options.iter().any(|option| option == text) {
+            return Err(format!("The list has no such choice. The choices are in the data.\n\n{}", quoted(&element.options.join(", "))).into());
+        }
         element.check(action, text)?;
         let open = |address: &Address| self.is_open_site(&job.bot, &browser.seen, address);
         if let Some(link) = element.plain_link(action, open) {
@@ -604,10 +640,14 @@ impl Crewdy {
             return Ok("Opened the link.".into());
         }
         if !element.only_moves(action, text, open) {
-            let (kind, detail) = (element.kind(action, text), browser.hide(&element.card(page, action, text)));
+            let (kind, mut detail) = (element.kind(action, text), browser.hide(&element.card(page, action, text)));
+            if let Some(link) = Address::parse(&element.link).ok().filter(|link| !open(link)) {
+                detail += &format!("\nA yes also lets this bot use all of {} until its browser closes.", policy::site(&link.host));
+            }
             let title = format!("{} on {}", element.verb(action), page.host);
-            self.permit(job, &Ask { tool: ACT.into(), title, input: detail, kind, flagged: true, ..Ask::default() }, ASK_LIMIT)?;
+            self.permit(job, &Ask { tool: ACT.into(), title, input: detail, kind, flagged: true, ..Ask::default() }, ask_left())?;
             browser.free()?;
+            self.still_runs(job)?;
             // The person said yes to what they saw, and the page can change while they think.
             if browser.place()?.is_none_or(|(now, ..)| now != *page) || find()? != element {
                 return Err("The page changed while the person decided, so nothing happened. Call browser_read again.".into());
@@ -626,7 +666,10 @@ impl Crewdy {
             "click" => {
                 let point = browser.ask_page("point", &json!({"element": number}))?;
                 let (Some(x), Some(y)) = (point["x"].as_f64(), point["y"].as_f64()) else {
-                    return Err(format!("Something covers this element: {}. Close it first, or read the page again.", point["covered"].as_str().unwrap_or("it is gone")).into());
+                    return Err(match point["covered"].as_str() {
+                        Some(covered) => format!("Something covers this element. Close it first, or read the page again. Its words are in the data.\n\n{}", quoted(covered)).into(),
+                        None => "This element is gone. Call browser_read again.".into(),
+                    });
                 };
                 browser.click(x, y, 1)?;
                 "Clicked."
@@ -679,6 +722,10 @@ impl Crewdy {
         let browser = if on { Some(self.browser(bot)?) } else { self.browsers.get(bot) };
         let Some(browser) = browser else { return Ok(()) };
         let place = if on { None } else { browser.place().ok().flatten() };
+        // What the person typed must be out of reach before the bot goes on.
+        if !on && browser.pipe.is_open() && browser.ask_page("guard", &Value::Null).is_err() {
+            return Err("The page still loads, so the bot does not get it yet. Give it back again in a moment.".into());
+        }
         {
             let mut seen = browser.seen();
             (seen.control, seen.used) = (on, Instant::now());
@@ -722,6 +769,7 @@ impl Crewdy {
     /// Closes the browser of a bot, and deletes its profile with its cookies and sign-ins.
     pub(crate) fn reset_browser(&self, bot: &str) -> Result<()> {
         State::load(&state_path())?.bot(bot).ok_or("This bot is not in your crew")?;
+        self.end_work(bot, "You reset the browser of this bot");
         self.browsers.close(bot);
         let profile = bot_dir(bot).join(FOLDER);
         if profile.exists() {
@@ -730,6 +778,16 @@ impl Crewdy {
         self.changed();
         Ok(())
     }
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        self.pipe.close();
+    }
+}
+
+fn the_page(address: &Address) -> String {
+    format!("the page {}", address.origin())
 }
 
 /// What happened that the bot did not ask for.
@@ -775,6 +833,8 @@ fn prepare(browser: &Browser) -> Result<()> {
     for (method, params) in [
         ("Page.enable", json!({})),
         ("Inspector.enable", json!({})),
+        // A page that the browser loads ahead of a click has a frame of its own.
+        ("Page.setPrerenderingAllowed", json!({"isAllowed": false})),
         // A page that asks for a file gets none.
         ("Page.setInterceptFileChooserDialog", json!({"enabled": true})),
         ("Fetch.enable", json!({"patterns": [{"resourceType": "Document"}], "handleAuthRequests": true})),

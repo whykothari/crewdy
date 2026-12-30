@@ -10,6 +10,8 @@
   const PLAIN_INPUTS = ["button", "submit", "reset", "image", "checkbox", "radio", "file", "range", "color"];
   const memory = (globalThis.crewdy ??= { elements: [], guarded: new WeakMap() });
   const clean = (text) => String(text ?? "").replace(/[\p{C}\p{Z}\s]+/gu, " ").trim();
+  // A field with the name "method" or "getAttribute" hides that part of its form, so a form is read this way.
+  const attr = (node, name) => Element.prototype.getAttribute.call(node, name) ?? "";
   const cut = (text, size = LABEL) => (text.length > size ? `${text.slice(0, size)}…` : text);
   const shown = (node) => node.checkVisibility({ visibilityProperty: true });
 
@@ -23,11 +25,12 @@
       .find((text) => clean(text)));
   }
 
-  // What a field holds that no bot may read or write: "password", "code", "card", or nothing.
+  // What a field holds that no bot may read or write: "password", "code", "card", "private" for the text of the person, or
+  // nothing.
   function guard(node) {
-    if (!["INPUT", "TEXTAREA"].includes(node.tagName) || PLAIN_INPUTS.includes(node.type)) return "";
     const known = memory.guarded.get(node);
     if (known) return known;
+    if (!["INPUT", "TEXTAREA"].includes(node.tagName) || PLAIN_INPUTS.includes(node.type)) return "";
     const hints = (node.getAttribute("autocomplete") ?? "").toLowerCase();
     const words = [node.name, node.id, labelOf(node), node.getAttribute("aria-label"), node.placeholder, node.title].join(" ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
     let kind = "";
@@ -58,7 +61,7 @@
 
   function stateOf(node) {
     const kind = guard(node);
-    if (kind) return node.value ? " (filled, hidden)" : ` (a ${kind} field)`;
+    if (kind) return node.value || kind === "private" ? " (filled, hidden)" : ` (a ${kind} field)`;
     if (["checkbox", "radio"].includes(node.type)) return node.checked ? " (on)" : " (off)";
     if (node.tagName === "SELECT") {
       const options = [...node.options].slice(0, 30).map((option) => cut(clean(option.text), 40));
@@ -108,6 +111,9 @@
     return { text: out.join("").replace(/[ \t]+/g, " ").replace(/ ?\n[ \n]*/g, "\n").trim() };
   }
 
+  // Where a form goes. One with no address, or with a broken one, goes to its own page.
+  const target = (to) => { try { return new URL(to || location.href, document.baseURI).href; } catch { return location.href; } };
+
   function find(number) {
     const node = memory.elements[number - 1]?.deref();
     return node?.isConnected && shown(node) ? node : null;
@@ -119,13 +125,14 @@
     if (!node) return null;
     const form = node.form ?? node.closest("form");
     const link = node.closest("a[href]");
+    const to = form && (attr(node, "formaction") || attr(form, "action"));
     const option = node.tagName === "SELECT" ? [...node.options].map((item) => clean(item.text)) : [];
     return {
       role: roleOf(node), label: cut(labelOf(node)), guard: guard(node), file: node.type === "file",
       hints: cut([node.getAttribute("aria-label"), node.title, node.name, node.id, node.value && PLAIN_INPUTS.includes(node.type) ? node.value : ""].map(clean).join(" "), 300),
       writable: writable(node), search: writable(node) && isSearch(node), options: option,
       link: link && !link.hasAttribute("download") ? link.href : "",
-      form: Boolean(form), post: form?.method === "post", action: form ? new URL(node.formAction && node.getAttribute("formaction") ? node.formAction : form.getAttribute("action") ?? "", document.baseURI).href : "",
+      form: Boolean(form), post: Boolean(form) && (attr(node, "formmethod") || attr(form, "method")).toLowerCase() === "post", action: form ? target(to) : "",
       off: Boolean(node.disabled) || node.getAttribute("aria-disabled") === "true",
     };
   }
@@ -182,15 +189,32 @@
     const code = all.find((node) => guard(node) === "code");
     const near = password ? all.slice(0, all.indexOf(password)).filter((node) => node.form === password.form) : all;
     const named = (node) => /user|email|e-mail|login|account|identifier|phone/.test([node.type, node.name, node.id, node.autocomplete, labelOf(node)].join(" ").toLowerCase());
-    const user = near.filter((node) => ["text", "email", "tel"].includes(node.type) && !guard(node) && !isSearch(node)).findLast((node) => password || named(node));
+    const user = near.filter((node) => ["text", "email", "tel"].includes(node.type) && ["", "private"].includes(guard(node)) && !isSearch(node)).findLast((node) => password || named(node));
     return { user, password, code: password ? null : code };
+  }
+
+  // What the person sees before they type: the page, and where its form goes. Enter presses the first button of a form.
+  function loginForm() {
+    const fields = login();
+    const { form } = fields.password ?? fields.code ?? fields.user ?? {};
+    const button = form && [...document.querySelectorAll("button, input")].find((node) => node.form === form && ["submit", "image"].includes(node.type));
+    const method = form ? (button && attr(button, "formmethod")) || attr(form, "method") : "";
+    return {
+      fields, form, method: method.toLowerCase(),
+      shown: { site: location.origin, page: cut(location.pathname, 200), button: button ? cut(labelOf(button)) : "", action: form ? target((button && attr(button, "formaction")) || attr(form, "action")) : "" },
+    };
   }
 
   // The value goes in with this call and only when the document is the one that the person saw. No script outside this
   // world gets the call.
-  function sign({ origin, user, password, code }) {
-    if (location.origin !== origin) return "moved";
-    const fields = login();
+  function sign({ shown: wanted, user, password, code }) {
+    if (location.origin !== wanted.site) return "moved";
+    const { fields, form, method, shown } = loginForm();
+    const to = shown.action && new URL(shown.action).origin !== shown.site ? new URL(shown.action).origin : "";
+    if (shown.page !== wanted.page || shown.button !== wanted.button || to !== wanted.sends_to) return "changed";
+    if ((password || code) && method === "get") return "changed";
+    // Many pages send the form with a script and name no method. Should the script fail, the values must not go in the address.
+    if (form && !method) Element.prototype.setAttribute.call(form, "method", "post");
     const values = [[fields.user, user], [fields.password, password], [fields.code, code]].filter(([, value]) => value);
     if (!values.length || values.some(([node]) => !node)) return "changed";
     for (const [node, value] of values) {
@@ -202,6 +226,16 @@
     return "";
   }
 
+  // After the person used the page, what they typed is theirs. This covers the parts of the page from the same site too.
+  function guardAll(root) {
+    for (const node of root.querySelectorAll("*")) {
+      if (writable(node) && (node.value || node.isContentEditable && clean(node.innerText)) && !guard(node)) memory.guarded.set(node, "private");
+      if (node.shadowRoot) guardAll(node.shadowRoot);
+      if (node.tagName === "IFRAME" && node.contentDocument) guardAll(node.contentDocument);
+    }
+    return true;
+  }
+
   switch (command) {
     case "read": return read();
     case "describe": return describe(input.element);
@@ -209,10 +243,11 @@
     case "focus": return focus(input.element, input.select);
     case "choose": return choose(input.element, input.text);
     case "login": {
-      const fields = login();
-      return { origin: location.origin, user: Boolean(fields.user), password: Boolean(fields.password), code: Boolean(fields.code) };
+      const { fields, method, shown } = loginForm();
+      return { ...shown, title: cut(clean(document.title)), get: method === "get", user: Boolean(fields.user), password: Boolean(fields.password), code: Boolean(fields.code) };
     }
     case "sign": return sign(input);
-    case "place": return { url: location.href, title: clean(document.title), ready: document.readyState };
+    case "guard": return guardAll(document);
+    case "place": return { url: location.href, title: clean(document.title) };
   }
 }
