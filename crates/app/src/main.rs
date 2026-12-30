@@ -7,7 +7,9 @@ use crewdy_core::platform::{self, Sound};
 use crewdy_core::speech::Engine;
 use crewdy_core::state::State;
 use crewdy_core::{DATA_DIR_VAR, Result, data_dir, models_dir, settings, state_path};
-use crewdy_protocol::{LINES, MENU, Settings};
+#[cfg(target_os = "macos")]
+use crewdy_protocol::MENU;
+use crewdy_protocol::{LINES, Settings};
 use crewdy_server::{Events, Options};
 use serde_json::{Value, json};
 use std::path::PathBuf;

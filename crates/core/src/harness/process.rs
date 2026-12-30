@@ -2,6 +2,7 @@
 //! that the agent started too.
 
 use super::Halt;
+use crate::platform;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -67,6 +68,7 @@ impl Stop {
 fn folders() -> Vec<PathBuf> {
     let mut folders: Vec<PathBuf> =
         std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
+    folders.retain(|folder| !platform::in_mount(folder));
     if let Some(home) = std::env::home_dir() {
         folders.extend([".local/bin", ".bun/bin", ".volta/bin", ".npm-global/bin", ".cargo/bin"].map(|f| home.join(f)));
         // Node versions from nvm, newest first.
@@ -94,7 +96,7 @@ pub fn find(program: &str) -> Option<PathBuf> {
 
 /// A command for an agent. Its folder goes on the PATH, because an agent from npm needs the `node` next to it.
 pub fn command(program: &Path) -> Command {
-    let mut command = Command::new(program);
+    let mut command = platform::command(program);
     let own = program.parent().map(Path::to_path_buf);
     if let Ok(path) = std::env::join_paths(own.into_iter().chain(folders())) {
         command.env("PATH", path);
@@ -252,7 +254,7 @@ pub fn ask_once(command: Command, messages: &[Value], find: impl Fn(&Value) -> O
 
 /// Sends a signal to a process and to all that it started.
 pub fn signal(group: u32, name: &str) {
-    let _ = Command::new("/bin/kill").args([name, "--", &format!("-{group}")]).stderr(Stdio::null()).status();
+    let _ = platform::command("/bin/kill").args([name, "--", &format!("-{group}")]).stderr(Stdio::null()).status();
 }
 
 impl Drop for Agent {
