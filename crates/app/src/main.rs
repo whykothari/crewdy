@@ -153,6 +153,10 @@ impl Host for TestHost {
         Ok(())
     }
 
+    fn pick_folder(&self) -> Result<Option<String>> {
+        Err("Test mode has no folder window".into())
+    }
+
     fn set_launch_at_login(&self, on: bool) -> std::io::Result<()> {
         eprintln!("launch at login: {on}");
         Ok(())
@@ -419,6 +423,7 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.split_first() {
         Some((command, rest)) if command == "serve" => serve(rest),
+        Some((command, [])) if command == "fetch-models" => crewdy_core::models::fetch_in_terminal(),
         Some((command, [])) if command == "mcp" => crewdy_core::outside::pass_on(),
         None => {
             crewdy_core::move_old_data()?;
@@ -429,6 +434,6 @@ fn main() -> Result<()> {
             crewdy_core::move_old_data()?;
             add_word(&name.join(" "))
         }
-        _ => Err("usage: crewdy [add <name> | mcp | serve --test [--port <port>] [--site <folder>]]".into()),
+        _ => Err("usage: crewdy [add <name> | fetch-models | mcp | serve --test [--port <port>] [--site <folder>]]".into()),
     }
 }

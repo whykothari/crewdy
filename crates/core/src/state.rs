@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const WEEK_SECONDS: u64 = 7 * 24 * 60 * 60;
-const NAME_LENGTH: std::ops::RangeInclusive<usize> = 2..=20;
+pub const NAME_LENGTH: std::ops::RangeInclusive<usize> = 2..=20;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Word {

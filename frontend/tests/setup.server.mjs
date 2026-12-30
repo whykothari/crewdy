@@ -55,7 +55,10 @@ await test("the choice for all bots holds after another setting changes", async 
   await page.click("#settings-nav >> text=Listening");
   await page.selectOption("[aria-label='Answer with no wake name']", "20");
   await until(() => call(server, "settings"), (values) => values.follow_up_seconds === 20);
-  assert.equal((await call(server, "settings")).sandbox.preset, "strict");
+  const values = await call(server, "settings");
+  assert.equal(values.sandbox.preset, "strict");
+  await call(server, "set_settings", { settings: { ...values, sandbox: { ...values.sandbox, preset: "open" } } }).catch(() => {});
+  assert.equal((await call(server, "settings")).sandbox.preset, "strict", "a save of the settings opens nothing");
 });
 
 await test("Test it says what the agent did not run, and Reset deletes the files of the bot only", async ({ page, server }) => {
@@ -91,4 +94,14 @@ await test("the Setup Checklist shows the real state of this computer", async ({
   await page.click("#support-menu >> text=Setup Checklist");
   await page.waitForSelector(".check >> text=It answers typed prompts, and has no wake name yet");
   assert.equal(await page.isVisible("text=Your first bot"), false);
+});
+
+await test("Usage shows the plan of the agent that a bot uses, and asks no other agent", async ({ page, server }) => {
+  await openCrew(page, server, "Nova");
+  await openPane(page, "Usage");
+  const card = page.locator(".usage-card", { hasText: "Test agent" });
+  await card.locator("text=62% used").waitFor();
+  assert.match(await card.textContent(), /Test plan.*Week.*Starts again.*Nova/s);
+  await shot(page, "usage");
+  assert.deepEqual((await call(server, "usage")).map((found) => found.name), ["Test agent"]);
 });

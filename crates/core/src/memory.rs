@@ -9,7 +9,7 @@ use crate::state::now;
 use crewdy_protocol::Memory;
 use rusqlite::{OptionalExtension, Row, params};
 
-const TEXT_LIMIT: usize = 300;
+pub const TEXT_LIMIT: usize = 300;
 /// The newest memories that go to a bot with each session. It finds the others with `recall`.
 const IN_PROMPT: usize = 40;
 const RECALL: usize = 10;
@@ -111,12 +111,18 @@ pub fn person_said(db: &Db, chat: &str, evidence: &str) -> Result<bool> {
     Ok(is_quote(evidence, prompts.iter().map(|prompt| typed(prompt))))
 }
 
-/// Saves a memory, and returns its ID. The same fact for the same bots is saved once.
-pub fn add(db: &Db, new: &New) -> Result<i64> {
-    let text = redact(&new.text.split_whitespace().collect::<Vec<_>>().join(" "));
+/// The text of a memory as Crewdy saves it, or why it cannot.
+pub fn check(text: &str) -> Result<String> {
+    let text = redact(&text.split_whitespace().collect::<Vec<_>>().join(" "));
     if text.is_empty() || text.chars().count() > TEXT_LIMIT {
         return Err(format!("Use 1 to {TEXT_LIMIT} characters for a memory").into());
     }
+    Ok(text)
+}
+
+/// Saves a memory, and returns its ID. The same fact for the same bots is saved once.
+pub fn add(db: &Db, new: &New) -> Result<i64> {
+    let text = check(new.text)?;
     let same = list(db, None)?.into_iter().find(|old| plain(&old.text) == plain(&text) && (old.bot.is_none() || old.bot.as_deref() == new.bot));
     if let Some(same) = same {
         if new.confirmed {

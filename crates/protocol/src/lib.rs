@@ -143,7 +143,8 @@ pub struct Usage {
 pub struct Check {
     pub id: String,
     pub name: String,
-    /// "ready", "unchecked", or "needs".
+    /// "ready", "needs" (the person must do something), "optional" (Crewdy works without it), or "unchecked" (the sandbox
+    /// test did not run it).
     pub status: String,
     pub detail: String,
     pub fix: String,
@@ -190,6 +191,8 @@ pub struct ImportBot {
     pub routines: Vec<ImportRoutine>,
     /// Apps that the bot used. The person connects each one again.
     pub apps: Vec<String>,
+    /// What Crewdy changed or left out, in plain sentences.
+    pub notes: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -199,6 +202,28 @@ pub struct ImportRoutine {
     pub instruction: String,
     /// A cron line with 5 fields.
     pub schedule: String,
+    /// Crewdy could not read the time in the export, so the schedule is once a day.
+    pub guessed: bool,
+}
+
+/// What `share_preview` gives.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SharePreview {
+    /// The messages as they go in the file. Keys and passwords are hidden already.
+    pub turns: Vec<Exchange>,
+    /// What names a person in the chat. `share_chat` hides the ones that the person picks.
+    pub details: Vec<ShareDetail>,
+}
+
+/// A text in a chat that names a person.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ShareDetail {
+    /// "folder" (the home folder), "email", "phone", or "name" (the user name on this computer).
+    pub kind: String,
+    /// The exact text. `hide` of `share_chat` takes it.
+    pub text: String,
+    /// What stands in its place in the file, such as "[email]".
+    pub mark: String,
 }
 
 /// A bug report. The person sees exactly this text before it goes anywhere.
@@ -315,6 +340,8 @@ pub struct Page {
     /// Goes up with each save. A save from an old revision is refused.
     pub revision: i64,
     pub updated: u64,
+    /// The chat where the bot made it.
+    pub chat: String,
 }
 
 /// Instructions that the person runs by name.
@@ -349,6 +376,8 @@ pub struct App {
     pub local: bool,
     /// The web address, or the whole command.
     pub place: String,
+    /// The folder where a local app starts, or empty when it is the app's own data folder.
+    pub folder: String,
     /// "connected", "approve" (the person must approve the command), "secrets" (values are missing), "sign_in", or
     /// "failed".
     pub state: String,
@@ -374,6 +403,8 @@ pub struct AppTool {
     pub says_read: bool,
     /// The bots that must not use it.
     pub off_for: Vec<String>,
+    /// Why it asks each time, also as "read": "delete", "message", "money", or "password". Empty when it does not.
+    pub always: String,
 }
 
 /// An app that an app source offers.
@@ -393,6 +424,8 @@ pub struct CatalogApp {
     pub limitations: Vec<String>,
     /// It runs a program on this computer.
     pub local: bool,
+    /// The web address or the whole command of each of its servers.
+    pub places: Vec<String>,
     /// The IDs of its connections.
     pub connected: Vec<String>,
     /// What Crewdy could not read in it, or empty.
@@ -429,6 +462,8 @@ pub struct OutsideAgent {
     pub level: String,
     /// The bots that it can reach.
     pub bots: Vec<String>,
+    /// Off keeps its settings, and refuses each of its calls.
+    pub on: bool,
     pub created: u64,
     /// The time of its last call, or 0.
     pub used: u64,
@@ -445,6 +480,8 @@ pub struct SetupItem {
     /// "Claude Code", "Codex", or "Shared".
     pub agent: String,
     pub path: String,
+    /// The web address or the whole command of a server, or empty.
+    pub place: String,
     /// The bots that can use it.
     pub bots: Vec<String>,
     /// Why Crewdy cannot use it, or empty.
@@ -569,6 +606,8 @@ pub struct View {
     pub harnesses: Vec<Harness>,
     /// The speech models are installed.
     pub models: bool,
+    /// The download of the speech models, or none when it does not run and did not fail.
+    pub models_fetch: Option<ModelsFetch>,
     /// A voice print exists.
     pub voice: bool,
     /// Status, last prompt, last reply, and prompts this week.
@@ -579,6 +618,8 @@ pub struct View {
     pub listening: bool,
     /// The bot or chat that Crewdy reads aloud now.
     pub speaking: Option<String>,
+    /// The chat that can be answered now with no wake name, after its bot spoke.
+    pub answering: Option<String>,
     /// Crewdy stopped with an error the last time, and the person can report it.
     pub crashed: bool,
     pub approvals: Vec<Approval>,
@@ -586,6 +627,16 @@ pub struct View {
     pub proposals: Vec<Memory>,
     /// Approvals and tasks that wait for the person, in all chats.
     pub needs: usize,
+}
+
+/// How far the download of the speech models is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModelsFetch {
+    /// Bytes.
+    pub done: u64,
+    pub total: u64,
+    /// Why it stopped. Empty while it runs.
+    pub problem: String,
 }
 
 /// The newest exchanges of the open chat in a `View`, and the size of one `history_page`.

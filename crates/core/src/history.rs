@@ -106,6 +106,12 @@ pub fn author(origin: &str, name_of: impl Fn(&str) -> String) -> Option<String> 
     bot.or_else(|| origin.strip_prefix(crate::outside::ORIGIN).map(|name| format!("{name} (outside Crewdy)")))
 }
 
+/// The name over a prompt when a person reads the chat. `person` is the name of the person.
+pub fn sender(origin: &str, person: &str, name_of: impl Fn(&str) -> String) -> String {
+    let own = if origin.starts_with("routine:") { "Routine" } else { person };
+    author(origin, name_of).unwrap_or_else(|| own.into())
+}
+
 /// Saves a prompt, and returns the ID of its turn.
 pub fn add(db: &Db, chat: &str, bot: &str, origin: &str, prompt: &str, status: &str) -> Result<i64> {
     let conn = db.conn();
@@ -335,7 +341,7 @@ pub fn transcript(db: &Db, chat: &str, name: impl Fn(&str) -> String) -> Result<
     let mut parts = Vec::new();
     for turn in all(db, chat)? {
         if !turn.prompt.is_empty() {
-            let author = author(&turn.origin, &name).unwrap_or_else(|| "You".into());
+            let author = sender(&turn.origin, "You", &name);
             parts.push(format!("**{author}:** {}", turn.prompt));
         }
         for call in &turn.calls {

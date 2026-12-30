@@ -21,7 +21,7 @@ use crate::{
     routines, sandbox, settings, setup, skills, state_path, tasks,
 };
 use crewdy_protocol::{
-    About, Approval, Apps, BotView, CHANGED, Chat, Exchange, Harness, ImportBot, LINES, Memory, Routine, Sandbox, Settings, Skill, TRAINING, View,
+    About, Approval, Apps, BotView, CHANGED, Chat, Exchange, Harness, ImportBot, LINES, Memory, ModelsFetch, Routine, Sandbox, Settings, Skill, TRAINING, View,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -39,6 +39,8 @@ pub const REPLY: usize = 2;
 pub const WEEK: usize = 3;
 /// How often a paused Crewdy checks whether it must open the microphone again.
 const MIC_IDLE: Duration = Duration::from_millis(200);
+/// How often Crewdy looks whether the speech models came.
+const MODELS_CHECK: Duration = Duration::from_secs(1);
 /// Deleting a bot waits this long for its agent to end.
 const STOP_WAIT: Duration = Duration::from_secs(5);
 const STOP_CHECK: Duration = Duration::from_millis(50);
@@ -56,14 +58,7 @@ const TASK_PROMPT: &str = "Learn this task. When I ask for it by name later, do 
 const IMAGE_LIMIT: usize = 2 * 1024 * 1024;
 const PNG_START: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// Support links. Replace them when the Crewdy site is live.
-const LINKS: [(&str, &str); 3] = [
-    ("help", "https://crewdy.example/help"),
-    (
-        "feedback",
-        "mailto:feedback@example.com?subject=Crewdy%20feedback",
-    ),
-    ("privacy", "https://crewdy.example/privacy"),
-];
+const LINKS: [(&str, &str); 2] = [("help", "https://crewdy.example/help"), ("privacy", "https://crewdy.example/privacy")];
 
 /// What the place that runs Crewdy does for it. The desktop app is one host. The test server is another, which
 /// plays no sound, says nothing aloud, and keeps the clipboard in memory.
@@ -112,6 +107,10 @@ pub trait Host: Send + Sync {
     fn open(&self, url: &str) -> std::io::Result<()> {
         platform::open(url)
     }
+    /// Shows the folder window of the system. None when the person cancels it.
+    fn pick_folder(&self) -> Result<Option<String>> {
+        platform::pick_folder()
+    }
     fn set_launch_at_login(&self, on: bool) -> std::io::Result<()> {
         platform::set_launch_at_login(on)
     }
@@ -150,6 +149,9 @@ pub struct Crewdy {
     pub(crate) spoken: Mutex<Vec<Instant>>,
     /// What bots said aloud, so an answer with no wake name goes to the right chat.
     pub(crate) talks: Mutex<Talks>,
+    /// The chat that can be answered now with no wake name.
+    answering: Mutex<Option<String>>,
+    pub(crate) models_fetch: Mutex<Option<ModelsFetch>>,
 }
 
 pub fn listen_label(listening: bool) -> &'static str {
@@ -275,6 +277,7 @@ impl Crewdy {
             eprintln!("Crewdy could not read the old chats: {error}");
         }
         harness::clean_up();
+        routines::look_again(&db, None)?;
         let interrupted = history::interrupt_open(&db)?;
         tasks::fail_open(&db)?;
         history::prune(&db, settings.history_days)?;
@@ -309,6 +312,8 @@ impl Crewdy {
             task: AtomicBool::new(false),
             spoken: Mutex::default(),
             talks: Mutex::default(),
+            answering: Mutex::default(),
+            models_fetch: Mutex::default(),
         }));
         if interrupted > 0 {
             crewdy.host.notify("Crewdy", "A bot was interrupted. Open its chat to try again.");
@@ -406,7 +411,7 @@ impl Crewdy {
                 self.add_outside_agent(&arg::<String>(args, "name")?, &arg::<String>(args, "level")?, &arg::<Vec<String>>(args, "bots")?)
             }
             "set_outside_agent" => {
-                outside::change(&self.db, arg(args, "id")?, &arg::<String>(args, "level")?, &arg::<Vec<String>>(args, "bots")?)?;
+                outside::change(&self.db, arg(args, "id")?, &arg::<String>(args, "level")?, &arg::<Vec<String>>(args, "bots")?, arg(args, "on")?)?;
                 self.changed();
                 done()
             }
@@ -579,15 +584,25 @@ impl Crewdy {
             }
             "open_link" => {
                 let name: String = arg(args, "name")?;
+                if name == "microphone" {
+                    self.host.open(platform::MICROPHONE_PAGE.ok_or("Look for the sound input in your system settings")?)?;
+                    return done();
+                }
                 let (_, url) = LINKS.iter().find(|(n, _)| *n == name).ok_or("Crewdy has no such link")?;
                 self.host.open(url)?;
                 done()
             }
             "open_url" => self.open_url(&arg::<String>(args, "url")?).and_then(|()| done()),
+            "fetch_models" => self.fetch_models().and_then(|()| done()),
+            "pick_folder" => Ok(json!(self.host.pick_folder()?)),
             "copy_text" => self.host.copy(arg(args, "text")?).and_then(|()| done()),
             "speak_text" => {
                 let (bot, text): (String, String) = (arg(args, "bot")?, arg(args, "text")?);
                 let state = State::load(&state_path())?;
+                if state.bot(&bot).is_some() {
+                    // The window shows who speaks. No answer comes to a line that the person chose to hear.
+                    self.talks.lock().unwrap().add(Talk { chat: bot.clone(), text: spoken_text(&text), approval: None, open: false });
+                }
                 self.speak_as(state.bot(&bot), &text)?;
                 done()
             }
@@ -622,7 +637,10 @@ impl Crewdy {
                 Ok(json!(self.apply_import(&from, &bots, &agent)?))
             }
             "share_preview" => Ok(serde_json::to_value(self.share_preview(&arg::<String>(args, "chat")?)?)?),
-            "share_chat" => self.share_chat(&arg::<String>(args, "chat")?, &arg::<Vec<i64>>(args, "turns")?, arg(args, "tools")?),
+            "share_chat" => {
+                let (turns, hide): (Vec<i64>, Option<Vec<String>>) = (arg(args, "turns")?, arg(args, "hide")?);
+                self.share_chat(&arg::<String>(args, "chat")?, &turns, arg(args, "tools")?, &hide.unwrap_or_default())
+            }
             "build_report" => Ok(serde_json::to_value(self.build_report(&arg::<String>(args, "error")?, &arg::<String>(args, "steps")?)?)?),
             "send_report" => self.send_report(&arg(args, "report")?).and_then(|()| done()),
             "forget_crash" => self.forget_crash().and_then(|()| done()),
@@ -723,11 +741,13 @@ impl Crewdy {
             colors: mascot::COLORS.map(|(name, hex)| (name.into(), hex.into())).into(),
             harnesses: self.agents(),
             models: Engine::models_installed(&models_dir()),
+            models_fetch: self.models_fetch.lock().unwrap().clone(),
             voice: !state.voice.is_empty(),
             lines: self.lines(),
             history,
             listening: self.listening(),
             speaking: self.speaks_in(),
+            answering: self.answering.lock().unwrap().clone().filter(|_| self.listening()),
             crashed: bugs::crashed(),
             needs: needs.len(),
             approvals,
@@ -1043,10 +1063,20 @@ impl Crewdy {
         if !settings::load().speak_replies {
             return;
         }
-        let talk = Talk { chat: chat.into(), text: spoken_text(text), approval: approval.map(Into::into) };
+        let talk = Talk { chat: chat.into(), text: spoken_text(text), approval: approval.map(Into::into), open: true };
         self.talks.lock().unwrap().add(talk);
         if let Err(error) = self.speak_as(Some(bot), text) {
             self.show(STATUS, error.to_string());
+        }
+    }
+
+    /// Remembers which chat can be answered now, and tells the window when it changes.
+    pub(crate) fn set_answering(&self, chat: Option<&str>) {
+        let mut now = self.answering.lock().unwrap();
+        if now.as_deref() != chat {
+            *now = chat.map(Into::into);
+            drop(now);
+            self.changed();
         }
     }
 
@@ -1150,15 +1180,16 @@ impl Crewdy {
     }
 
     /// Saves the settings and puts each one in force at once.
-    pub fn set_settings(&'static self, settings: Settings) -> Result<()> {
-        if settings.voice.as_ref().is_some_and(|v| !self.voices().contains(v)) {
+    pub fn set_settings(&'static self, wanted: Settings) -> Result<()> {
+        if wanted.voice.as_ref().is_some_and(|v| !self.voices().contains(v)) {
             return Err("This voice is not on this computer".into());
         }
-        let old = {
+        let (old, settings) = {
             let _files = self.files.lock().unwrap();
             let old = settings::load();
+            let settings = settings::from_window(wanted, &old);
             settings::save(&settings)?;
-            old
+            (old, settings)
         };
         if old.launch_at_login != settings.launch_at_login {
             self.host.set_launch_at_login(settings.launch_at_login)?;
@@ -1285,8 +1316,14 @@ impl Crewdy {
         self.listening() || self.training.lock().unwrap().is_some()
     }
 
-    /// The microphone loop of the desktop app. It returns only on an error.
+    /// The microphone loop of the desktop app. It waits for the speech models, and returns only on an error.
     pub fn listen(&'static self) -> Result<()> {
+        if !Engine::models_installed(&models_dir()) {
+            self.show(STATUS, "Get the speech models in the Setup Checklist".into());
+            while !Engine::models_installed(&models_dir()) {
+                thread::sleep(MODELS_CHECK);
+            }
+        }
         let engine = Engine::load(&models_dir())?;
         let rate = platform::mic_rate()?;
         let _ = self.rate.set(rate);
@@ -1326,6 +1363,7 @@ impl Crewdy {
                     let name = self.name_of(&id);
                     platform::hush();
                     answer = None;
+                    self.set_answering(None);
                     listener.start(&state::word(&name), 0.0);
                     self.show(STATUS, format!("Listening for {name}"));
                 }
@@ -1343,6 +1381,7 @@ impl Crewdy {
                 if let Some(event) = listener.push(&samples)? {
                     if matches!(event, Event::Woke(_)) {
                         (talk, answer) = (Conversation::default(), None);
+                        self.set_answering(None);
                     }
                     self.handle(event, answer.as_ref());
                 }
