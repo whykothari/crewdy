@@ -29,10 +29,16 @@ Object.assign(commands, {
       return id;
     });
   },
-  share_preview: ({ chat }) => {
+  share_preview: ({ chat, hide }) => {
     const turns = structuredClone(turnsOf(chat).filter((turn) => turn.status !== "note" && (turn.prompt || turn.answer)));
-    if (!turns.length) throw "This chat is empty";
-    return { turns, details: mockDetails.map(([kind, text, mark]) => ({ kind, text, mark })) };
+    if (!turns.length) throw "This chat has no finished message";
+    const shown = turns.map(({ id, bot, prompt, answer, calls }) => ({ id, prompt, answer, author: "Person", bot: views.bots.find((item) => item.id === bot)?.name ?? "Deleted bot",
+      calls: calls.map(({ name, input, output }) => `${name}: ${input}${output ? `\n\n${output}` : ""}`) }));
+    const places = (text, words) => shown.filter((turn) => words(turn).some((part) => part.includes(text))).map((turn) => turn.id);
+    const details = mockDetails.map(([kind, text, mark]) => ({ kind, text, mark, turns: places(text, (turn) => [turn.prompt, turn.answer]), tools: places(text, (turn) => turn.calls) }));
+    const hidden = (text) => details.filter((detail) => (hide ?? [detail.text]).includes(detail.text)).reduce((out, { text: found, mark }) => out.replaceAll(found, mark), text);
+    const clean = (turn) => ({ ...turn, prompt: hidden(turn.prompt), answer: hidden(turn.answer), calls: turn.calls.map(hidden) });
+    return { name: hidden(views.bots.find((item) => item.id === chat)?.name ?? chat), turns: shown.map(clean), details };
   },
   share_chat: ({ turns }) => {
     if (!turns.length) throw "Pick one message or more";

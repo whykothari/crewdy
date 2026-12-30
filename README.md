@@ -124,10 +124,10 @@ cargo run -p crewdy
 
 ### Linux
 
-The target is Ubuntu 24.04 or newer with GNOME. Install the build libraries and `speech-dispatcher`, which gives the `spd-say` voice:
+Crewdy runs on Ubuntu 24.04 or newer and on Debian 13, on x64 and arm64. There is no release yet, so build it on Ubuntu 24.04. Install the build libraries and `speech-dispatcher`, which gives the `spd-say` voice:
 
 ```bash
-sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libxdo-dev libssl-dev pkg-config build-essential speech-dispatcher
+sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev pkg-config build-essential speech-dispatcher
 ```
 
 ```bash
@@ -138,7 +138,15 @@ sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
 cargo run --release -p crewdy --features tauri/custom-protocol
 ```
 
-Linux has no microphone prompt.
+Linux has no microphone prompt. GNOME can need the AppIndicator extension to show the tray icon.
+
+To make a `.deb` and an AppImage in `target/release/bundle`:
+
+```bash
+./scripts/build-linux.sh
+```
+
+The packages do not have the speech models. Get them in the Setup Checklist, or run `crewdy fetch-models`.
 
 ## Use Crewdy
 
@@ -288,7 +296,7 @@ A Linux build check on Debian in Docker, to find Linux build errors from a Mac. 
 ## Roadmap
 
 - An agent for Grok Build.
-- Signed releases with updates.
+- Signed releases with updates, and an `.rpm` package.
 - Remote access, with its own sign-in first.
 
 ## Contributing

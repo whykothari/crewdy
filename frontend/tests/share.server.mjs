@@ -1,6 +1,7 @@
 // Import a bot, share a chat, and report a problem, with the real core. In test mode a file goes to the temp data folder,
 // and a page that Crewdy opens only goes to the server log.
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
@@ -85,6 +86,31 @@ await test("a shared chat is one file that shows what the person saw, and runs n
   assert.deepEqual(await file.$$eval("section p", (nodes) => nodes.map((node) => node.textContent)), shown);
   await shot(file, "shared-file");
   await context.close();
+});
+
+await test("the sheet and the file have the same words when a detail is a part of a longer word", async ({ page, server }) => {
+  const [nova] = await openCrew(page, server, "Nova");
+  const home = homedir();
+  await say(server, nova, `Look in ${home}/notes and in ${home}uel/notes`);
+  await say(server, nova, "Write to sam@example.com and to asam@example.com");
+  await page.waitForFunction(() => /asam@/.test(document.getElementById("messages").textContent));
+  const both = async (keep) => {
+    await page.click("#share");
+    await page.waitForSelector("#share-chat[open]");
+    for (const text of keep) {
+      await page.uncheck(`[aria-label='Take out ${text}']`);
+      await page.waitForFunction((kept) => document.querySelector(".share-file").textContent.includes(` ${kept}`), text);
+    }
+    const shown = await page.$$eval(".share-author, .share-words", (nodes) => nodes.map((node) => node.textContent));
+    await press(page, "share-chat", "Save File");
+    const html = readFileSync(await page.textContent(".share-path"), "utf8");
+    await press(page, "share-chat", "Done");
+    const written = await page.evaluate((text) => [...new DOMParser().parseFromString(text, "text/html").querySelectorAll("h2, section p")].map((node) => node.textContent), html);
+    assert.deepEqual(written, shown);
+    return shown.join("\n");
+  };
+  assert.ok((await both([])).includes(`Look in ~/notes and in ${home}uel/notes`));
+  assert.match(await both(["sam@example.com"]), /Write to sam@example\.com and to \[email\]/);
 });
 
 await test("tool details go in the file only with the switch", async ({ page, server }) => {
