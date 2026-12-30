@@ -104,6 +104,11 @@ pub trait Harness: Sync {
 
 const ALL: &[&dyn Harness] = &[&claude::Claude, &codex::Codex, &antigravity::Antigravity, &stub::Stub];
 
+/// Removes what an agent left behind after a crash. Call this before the first turn.
+pub fn clean_up() {
+    claude::remove_old_configs();
+}
+
 pub fn find(id: &str) -> Option<&'static dyn Harness> {
     ALL.iter().copied().find(|harness| harness.id() == id)
 }

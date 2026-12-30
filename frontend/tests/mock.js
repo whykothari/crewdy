@@ -90,7 +90,7 @@ const commands = {
       const state = needs ? "waiting" : openTurn(bot.id) ? "working" : last?.status === "interrupted" ? "interrupted" : "idle";
       return { ...bot, mascot, needs, state };
     });
-    return structuredClone({ ...views, bots, history, needs: views.approvals.length });
+    return structuredClone({ ...views, bots, history, needs: views.approvals.length, proposals: memories.filter((item) => !item.confirmed) });
   },
   check_harnesses: async () => { await wait(20); return structuredClone(views.harnesses); },
   history_page: ({ chat, before }) => structuredClone(turnsOf(chat).filter((turn) => turn.id < before).slice(-PAGE)),

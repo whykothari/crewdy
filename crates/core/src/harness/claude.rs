@@ -53,18 +53,28 @@ fn halt(error: &str) -> Halt {
     Halt::Failed(if error.is_empty() { "Claude Code gave no answer".into() } else { error.into() })
 }
 
+const CONFIG_START: &str = "gateway-";
+
 /// The gateway goes to Claude Code in a file and not as an argument, because every user can read the arguments of a
 /// program. The file goes away with the turn.
 struct ConfigFile(PathBuf);
 
 impl ConfigFile {
     fn new(gateway: &Access) -> crate::Result<Self> {
-        let file = Self(crate::data_dir().join(format!("gateway-{}.json", crate::new_token()?)));
+        let file = Self(crate::data_dir().join(format!("{CONFIG_START}{}.json", crate::new_token()?)));
         std::fs::write(&file.0, "")?;
         crate::only_mine(&file.0)?;
         let server = json!({"type": "http", "url": gateway.url, "headers": {"Authorization": format!("Bearer {}", gateway.token)}});
         std::fs::write(&file.0, json!({"mcpServers": {NAME: server}}).to_string())?;
         Ok(file)
+    }
+}
+
+/// Deletes the files that a crash left behind. Their tokens do not work any more.
+pub fn remove_old_configs() {
+    let files = std::fs::read_dir(crate::data_dir()).into_iter().flatten().flatten();
+    for file in files.filter(|file| file.file_name().to_string_lossy().starts_with(CONFIG_START)) {
+        let _ = std::fs::remove_file(file.path());
     }
 }
 

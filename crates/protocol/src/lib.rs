@@ -269,6 +269,8 @@ pub struct View {
     pub history: HashMap<String, Vec<Exchange>>,
     pub listening: bool,
     pub approvals: Vec<Approval>,
+    /// Memories that a bot proposed and that wait for the person's yes.
+    pub proposals: Vec<Memory>,
     /// Approvals that wait for the person, in all chats.
     pub needs: usize,
 }

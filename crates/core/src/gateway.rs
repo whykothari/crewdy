@@ -4,14 +4,16 @@
 
 use crate::Result;
 use crate::api::Crewdy;
-use crate::history;
+use crate::approvals::{Ask, Choice};
 use crate::memory::{self, New};
-use crate::routines;
+use crate::state::State;
 use crate::turns::{Job, Lane};
+use crate::{audit, history, routines, state_path};
 use crewdy_protocol::Routine;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// The name of the server in each agent's config. Claude Code shows its tools as `mcp__crewdy__remember`.
 pub const NAME: &str = "crewdy";
@@ -19,6 +21,8 @@ pub const NAME: &str = "crewdy";
 pub const PATH: &str = "/mcp";
 const PROTOCOL: &str = "2025-06-18";
 const NO_METHOD: i32 = -32601;
+/// Claude Code gives up on a tool after 60 seconds. So a longer wait for the person goes on in a second call.
+const WAIT: Duration = Duration::from_secs(45);
 
 /// Where an agent finds the gateway for one turn.
 #[derive(Clone, Debug)]
@@ -27,10 +31,15 @@ pub struct Access {
     pub token: String,
 }
 
+/// Who decided about a call, and whether they allowed it.
+type Decided = (&'static str, bool);
+
 #[derive(Default)]
 pub struct Gateway {
     url: OnceLock<String>,
     turns: Mutex<HashMap<String, Job>>,
+    /// Who decided about the last call of a tool in a turn, until the turn reads it.
+    who: Mutex<HashMap<(i64, String), Decided>>,
 }
 
 impl Gateway {
@@ -54,6 +63,11 @@ impl Gateway {
         self.turns.lock().unwrap().remove(&access.token);
     }
 
+    /// The decision about the call of a gateway tool that just ended.
+    pub fn who(&self, turn: i64, tool: &str) -> Option<Decided> {
+        self.who.lock().unwrap().remove(&(turn, tool.to_string()))
+    }
+
     fn turn(&self, token: &str) -> Option<Job> {
         self.turns.lock().unwrap().get(token).cloned()
     }
@@ -70,7 +84,7 @@ fn tool(name: &str, about: &str, fields: &[(&str, &str, &str)], required: &[&str
     json!({"name": name, "description": about, "inputSchema": {"type": "object", "properties": fields, "required": required}})
 }
 
-/// Crewdy's own tools. They change only Crewdy's data, which the person sees and can undo, so they do not ask.
+/// Crewdy's own tools. They change only Crewdy's data. What stays or cannot be undone asks the person first.
 fn tools() -> Vec<Value> {
     let evidence = "The person's exact words that say it, copied from this chat.";
     vec![
@@ -88,7 +102,7 @@ fn tools() -> Vec<Value> {
         tool("recall", "Search your memories about the person.", &[("query", "string", "Words to look for.")], &["query"]),
         tool(
             "create_routine",
-            "Make a routine: work that you do again on a schedule. Use it only when the person asks for it in this chat.",
+            "Make a routine: work that you do again on a schedule. Use it only when the person asks for it in this chat. The person sees it and says yes first.",
             &[
                 ("name", "string", "A short name."),
                 ("instruction", "string", "What to do at each run, written so that it is clear with no other context."),
@@ -148,9 +162,10 @@ impl Crewdy {
     fn run_tool(&'static self, job: &Job, name: &str, input: &Value) -> Result<String> {
         match name {
             "remember" => {
+                self.only_for_person(job)?;
                 self.needs_words(job, input)?;
                 // "Remember that…" is the person's yes. Any other fact waits for it.
-                let confirmed = job.text.to_lowercase().contains("remember") && memory::is_quote(text(input, "evidence"), std::iter::once(job.text.as_str()));
+                let confirmed = memory::is_order(&job.text, text(input, "text"));
                 let only_me = input["only_me"] == true;
                 let id = memory::add(&self.db, &New {
                     text: text(input, "text"),
@@ -159,21 +174,23 @@ impl Crewdy {
                     source: &job.chat,
                     evidence: text(input, "evidence"),
                     confirmed,
+                    turn: job.turn,
                 })?;
                 Ok(if confirmed {
                     format!("Saved as memory {id}.")
                 } else {
-                    format!("Proposed as memory {id}. It is saved when the person says yes. Ask them.")
+                    format!("Proposed as memory {id}. The chat shows it to the person, who says yes or no there.")
                 })
             }
             "forget" => {
+                self.only_for_person(job)?;
                 self.needs_words(job, input)?;
                 let id = input["id"].as_i64().unwrap_or_default();
-                if !memory::list(&self.db, Some(&job.bot))?.iter().any(|memory| memory.id == id) {
-                    return Err("You have no such memory".into());
-                }
+                let known = memory::list(&self.db, Some(&job.bot))?;
+                let memory = known.iter().find(|memory| memory.id == id).ok_or("You have no such memory")?;
+                self.ask_first(job, name, &memory.text)?;
                 memory::delete(&self.db, id)?;
-                history::forget_sessions(&self.db, None)?;
+                history::forget_sessions(&self.db, memory.bot.as_deref())?;
                 Ok("Deleted.".into())
             }
             "recall" => {
@@ -191,6 +208,8 @@ impl Crewdy {
                     on: true,
                     ..Routine::default()
                 };
+                routines::check(&self.db, &routine)?;
+                self.ask_first(job, name, &format!("{}\nWhen: {}\n\n{}", routine.name, routine.schedule, routine.instruction))?;
                 let id = routines::save(&self.db, &routine)?;
                 let next: String = self.db.conn().query_row(
                     "SELECT strftime('%Y-%m-%d at %H:%M', next, 'unixepoch', 'localtime') FROM routines WHERE id = ?",
@@ -213,11 +232,42 @@ impl Crewdy {
                     return Err("You have no such routine".into());
                 }
                 routine.on = input["on"] == true;
+                if routine.on {
+                    self.ask_first(job, name, &format!("{}\nWhen: {}\n\n{}", routine.name, routine.schedule, routine.instruction))?;
+                }
                 routines::save(&self.db, &routine)?;
                 Ok(if routine.on { "It runs again." } else { "Paused." }.into())
             }
             _ => Err(format!("Crewdy has no tool {name}").into()),
         }
+    }
+
+    /// Shows an action to the person and waits for the yes. Text that the bot read can be behind the action, so the bot's
+    /// word is not enough for something that stays.
+    fn ask_first(&self, job: &Job, tool: &str, detail: &str) -> Result<()> {
+        let approval = match self.approvals.same(job.turn, tool, detail) {
+            Some(approval) => approval,
+            None => {
+                let ask = Ask { tool: tool.into(), input: detail.into(), own: true, ..Ask::default() };
+                let approval = self.approvals.add(&job.chat, &job.bot, job.turn, &ask, None);
+                let state = State::load(&state_path())?;
+                self.announce(job, state.bot(&job.bot).ok_or("This bot is not in the crew any more")?, &approval);
+                approval
+            }
+        };
+        let start = Instant::now();
+        history::set_status(&self.db, job.turn, "waiting")?;
+        let choice = self.approvals.wait_until(&approval, || start.elapsed() > WAIT);
+        history::set_status(&self.db, job.turn, "working")?;
+        let Some(choice) = choice else {
+            return Err(format!("The person did not answer yet. Call {tool} again with the same input to wait longer.").into());
+        };
+        let allowed = matches!(choice, Choice::Once | Choice::Always);
+        let who = if choice == Choice::NoAnswer { "no answer" } else { "you" };
+        self.gateway.who.lock().unwrap().insert((job.turn, tool.into()), (who, allowed));
+        let result = if allowed { "allowed" } else { "refused" };
+        audit::write(&self.db, &audit::Event { bot: &job.bot, tool, kind: "decision", input: detail, result, who })?;
+        if allowed { Ok(()) } else { Err("The person said no. Do not try it again.".into()) }
     }
 
     /// A routine must not make more routines, because nobody asked for them.

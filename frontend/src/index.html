@@ -137,7 +137,7 @@
       <h2 id="routine-title"></h2>
       <label class="field"><span>Name</span><input id="routine-name" type="text" maxlength="60" autocomplete="off" placeholder="For example, Morning plan"></label>
       <label class="field"><span>Instruction</span><textarea id="routine-instruction" rows="4" maxlength="5000" placeholder="For example, Read my calendar and tell me what needs me today"></textarea></label>
-      <div class="field"><span>When</span><div id="routine-when" class="when"></div></div>
+      <div class="field" role="group" aria-labelledby="routine-when-label"><span id="routine-when-label">When</span><div id="routine-when" class="when"></div></div>
       <p id="routine-text" class="when-text" role="status"></p>
       <p class="muted">Routines run only while this computer is awake and Crewdy is open.</p>
       <p id="routine-error" class="field-error" role="alert" hidden></p>

@@ -15,7 +15,7 @@ use crate::{
     Result, audit, avatars_dir, bot_dir, data_dir, harness, history, mascot, models_dir, only_mine, profile, routines, settings,
     state_path,
 };
-use crewdy_protocol::{About, Approval, BotView, CHANGED, Exchange, Harness, LINES, Routine, Settings, TRAINING, View};
+use crewdy_protocol::{About, Approval, BotView, CHANGED, Exchange, Harness, LINES, Memory, Routine, Settings, TRAINING, View};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -41,8 +41,8 @@ pub const TAKES: usize = 5;
 /// A take starts at the tone, so it leaves time to react before the name.
 pub const TAKE_SECONDS: usize = 3;
 const SPOKEN_TEXT_LIMIT: usize = 600;
-/// The choice after a bot said what it learned about the person. It is the yes for the memories that wait.
-const MEMORIES_OK: &str = "Sounds right";
+/// The choice after a new bot said what it learned about the person. It is the yes for those memories.
+const MEMORIES_OK: &str = "sounds right";
 /// Room for a typed prompt and the text files attached to it.
 const TYPED_LIMIT: usize = 20_000;
 /// Teach a task: the spoken steps go to the bot with this request in front.
@@ -256,6 +256,7 @@ impl Crewdy {
             // The old file stays, so the next start tries again.
             eprintln!("Crewdy could not read the old chats: {error}");
         }
+        harness::clean_up();
         let interrupted = history::interrupt_open(&db)?;
         history::prune(&db, settings.history_days)?;
         audit::prune(&db, settings.audit_days)?;
@@ -340,7 +341,7 @@ impl Crewdy {
             }
             "delete_chat" => {
                 let bot: String = arg(args, "bot")?;
-                self.stop_turn(&bot);
+                self.drop_jobs(|job| job.chat == bot, "You deleted this chat");
                 history::remove(&self.db, &bot)?;
                 self.changed();
                 done()
@@ -370,15 +371,30 @@ impl Crewdy {
             "list_memories" => Ok(serde_json::to_value(memory::list(&self.db, arg::<Option<String>>(args, "bot")?.as_deref())?)?),
             "add_memory" => {
                 let (bot, text): (Option<String>, String) = (arg(args, "bot")?, arg(args, "text")?);
-                memory::add(&self.db, &New { text: &text, bot: bot.as_deref(), author: "you", source: "", evidence: "", confirmed: true })?;
+                memory::add(&self.db, &New { text: &text, bot: bot.as_deref(), author: "you", source: "", evidence: "", confirmed: true, turn: 0 })?;
                 self.changed();
                 done()
             }
-            "edit_memory" => self.change_memory(arg(args, "id")?, |db, id| memory::edit(db, id, &arg::<String>(args, "text")?)),
-            "confirm_memory" => self.change_memory(arg(args, "id")?, memory::confirm),
-            "delete_memory" => self.change_memory(arg(args, "id")?, memory::delete),
+            "edit_memory" => {
+                let (memory, text): (Memory, String) = (memory::get(&self.db, arg(args, "id")?)?, arg(args, "text")?);
+                memory::edit(&self.db, memory.id, &text)?;
+                self.memory_left(&memory, memory.bot.as_deref())
+            }
+            "confirm_memory" => {
+                // A session gets a new line as a note, so it goes on.
+                memory::confirm(&self.db, arg(args, "id")?)?;
+                self.changed();
+                done()
+            }
+            "delete_memory" => {
+                let memory = memory::get(&self.db, arg(args, "id")?)?;
+                memory::delete(&self.db, memory.id)?;
+                self.memory_left(&memory, memory.bot.as_deref())
+            }
             "set_memory_off" => {
-                self.change_memory(arg(args, "id")?, |db, id| memory::set_off(db, id, &arg::<String>(args, "bot")?, arg(args, "off")?))
+                let (memory, bot): (Memory, String) = (memory::get(&self.db, arg(args, "id")?)?, arg(args, "bot")?);
+                memory::set_off(&self.db, memory.id, &bot, arg(args, "off")?)?;
+                self.memory_left(&memory, Some(&bot))
             }
             "list_routines" => Ok(serde_json::to_value(routines::list(&self.db, arg::<Option<String>>(args, "bot")?.as_deref())?)?),
             "save_routine" => {
@@ -500,11 +516,12 @@ impl Crewdy {
         Ok(())
     }
 
-    /// Changes a memory. The agents' sessions still know the old text, so they start again from the chat.
-    fn change_memory(&self, id: i64, change: impl FnOnce(&Db, i64) -> Result<()>) -> Result<Value> {
-        let bot = memory::get(&self.db, id)?.bot;
-        change(&self.db, id)?;
-        history::forget_sessions(&self.db, bot.as_deref())?;
+    /// The old text of a memory does not count any more for one bot or for all. The agents' sessions still know it, so
+    /// they start again from the chat. A proposal was never in a session.
+    fn memory_left(&self, memory: &Memory, bot: Option<&str>) -> Result<Value> {
+        if memory.confirmed {
+            history::forget_sessions(&self.db, bot)?;
+        }
         self.changed();
         done()
     }
@@ -541,6 +558,7 @@ impl Crewdy {
             listening: self.listening(),
             needs: approvals.len(),
             approvals,
+            proposals: memory::list(&self.db, None).unwrap_or_default().into_iter().filter(|memory| !memory.confirmed).collect(),
         }
     }
 
@@ -653,7 +671,7 @@ impl Crewdy {
         if let Some(avatar) = avatar {
             let _ = std::fs::remove_file(avatar);
         }
-        self.stop_turn(bot);
+        self.drop_jobs(|job| job.bot == bot, "You deleted this bot");
         // The agent can still write in the folder until its turn ends.
         let start = Instant::now();
         while self.queue.is_working(bot) && start.elapsed() < STOP_WAIT {
@@ -738,6 +756,9 @@ impl Crewdy {
 
     /// Puts a prompt of the person in the bot's queue. The answer comes on another thread, so the caller does not wait.
     fn deliver(&'static self, bot: &str, text: &str) -> Result<()> {
+        if memory::plain(text) == MEMORIES_OK {
+            memory::confirm_interview(&self.db, bot)?;
+        }
         let count = {
             let _files = self.files.lock().unwrap();
             let path = state_path();
@@ -762,9 +783,6 @@ impl Crewdy {
         }
         if text.chars().count() > TYPED_LIMIT {
             return Err(format!("Use {TYPED_LIMIT} characters or fewer").into());
-        }
-        if text == MEMORIES_OK {
-            memory::confirm_proposed(&self.db, &bot)?;
         }
         self.deliver(&bot, &text)
             .inspect_err(|_| self.host.play(Sound::Refused))

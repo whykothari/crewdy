@@ -435,17 +435,19 @@ const OWN_TOOLS = {
   remember: (input) => ["Remember", input.text],
   forget: () => ["Forget a memory"],
   recall: (input) => ["Search memories", input.query],
-  create_routine: (input) => ["Make a routine", [input.name, input.schedule && scheduleText(input.schedule)].filter(Boolean).join(", ")],
+  create_routine: (input) => ["Make a routine", [input.name, input.schedule && scheduleText(String(input.schedule))].filter(Boolean).join(", ")],
   list_routines: () => ["List routines"],
   pause_routine: (input) => [input.on ? "Resume a routine" : "Pause a routine"],
 };
 
 function toolWords({ name, input }) {
-  if (!Object.hasOwn(OWN_TOOLS, name)) return { name, text: input, more: [["Input", input]] };
+  if (!Object.hasOwn(OWN_TOOLS, name)) return { name, text: String(input ?? ""), more: [["Input", String(input ?? "")]] };
   let fields = {};
   try { fields = Object(JSON.parse(input)); } catch { /* The name of the tool still says enough. */ }
-  const [label, text = ""] = OWN_TOOLS[name](fields);
-  return { name: label, text, more: [["You said", fields.evidence], ["Instruction", fields.instruction]].filter(([, value]) => value) };
+  // The model wrote these fields, so each one can have any type.
+  const [label, text] = OWN_TOOLS[name](fields);
+  const more = [["You said", fields.evidence], ["Instruction", fields.instruction]];
+  return { name: label, text: String(text ?? ""), more: more.filter(([, value]) => value).map(([part, value]) => [part, String(value)]) };
 }
 
 function callNode(turn, call) {
@@ -506,6 +508,15 @@ function alwaysLabel(approval) {
   return "Always allow this";
 }
 
+// The schedule of a routine in words, with the exact fields after it.
+function approvalDetail({ tool, detail }) {
+  if (!["create_routine", "pause_routine"].includes(tool)) return detail;
+  return detail.replace(/^When: (.+)$/m, (line, schedule) => {
+    const words = scheduleText(schedule);
+    return words === schedule ? line : `When: ${words} (${schedule})`;
+  });
+}
+
 function approvalCard(assistant, approval) {
   const expires = element("span", { className: "expires muted" });
   expires.dataset.until = String(approval.expires);
@@ -518,7 +529,7 @@ function approvalCard(assistant, approval) {
   };
   card.append(
     element("div", { className: "approval-head" }, icon("alert"), element("p", { className: "approval-title" }, approval.title), expires),
-    element("pre", { className: "approval-detail", tabIndex: 0, ariaLabel: "The exact action" }, approval.detail),
+    element("pre", { className: "approval-detail", tabIndex: 0, ariaLabel: "The exact action" }, approvalDetail(approval)),
     ...(approval.sensitive ? [element("p", { className: "approval-why" }, SENSITIVE[approval.sensitive] ?? "Crewdy asks you each time for this.")] : []),
     element("div", { className: "buttons" },
       button("refuse", "Refuse", ""),
@@ -673,8 +684,28 @@ function patchThread(box, assistant) {
     for (const [id, row] of rows) if (!seen.has(id)) { row.node.remove(); rows.delete(id); }
     changed = true;
   }
+  if (patchProposals(box, assistant, last)) changed = true;
   if (changed) settleTurns();
   return changed;
+}
+
+const MEMORIES_OK = "Sounds right";
+
+// What the bot wants to remember from this chat, below the last turn.
+function patchProposals(box, assistant, last) {
+  // One question of the interview covers all of its memories.
+  const asked = last && !isOpen(last) && last.choices?.includes(MEMORIES_OK);
+  const open = asked ? [] : view.proposals.filter((memory) => memory.source === assistant.id);
+  const old = box.querySelector(":scope > .proposals");
+  const signature = JSON.stringify(open);
+  if ((old?.dataset.signature ?? "[]") === signature) return false;
+  if (!open.length) { old.remove(); return true; }
+  const node = old ?? element("div", { className: "proposals", role: "group", ariaLabel: `What ${assistant.name} wants to remember` });
+  node.dataset.signature = signature;
+  const next = () => (box.querySelector(".proposals .default") ?? promptBox()).focus();
+  keepFocus(node, () => node.replaceChildren(element("p", { className: "section" }, `Can ${assistant.name} remember this?`), ...open.map((memory) => proposalCard(memory, next))));
+  if (!old) box.append(node);
+  return true;
 }
 
 // WebKit lays out the whole chat again for each new line of a reply, which takes 300 ms in a chat of 5,000 messages.
@@ -1622,10 +1653,10 @@ async function deleteMemory(memory) {
   if (await runCommand("delete_memory", { id: memory.id })) toNewMemory();
 }
 
-function proposalCard(memory) {
+function proposalCard(memory, next) {
   const answer = (label, command, tone) => {
     const button = element("button", { type: "button", className: `push ${tone}`, dataset: { key: command } }, label);
-    button.addEventListener("click", async () => { if (await runCommand(command, { id: memory.id })) toNewMemory(); });
+    button.addEventListener("click", async () => { if (await runCommand(command, { id: memory.id })) next(); });
     return button;
   };
   return element("div", { className: "card item proposal", role: "group", ariaLabel: `Is this right? ${memory.text}`, dataset: { key: `memory-${memory.id}` } },
@@ -1681,7 +1712,7 @@ function memoryParts(assistant) {
   const open = list.filter((memory) => !memory.confirmed);
   const known = list.filter((memory) => memory.confirmed);
   return [
-    ...(open.length ? [element("p", { className: "section" }, "Is this right?"), ...open.map(proposalCard)] : []),
+    ...(open.length ? [element("p", { className: "section" }, "Is this right?"), ...open.map((memory) => proposalCard(memory, toNewMemory))] : []),
     ...(known.length ? [element("p", { className: "section" }, `What ${assistant.name} can use`), ...known.map((memory) => memoryCard(assistant, memory))] : [])];
 }
 

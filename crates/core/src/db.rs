@@ -77,7 +77,9 @@ const STEPS: &[&str] = &["
         evidence TEXT NOT NULL,
         time INTEGER NOT NULL,
         confirmed INTEGER NOT NULL,
-        off_for TEXT NOT NULL DEFAULT '[]'
+        off_for TEXT NOT NULL DEFAULT '[]',
+        -- The turn where a bot proposed it, or 0.
+        turn INTEGER NOT NULL DEFAULT 0
     );
     -- The last turn of each bot that Crewdy looked at for new memories.
     CREATE TABLE learned (bot TEXT PRIMARY KEY, turn INTEGER NOT NULL);

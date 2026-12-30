@@ -1473,13 +1473,15 @@ await test("a memory that a bot proposes comes first, with Yes and No", async (p
     mockMemory({ text: "Drinks tea" });
   });
   await tab(page, "Memories");
-  await page.waitForSelector(".proposal");
+  await page.waitForSelector("#profile .proposal");
+  // The chat asks too.
+  await page.waitForFunction(() => document.querySelectorAll("#messages .proposals .proposal").length === 2);
   assert.deepEqual(await page.$$eval("#profile .item-text", (n) => n.map((p) => p.textContent)), ["Hates mornings", "Has a dog", "Drinks tea"]);
-  assert.match(await page.locator(".proposal").first().textContent(), /You said: “not before 10”/);
+  assert.match(await page.locator("#profile .proposal").first().textContent(), /You said: “not before 10”/);
   await shot(page, "proposals");
-  await page.locator(".proposal").first().getByRole("button", { name: "No" }).click();
-  await page.waitForFunction(() => document.querySelectorAll(".proposal").length === 1);
-  await page.click(".proposal >> text=Yes");
+  await page.locator("#profile .proposal").first().getByRole("button", { name: "No" }).click();
+  await page.waitForFunction(() => document.querySelectorAll("#profile .proposal").length === 1);
+  await page.click("#profile .proposal >> text=Yes");
   await page.waitForFunction(() => !document.querySelector(".proposal"));
   assert.deepEqual(await page.$$eval("#profile .item-text", (n) => n.map((p) => p.textContent)), ["Drinks tea", "Has a dog"]);
 });

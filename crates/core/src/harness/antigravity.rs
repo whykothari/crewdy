@@ -7,7 +7,7 @@
 use super::process::{self, Agent, Stop};
 use super::{Decision, Halt, Harness, Listen, MISSING, READY, SIGNED_OUT, Turn, Update, detail, info};
 use crate::approvals::{Ask, EDIT, SHELL};
-use crate::gateway::{Access, NAME};
+use crate::gateway::{self, Access, NAME};
 use crate::shell::is_inside;
 use crewdy_protocol::{Harness as HarnessInfo, Tokens};
 use serde_json::{Value, json};
@@ -31,9 +31,12 @@ pub struct Antigravity;
 /// Antigravity reads the description of a gateway tool from this folder before it calls the tool.
 const TOOL_FILES: &str = "/antigravity-cli/mcp/crewdy/";
 
-/// True for a tool of the gateway, which checks each call itself.
+/// True for a tool of the gateway, which checks each call itself. A shell line or a file action with these fields added
+/// does not count.
 fn own(call: &Value) -> bool {
-    call["rawInput"]["ServerName"] == NAME
+    let input = &call["rawInput"];
+    let other = ["CommandLine", "Cwd", "BypassSandbox", "TargetFile", "AbsolutePath"].iter().any(|field| !input[field].is_null());
+    input["ServerName"] == NAME && input["ToolName"].as_str().is_some_and(gateway::has) && !other && paths(call).is_empty()
 }
 
 fn tool_name(call: &Value) -> String {
@@ -90,7 +93,7 @@ impl Reader {
         if kind != "tool_call" && kind != "tool_call_update" {
             return;
         }
-        if INNER_TOOLS.iter().any(|name| update["name"] == *name) || tool_input(update).contains(TOOL_FILES) {
+        if INNER_TOOLS.iter().any(|name| update["name"] == *name) || (update["kind"] == "read" && tool_input(update).contains(TOOL_FILES)) {
             return;
         }
         self.writing = false;

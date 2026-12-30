@@ -36,16 +36,23 @@ fn routine(row: &Row) -> rusqlite::Result<Routine> {
     })
 }
 
-/// Saves a routine and works out its next run. An ID of 0 makes a new one. Returns the ID.
-pub fn save(db: &Db, wanted: &Routine) -> Result<i64> {
+/// Checks a routine, and gives the time of its next run.
+pub fn check(db: &Db, wanted: &Routine) -> Result<u64> {
     let (name, instruction) = (wanted.name.trim(), wanted.instruction.trim());
-    if name.is_empty() || name.chars().count() > NAME_LIMIT {
-        return Err(format!("Use 1 to {NAME_LIMIT} characters for the name").into());
+    // The card for the person shows the name on a line of its own.
+    if name.is_empty() || name.chars().count() > NAME_LIMIT || name.contains(char::is_control) {
+        return Err(format!("Use 1 to {NAME_LIMIT} characters on one line for the name").into());
     }
     if instruction.is_empty() || instruction.chars().count() > TEXT_LIMIT {
         return Err(format!("Use 1 to {TEXT_LIMIT} characters for the instruction").into());
     }
-    let next = Schedule::parse(&wanted.schedule)?.next(db, now())?;
+    Schedule::parse(&wanted.schedule)?.next(db, now())
+}
+
+/// Saves a routine and works out its next run. An ID of 0 makes a new one. Returns the ID.
+pub fn save(db: &Db, wanted: &Routine) -> Result<i64> {
+    let next = check(db, wanted)?;
+    let (name, instruction) = (wanted.name.trim(), wanted.instruction.trim());
     let conn = db.conn();
     if wanted.id == 0 {
         conn.execute(
@@ -109,15 +116,27 @@ pub fn add_run(db: &Db, id: i64, turn: i64, note: &str) -> Result<()> {
     Ok(())
 }
 
-/// The routines that must run now. Each one gets its next time first, so it runs once also after a long sleep.
+/// True while the last run of a routine is not at its end.
+fn is_running(db: &Db, id: i64) -> Result<bool> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM runs JOIN turns ON turns.id = runs.turn WHERE routine = ? AND answered = 0)";
+    Ok(db.conn().query_row(sql, [id], |row| row.get(0))?)
+}
+
+/// The routines that must run now. Each one gets its next time first, so it runs once also after a long sleep. A run
+/// that takes longer than the schedule does not pile up.
 fn take_due(db: &Db, time: u64) -> Result<Vec<(Routine, bool)>> {
     let mut due: Vec<Routine> = list(db, None)?;
     due.retain(|routine| routine.on && routine.next <= time);
-    for routine in &due {
+    let mut ready = Vec::new();
+    for routine in due {
         let next = Schedule::parse(&routine.schedule)?.next(db, time)?;
-        db.conn().execute("UPDATE routines SET next = ?, last = ? WHERE id = ?", params![next, time, routine.id])?;
+        db.conn().execute("UPDATE routines SET next = ? WHERE id = ?", params![next, routine.id])?;
+        if !is_running(db, routine.id)? {
+            db.conn().execute("UPDATE routines SET last = ? WHERE id = ?", params![time, routine.id])?;
+            ready.push(routine);
+        }
     }
-    Ok(due.into_iter().map(|routine| { let late = routine.next + LATE_SECONDS < time; (routine, late) }).collect())
+    Ok(ready.into_iter().map(|routine| { let late = routine.next + LATE_SECONDS < time; (routine, late) }).collect())
 }
 
 impl Crewdy {
@@ -147,6 +166,7 @@ impl Crewdy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::history;
 
     fn daily(bot: &str) -> Routine {
         Routine { bot: bot.into(), name: "Morning".into(), instruction: "Check the news".into(), schedule: "0 8 * * *".into(), on: true, ..Routine::default() }
@@ -163,6 +183,11 @@ mod tests {
         assert!(take_due(&db, first + 3 * 24 * 60 * 60 + 601).unwrap().is_empty());
         let next = get(&db, id).unwrap().next;
         assert!(!take_due(&db, next).unwrap()[0].1);
+        // The last run still works, so the next one is left out.
+        let turn = history::add(&db, "b1", "b1", "routine:1", "x", "working").unwrap();
+        add_run(&db, id, turn, "").unwrap();
+        let next = get(&db, id).unwrap().next;
+        assert!(take_due(&db, next).unwrap().is_empty() && get(&db, id).unwrap().next > next);
     }
 
     #[test]

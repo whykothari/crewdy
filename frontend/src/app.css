@@ -830,6 +830,8 @@ code { font: 12px ui-monospace, "SF Mono", "Ubuntu Mono", monospace; user-select
 .item.is-off .item-text { color: var(--muted); }
 .item-acts { display: flex; flex-wrap: wrap; gap: 0 14px; }
 .item-acts .link-button { padding: 5px 0; }
+.proposals { align-self: center; display: flex; flex-direction: column; gap: 6px; max-width: var(--content-width); width: 100%; padding-bottom: 12px; }
+.proposals .item-text { font-size: 14px; }
 .item.proposal { border-color: color-mix(in srgb, var(--wait) 45%, var(--line)); }
 .item.field { margin-top: 0; padding-bottom: 10px; }
 .item.field textarea { min-height: 0; }

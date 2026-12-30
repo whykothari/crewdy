@@ -6,6 +6,9 @@ use super::{Decision, Halt, Harness, Listen, READY, Turn, Update, info};
 use crate::DATA_DIR_VAR;
 use crate::approvals::{Ask, SHELL};
 use crewdy_protocol::{Harness as HarnessInfo, Tokens};
+use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::thread;
 use std::time::Duration;
 
@@ -21,6 +24,27 @@ impl Stub {
 /// True in `crewdy serve --test` and in tests, which use a temp data folder.
 pub fn testing() -> bool {
     cfg!(test) || std::env::var_os(DATA_DIR_VAR).is_some()
+}
+
+/// The text that a gateway tool gives, and whether it worked.
+fn call_gateway(turn: &Turn, name: &str, input: &str) -> crate::Result<(String, bool)> {
+    let access = turn.gateway.ok_or("The gateway does not run")?;
+    let input: Value = serde_json::from_str(input)?;
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": input}}).to_string();
+    let (host, path) = access.url.trim_start_matches("http://").split_once('/').ok_or("bad address")?;
+    let mut stream = TcpStream::connect(host)?;
+    write!(
+        stream,
+        "POST /{path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        access.token,
+        body.len()
+    )?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer)?;
+    let answer: Value = serde_json::from_str(answer.split_once("\r\n\r\n").ok_or("no answer")?.1)?;
+    let result = &answer["result"];
+    Ok((result["content"][0]["text"].as_str().unwrap_or_default().into(), result["isError"] == false))
 }
 
 impl Harness for Stub {
@@ -69,6 +93,16 @@ impl Harness for Stub {
                     say(&format!("word {count} "));
                     thread::sleep(WORD);
                 }
+            }
+            // `tool create_task {"title": "x"}` calls a tool of the gateway, as a real agent does.
+            ("tool", call) => {
+                let (name, input) = call.split_once(' ').unwrap_or((call, "{}"));
+                let id = format!("call-{name}");
+                listen.update(Update::Tool { id: id.clone(), name: name.into(), input: input.into() });
+                let (output, ok) = call_gateway(turn, name, input).unwrap_or_else(|error| (error.to_string(), false));
+                listen.update(Update::ToolEnd { id, output: output.clone(), ok });
+                stop.check()?;
+                say(&output);
             }
             ("fail", _) => return Err(Halt::Failed("The test agent failed on purpose".into())),
             _ => say(&format!("I am {}, a test agent. You said: {prompt}", turn.bot)),

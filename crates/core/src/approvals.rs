@@ -86,7 +86,8 @@ fn site(input: &str) -> Option<&str> {
 /// None when no rule can hold the action: a file change shows other text each time, and a masked key must not be saved.
 fn rule_name(ask: &Ask) -> Option<String> {
     let input = ask.input.trim();
-    if ask.tool == EDIT || input.is_empty() || input.len() > RULE_LIMIT || redact(input) != input {
+    // The gateway asks each time, so a rule for its tools would do nothing.
+    if ask.own || ask.tool == EDIT || input.is_empty() || input.len() > RULE_LIMIT || redact(input) != input {
         return None;
     }
     let what = if ask.tool == FETCH { site(input)? } else { input };
@@ -123,6 +124,9 @@ fn title(ask: &Ask) -> String {
         EDIT => "Change files".into(),
         FETCH => "Open a web page".into(),
         "Read" => "Read a file".into(),
+        "create_routine" => "Make a routine".into(),
+        "pause_routine" => "Resume a routine".into(),
+        "forget" => "Forget a memory".into(),
         tool => format!("Use {tool}"),
     }
 }
@@ -238,17 +242,41 @@ impl Approvals {
         approval
     }
 
-    /// Waits for the person. A stop or the time limit ends the wait with no answer.
+    /// The approval that a turn asked for before with the same action. An agent calls a gateway tool again to wait longer.
+    pub fn same(&self, turn: i64, tool: &str, detail: &str) -> Option<Approval> {
+        let waiting = self.waiting.lock().unwrap();
+        let same = |a: &Approval| a.exchange == turn && a.tool == tool && a.detail == redact(detail);
+        waiting.iter().map(|w| &w.approval).find(|approval| same(approval)).cloned()
+    }
+
+    /// A turn that ended waits for nothing.
+    pub fn drop_turn(&self, turn: i64) {
+        self.waiting.lock().unwrap().retain(|w| w.approval.exchange != turn);
+        self.decided.notify_all();
+    }
+
+    /// Waits for the person. A stop, a pause, or the time limit ends the wait with no answer.
     pub fn wait(&self, approval: &Approval, stop: &Stop) -> Choice {
+        self.wait_until(approval, || stop.check().is_err()).unwrap_or_else(|| {
+            self.waiting.lock().unwrap().retain(|w| w.approval.id != approval.id);
+            Choice::NoAnswer
+        })
+    }
+
+    /// Waits until the person answers or until `enough`, which gives none and leaves the approval on the list.
+    pub fn wait_until(&self, approval: &Approval, enough: impl Fn() -> bool) -> Option<Choice> {
         let mut waiting = self.waiting.lock().unwrap();
         loop {
             let Some(at) = waiting.iter().position(|w| w.approval.id == approval.id) else {
-                return Choice::NoAnswer;
+                return Some(Choice::NoAnswer);
             };
-            let ended = stop.is_stopped() || now() >= approval.expires;
-            if let Some(choice) = waiting[at].choice.or(ended.then_some(Choice::NoAnswer)) {
+            let late = now() >= approval.expires;
+            if let Some(choice) = waiting[at].choice.or(late.then_some(Choice::NoAnswer)) {
                 waiting.remove(at);
-                return choice;
+                return Some(choice);
+            }
+            if enough() {
+                return None;
             }
             waiting = self.decided.wait_timeout(waiting, TICK).unwrap().0;
         }
@@ -369,5 +397,11 @@ mod tests {
         assert_eq!(approvals.list().len(), 1);
         assert_eq!(approvals.wait(&Approval { expires: now(), ..second.clone() }, &Stop::default()), Choice::NoAnswer);
         assert!(approvals.decide(&second.id, "once").is_err());
+        let third = approvals.add("b1", "b1", 2, &shell("rm c"), None);
+        assert_eq!(approvals.wait_until(&third, || true), None);
+        assert_eq!(approvals.same(2, SHELL, "rm c"), Some(third.clone()));
+        assert!(approvals.same(1, SHELL, "rm c").is_none());
+        approvals.drop_turn(2);
+        assert_eq!(approvals.wait_until(&third, || true), Some(Choice::NoAnswer));
     }
 }

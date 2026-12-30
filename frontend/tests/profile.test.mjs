@@ -135,7 +135,11 @@ await test(`a sidebar drag on a ${SLOW_CPU}x slower CPU has no task over ${LONG_
 await test(`switching pages 200 times keeps memory and DOM nodes flat`, async () => {
   const { context, page, cdp } = await open();
   await cdp.send("HeapProfiler.enable");
-  const settle = async () => { await cdp.send("HeapProfiler.collectGarbage"); return metrics(cdp); };
+  // One collection can leave the last page behind, because a task still holds it. A real leak stays after all three.
+  const settle = async () => {
+    for (let run = 0; run < 3; run += 1) { await cdp.send("HeapProfiler.collectGarbage"); await page.waitForTimeout(50); }
+    return metrics(cdp);
+  };
   for (let round = 0; round < 10; round += 1) {
     await page.click("nav button:has-text('Grok')");
     await page.click("nav button:has-text('Nova')");
