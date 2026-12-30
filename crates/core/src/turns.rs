@@ -634,7 +634,9 @@ impl Crewdy {
                 }
             }
             "failed" => {
-                self.host.play(Sound::Refused);
+                if job.lane != Lane::Background || !self.is_quiet() {
+                    self.host.play(Sound::Refused);
+                }
                 self.show(STATUS, format!("{}: {error}", bot.name));
                 self.notify(&job.chat, &format!("{} could not finish", bot.name), &error, "notice");
             }
@@ -713,7 +715,9 @@ impl Crewdy {
 
     /// Saves how a turn ended, for the chat and for its tasks.
     fn save_ending(&self, turn: i64, ending: &Ending) {
-        if let Err(error) = history::finish(&self.db, turn, ending).and_then(|()| tasks::end_turn(&self.db, turn, ending.error)) {
+        let told = || if ending.status == "done" { Ok(()) } else { routines::look_again(&self.db, Some(turn)) };
+        let saved = history::finish(&self.db, turn, ending).and_then(|()| tasks::end_turn(&self.db, turn, ending.error)).and_then(|()| told());
+        if let Err(error) = saved {
             self.show(STATUS, error.to_string());
         }
     }
@@ -744,10 +748,14 @@ impl Crewdy {
         if let Some(routine) = routines::of_turn(&self.db, turn)? {
             return self.start_routine(&routine, "Tried again", &before, Some(turn));
         }
-        let text = before + &skills::expand(&skills::list(&self.db)?, &old.bot, &old.prompt)?;
+        // A bot asked for it, so its words start no skill and do not count as the person's.
+        let (text, lane) = match old.origin.strip_prefix("bot:") {
+            Some(asker) => (self.help_text(asker, &old.prompt), Lane::Bot),
+            None => (skills::expand(&skills::list(&self.db)?, &old.bot, &old.prompt)?, Lane::Person),
+        };
         let new = history::add(&self.db, &chat, &old.bot, &old.origin, &old.prompt, "queued")?;
         tasks::move_turn(&self.db, turn, new)?;
-        self.queue_job(Job::new(new, &chat, &old.bot, text, Lane::Person));
+        self.queue_job(Job::new(new, &chat, &old.bot, before + &text, lane));
         Ok(())
     }
 

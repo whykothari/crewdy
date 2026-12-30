@@ -1,6 +1,6 @@
 //! Skills: instructions that the person saves once and runs by name, as "/weekly-report" or "run weekly report". Each
-//! one is a file, skills/<name>/SKILL.md, so the person can edit it in any editor. A skill that Crewdy finds on disk
-//! stays off until the person turns it on.
+//! one is a file, skills/<name>/SKILL.md, so the person can edit it in any editor. A skill that is new on disk, or that
+//! changed there, stays off until the person turns it on.
 
 use crate::db::Db;
 use crate::{Result, data_dir, only_mine};
@@ -34,10 +34,11 @@ fn parse(file: &str) -> (String, String) {
 }
 
 fn read(db: &Db, name: &str) -> Result<Skill> {
-    let (description, instructions) = parse(&std::fs::read_to_string(folder().join(name).join("SKILL.md"))?);
+    let file = std::fs::read_to_string(folder().join(name).join("SKILL.md"))?;
+    let (description, instructions) = parse(&file);
     let row: Option<(bool, String)> = db
         .conn()
-        .query_row("SELECT is_on, bots FROM skills WHERE name = ?", [name], |row| Ok((row.get(0)?, row.get(1)?)))
+        .query_row("SELECT is_on AND file = ?2, bots FROM skills WHERE name = ?1", [name, &file], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?;
     let (on, bots) = row.unwrap_or_default();
     Ok(Skill { name: name.into(), description, instructions, bots: serde_json::from_str(&bots).unwrap_or_default(), on })
@@ -64,11 +65,12 @@ pub fn save(db: &Db, skill: &Skill) -> Result<()> {
     let place = folder().join(&skill.name);
     std::fs::create_dir_all(&place)?;
     let path = place.join("SKILL.md");
-    std::fs::write(&path, format!("{FENCE}\nname: {}\ndescription: {about}\n{FENCE}\n\n{text}\n", skill.name))?;
+    let file = format!("{FENCE}\nname: {}\ndescription: {about}\n{FENCE}\n\n{text}\n", skill.name);
+    std::fs::write(&path, &file)?;
     only_mine(&path)?;
     db.conn().execute(
-        "INSERT OR REPLACE INTO skills (name, is_on, bots) VALUES (?, ?, ?)",
-        params![skill.name, skill.on, serde_json::to_string(&skill.bots)?],
+        "INSERT OR REPLACE INTO skills (name, is_on, bots, file) VALUES (?, ?, ?, ?)",
+        params![skill.name, skill.on, serde_json::to_string(&skill.bots)?, file],
     )?;
     Ok(())
 }

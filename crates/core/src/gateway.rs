@@ -8,7 +8,7 @@ use crate::approvals::{Ask, Choice};
 use crate::memory::{self, New};
 use crate::state::State;
 use crate::turns::{FILES, Job, Lane, NOTIFY};
-use crate::{audit, bot_dir, chats, history, pages, routines, state_path, tasks};
+use crate::{audit, bot_dir, history, pages, routines, state_path, tasks};
 use crewdy_protocol::{Page, Routine};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -334,7 +334,7 @@ impl Crewdy {
                 Ok(if lines.is_empty() { "You have no open tasks.".into() } else { lines.join("\n") })
             }
             "create_page" => {
-                let id = pages::add(&self.db, &job.bot, text(input, "title"), text(input, "kind"), text(input, "body"))?;
+                let id = pages::add(&self.db, &job.bot, &job.chat, text(input, "title"), text(input, "kind"), text(input, "body"))?;
                 Ok(format!("Made page {id}. The person sees it in the chat and in Pages."))
             }
             "update_page" => {
@@ -399,11 +399,10 @@ impl Crewdy {
         Ok(format!("Made routine {id}. Its first run is on {next}. The person sees it in your details. It runs while this computer is awake and Crewdy is open."))
     }
 
-    /// A bot reads and changes its own pages, and those of the bots in the same chat.
+    /// A bot reads and changes its own pages, and those that another bot made in the same chat.
     fn page_for(&self, job: &Job, input: &Value) -> Result<Page> {
         let page = pages::get(&self.db, input["id"].as_i64().unwrap_or_default())?;
-        let shared = || chats::get(&self.db, &job.chat).is_ok_and(|chat| chat.is_some_and(|chat| chat.bots.contains(&page.bot)));
-        if page.bot == job.bot || shared() { Ok(page) } else { Err("You have no such page".into()) }
+        if page.bot == job.bot || page.chat == job.chat { Ok(page) } else { Err("You have no such page".into()) }
     }
 
     /// Shows an action to the person and waits for the yes. Text that the bot read can be behind the action, so the bot's

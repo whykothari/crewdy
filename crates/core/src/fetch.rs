@@ -2,12 +2,14 @@
 //! checks the address behind each name, also after each redirect, and refuses this computer and private networks.
 
 use crate::Result;
+use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::process::{Command, Stdio};
 
 const REDIRECTS: usize = 5;
 const SECONDS: &str = "20";
 const BYTES: &str = "3000000";
+const UNPACKED: u64 = 12_000_000;
 /// The text that goes to the bot.
 const TEXT_LIMIT: usize = 12_000;
 
@@ -105,23 +107,39 @@ pub fn check(url: &str) -> Result<()> {
     Address::parse(url).map(drop)
 }
 
+/// Everything from a stream, and an error when it is longer than `limit`.
+fn read(mut stream: impl Read, limit: u64) -> Result<Vec<u8>> {
+    let mut all = Vec::new();
+    stream.by_ref().take(limit + 1).read_to_end(&mut all)?;
+    if all.len() as u64 > limit { Err("This page is too large".into()) } else { Ok(all) }
+}
+
 /// One request. Returns the status, the redirect target, and the body.
 fn get(address: &Address) -> Result<(u16, String, String)> {
     let server = address.server()?;
     let ip = if server.is_ipv6() { format!("[{}]", server.ip()) } else { server.ip().to_string() };
-    let output = Command::new("curl")
+    let mut curl = Command::new("curl")
         // -q ignores the person's own curl settings, which could add a proxy or a sign-in.
-        .args(["-q", "--silent", "--show-error", "--compressed", "--noproxy", "*", "--proto", "=http,https"])
+        .args(["-q", "--silent", "--show-error", "--compressed", "--globoff", "--noproxy", "*", "--proto", "=http,https"])
         .args(["--max-time", SECONDS, "--max-filesize", BYTES, "--user-agent", "Mozilla/5.0 (compatible; Crewdy)"])
         .args(["--resolve", &format!("{}:{}:{ip}", address.host, address.port)])
         .args(["--write-out", "\n%{http_code} %{redirect_url}", "--url", &address.url()])
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|error| format!("Crewdy could not start curl: {error}"))?;
+    // --max-filesize counts the packed bytes, and a small file can unpack to a very large one.
+    let body = read(curl.stdout.take().expect("stdout is a pipe"), UNPACKED);
+    if body.is_err() {
+        curl.kill()?;
+    }
+    let output = curl.wait_with_output()?;
+    let body = body?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string().into());
     }
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = String::from_utf8_lossy(&body);
     let (body, end) = text.rsplit_once('\n').ok_or("The page gave no answer")?;
     let (status, location) = end.split_once(' ').unwrap_or((end, ""));
     Ok((status.parse()?, location.into(), body.into()))
@@ -187,6 +205,12 @@ mod tests {
         for url in ["http://127.0.0.1:8080/x", "http://localhost/", "http://0x7f.1/", "http://2130706433/"] {
             assert!(Address::parse(url).and_then(|address| address.server()).is_err(), "{url}");
         }
+    }
+
+    #[test]
+    fn a_body_that_is_too_long_stops() {
+        assert_eq!(read(&b"abc"[..], 3).unwrap(), b"abc");
+        assert!(read(std::io::repeat(b'a'), 1000).is_err());
     }
 
     #[test]
