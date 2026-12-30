@@ -640,7 +640,7 @@ impl Crewdy {
                 let (from, bots, agent): (String, Vec<ImportBot>, String) = (arg(args, "from")?, arg(args, "bots")?, arg(args, "harness")?);
                 Ok(json!(self.apply_import(&from, &bots, &agent)?))
             }
-            "share_preview" => Ok(serde_json::to_value(self.share_preview(&arg::<String>(args, "chat")?)?)?),
+            "share_preview" => Ok(serde_json::to_value(self.share_preview(&arg::<String>(args, "chat")?, arg::<Option<Vec<String>>>(args, "hide")?.as_deref())?)?),
             "share_chat" => {
                 let (turns, hide): (Vec<i64>, Option<Vec<String>>) = (arg(args, "turns")?, arg(args, "hide")?);
                 self.share_chat(&arg::<String>(args, "chat")?, &turns, arg(args, "tools")?, &hide.unwrap_or_default())
