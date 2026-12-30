@@ -1377,12 +1377,12 @@ impl Crewdy {
         let rate = platform::mic_rate()?;
         let _ = self.rate.set(rate);
         loop {
-            self.hear(&Engine::load(&models_dir())?, rate)?;
+            self.hear_with(&Engine::load(&models_dir())?, rate)?;
         }
     }
 
     /// The microphone loop. It returns when the voice model on the disk is another one than in `engine`.
-    fn hear(&'static self, engine: &Engine, rate: i32) -> Result<()> {
+    fn hear_with(&'static self, engine: &Engine, rate: i32) -> Result<()> {
         let mut listener = Listener::new(engine, rate)?;
         let (mut known, mut last_check) = (None, Instant::now() - Duration::from_secs(2));
         let (mut talk, mut answer) = (Conversation::default(), None::<Talk>);
