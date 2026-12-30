@@ -1891,7 +1891,7 @@ async function loadList(command, id, args) {
   const asked = (entry.asked += 1);
   try {
     const list = await invoke(command, args);
-    if (press) await press;
+    while (press) await press;
     const json = JSON.stringify(list);
     // An answer to an older question is of no use, and the same answer needs no redraw.
     if (asked !== entry.asked || json === entry.json) return true;
