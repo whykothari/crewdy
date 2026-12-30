@@ -8,7 +8,7 @@ use crate::delegate::request;
 use crate::gateway::tool;
 use crate::state::{State, now};
 use crate::turns::{Job, Lane};
-use crate::{Result, audit, gateway, hash, history, new_token, state_path};
+use crate::{Result, audit, gateway, hash, history, new_token, platform, state_path};
 use crewdy_protocol::OutsideAgent;
 use rusqlite::{OptionalExtension, Row, params};
 use serde_json::{Value, json};
@@ -18,7 +18,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// `Exchange::origin` of a turn that an outside agent asked for starts with this. The name of the agent follows.
+/// `Exchange::origin` of a turn that an outside agent asked for starts with this. The name of the agent
+/// follows. The database has its ID before the name, because another agent can get the same name later.
 pub const ORIGIN: &str = "outside:";
 /// The name that holds the token in the config of the outside agent.
 pub const TOKEN_VAR: &str = "CREWDY_TOKEN";
@@ -32,6 +33,13 @@ const CALLS_AN_HOUR: usize = 600;
 /// An agent gives up on a tool after about a minute, so a longer answer comes from `bot_status`.
 const WAIT: Duration = Duration::from_secs(45);
 const LOOK: Duration = Duration::from_millis(250);
+
+/// The origin of a turn as the window and the bots see it, with no ID in it.
+pub fn shown(origin: String) -> String {
+    let named = origin.strip_prefix(ORIGIN).and_then(|rest| rest.split_once(':'));
+    let named = named.filter(|(id, _)| id.bytes().all(|byte| byte.is_ascii_digit())).map(|(_, name)| format!("{ORIGIN}{name}"));
+    named.unwrap_or(origin)
+}
 
 /// The calls of each outside agent in the last hour.
 #[derive(Default)]
@@ -148,7 +156,7 @@ impl Crewdy {
     /// The commands that add Crewdy to Claude Code and to Codex, with the token of a new agent.
     pub(crate) fn add_outside_agent(&self, name: &str, level: &str, bots: &[String]) -> Result<Value> {
         let token = add(&self.db, name, level, bots)?;
-        let program = std::env::current_exe()?.display().to_string().replace('\'', "'\\''");
+        let program = platform::own_program()?.display().to_string().replace('\'', "'\\''");
         self.changed();
         Ok(json!({
             "token": token,
@@ -202,9 +210,9 @@ impl Crewdy {
                 if task.is_empty() || task.chars().count() > TASK_LIMIT {
                     return Err(format!("Use 1 to {TASK_LIMIT} characters for the task").into());
                 }
-                let origin = format!("{ORIGIN}{}", agent.name);
+                let origin = format!("{ORIGIN}{}:{}", agent.id, agent.name);
                 let turn = history::add(&self.db, &id, &id, &origin, task, "queued")?;
-                let text = request(&origin, task, |id| self.name_of(id));
+                let text = request(&shown(origin), task, |id| self.name_of(id));
                 self.queue_job(Job::new(turn, &id, &id, text, Lane::Bot));
                 self.outside_answer(agent, &id, &bot, turn)
             }
@@ -215,10 +223,13 @@ impl Crewdy {
     /// Waits a while for the answer to a request of this agent.
     fn outside_answer(&self, agent: &OutsideAgent, id: &str, bot: &str, turn: i64) -> Result<String> {
         let start = Instant::now();
+        let origin = history::origin(&self.db, turn).unwrap_or_default();
+        if !origin.starts_with(&format!("{ORIGIN}{}:", agent.id)) {
+            return Err(NOT_THEIRS.into());
+        }
         loop {
             let found = history::turn(&self.db, turn).map(|(_, found)| found);
-            let found = found.ok().filter(|found| found.bot == id && found.origin == format!("{ORIGIN}{}", agent.name));
-            let found = found.ok_or("You have no such request")?;
+            let found = found.ok().filter(|found| found.bot == id).ok_or(NOT_THEIRS)?;
             match found.status.as_str() {
                 "done" => return Ok(found.answer),
                 "failed" | "interrupted" => return Err(format!("{bot} could not finish: {}", found.error).into()),
@@ -261,8 +272,7 @@ pub fn pass_on() -> Result<()> {
 
 /// The answer to one message, or an empty text when none is due.
 fn passed(token: &str, line: &str) -> String {
-    let port = std::fs::read_to_string(gateway::port_path()).ok().and_then(|port| port.trim().parse().ok());
-    let problem = match port.and_then(|port| gateway::post(port, token, line).ok()) {
+    let problem = match gateway::find().and_then(|port| gateway::post(port, token, line).ok()) {
         Some((200..=299, answer)) => return answer,
         Some(_) => "Crewdy does not know this agent any more. Add it again in Settings, Outside agents.",
         None => "Crewdy is not open. Open it first.",
@@ -272,6 +282,7 @@ fn passed(token: &str, line: &str) -> String {
 }
 
 const ASK_BOT: &str = "ask_bot";
+const NOT_THEIRS: &str = "You have no such request";
 
 #[cfg(test)]
 mod tests {
@@ -294,6 +305,17 @@ mod tests {
         remove(&db, found.id).unwrap();
         assert!(by_token(&db, &token).unwrap().is_none() && by_token(&db, "").unwrap().is_none());
         assert!(change(&db, found.id, ASK, &[], true).is_err());
+    }
+
+    #[test]
+    fn a_turn_shows_the_name_of_its_agent_and_keeps_the_id() {
+        let db = Db::in_memory();
+        let turn = history::add(&db, "b1", "b1", "outside:3:Claude Code", "hi", "queued").unwrap();
+        assert_eq!(history::origin(&db, turn).unwrap(), "outside:3:Claude Code");
+        assert_eq!(history::turn(&db, turn).unwrap().1.origin, "outside:Claude Code");
+        for same in ["user", "bot:b1", "outside:Claude Code", "outside:a:b"] {
+            assert_eq!(shown(same.into()), same);
+        }
     }
 
     #[test]

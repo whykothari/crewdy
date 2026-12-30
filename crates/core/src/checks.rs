@@ -7,7 +7,6 @@ use crate::speech::Engine;
 use crate::state::{State, now};
 use crate::{Result, apps, browser, harness, models_dir, platform, state_path};
 use crewdy_protocol::{Check, Harness, Usage};
-use std::process::Command;
 
 const READY: &str = "ready";
 /// The person must do something.
@@ -41,7 +40,7 @@ fn agent_lines(agents: &[Harness]) -> Vec<Check> {
 /// Whether git runs. macOS has a git that only opens an install window, so this asks for the developer tools first.
 fn git_line() -> Check {
     let fix = if cfg!(target_os = "macos") { "Run xcode-select --install in a terminal." } else { "Install git with your package manager." };
-    let runs = |program: &std::path::Path, arg: &str| Command::new(program).arg(arg).output().ok().filter(|output| output.status.success());
+    let runs = |program: &std::path::Path, arg: &str| platform::command(program).arg(arg).output().ok().filter(|output| output.status.success());
     let found = harness::find_program("git")
         .filter(|path| !path.starts_with("/usr/bin") || !cfg!(target_os = "macos") || runs("/usr/bin/xcode-select".as_ref(), "-p").is_some())
         .and_then(|path| runs(&path, "--version"));
@@ -70,7 +69,7 @@ impl Crewdy {
         lines.push(if Engine::models_installed(&models_dir()) {
             line("models", "Speech models", READY, "On this computer", "")
         } else {
-            line("models", "Speech models", NEEDS, "Crewdy cannot hear wake names without them", "Run ./scripts/fetch-models.sh in the Crewdy folder.")
+            line("models", "Speech models", NEEDS, "Crewdy cannot hear wake names without them", "Run crewdy fetch-models in a terminal.")
         });
         lines.push(if self.voices().is_empty() {
             line("speech", "Reply voice", OPTIONAL, "Crewdy found no voice", "Install Speech Dispatcher (spd-say) with your package manager.")
@@ -110,7 +109,15 @@ impl Crewdy {
 
     /// The plan of each agent that is signed in. Agents run at the same time.
     pub(crate) fn usage(&self) -> Vec<Usage> {
-        let ready = self.agents().into_iter().filter(|agent| agent.status == harness::READY);
+        // A test must not ask the real agents for the plan of the person, unless a bot of the test uses them.
+        let bots = State::load(&state_path()).unwrap_or_default().bots;
+        let used = |agent: &Harness| !harness::testing() || bots.iter().any(|bot| bot.harness == agent.id);
+        // The page can ask before the first check of the agents ends.
+        let mut known = self.agents();
+        if known.iter().any(|agent| agent.status == harness::UNKNOWN) {
+            known = self.check_harnesses();
+        }
+        let ready = known.into_iter().filter(|agent| agent.status == harness::READY && used(agent));
         let agents: Vec<_> = ready.filter_map(|agent| harness::find(&agent.id)).collect();
         std::thread::scope(|scope| {
             let runs: Vec<_> = agents.iter().map(|agent| (agent, scope.spawn(|| agent.usage()))).collect();

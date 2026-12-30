@@ -292,3 +292,19 @@ await chrome("the window shows the live page, takes the control, and signs in", 
   assert.ok(!everything(server).includes(PASSWORD));
   assert.equal(new URLSearchParams(seen.posts.at(-1)[1]).get("password"), PASSWORD);
 });
+
+await chrome("three browsers run at most, and a fourth closes only one that rests", async ({ server }) => {
+  const bots = await crew(server, "Nova", "Milo", "Iris", "Otto");
+  for (const bot of bots) await call(server, "set_sandbox", { bot, sandbox: { preset: "standard", sites: ["127.0.0.1"], folders: [] }, yes: true });
+  const isOpen = () => Promise.all(bots.map(async (bot) => (await call(server, "computer", { bot, picture: false })).open));
+  const [nova, milo, iris, otto] = bots;
+  for (const bot of [nova, milo, iris]) await use(server, bot, "browser_open", { url: `${base}/list` });
+  // Nova rests for the longest time, and the person holds it.
+  await call(server, "control_computer", { bot: nova, on: true });
+  assert.match((await use(server, otto, "browser_open", { url: `${base}/list` })).text, /# Second page/);
+  assert.deepEqual(await isOpen(), [true, false, true, true]);
+  for (const bot of [iris, otto]) await call(server, "control_computer", { bot, on: true });
+  const full = await use(server, milo, "browser_open", { url: `${base}/list` });
+  assert.deepEqual([full.status, /Try again in a minute/.test(full.text)], ["failed", true], full.text);
+  assert.deepEqual(await isOpen(), [true, false, true, true]);
+});

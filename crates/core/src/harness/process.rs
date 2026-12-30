@@ -2,11 +2,12 @@
 //! that the agent started too.
 
 use super::Halt;
+use crate::platform;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -20,15 +21,25 @@ const GRACE: Duration = Duration::from_millis(250);
 const GOODBYE: Duration = Duration::from_secs(2);
 /// The longest error text that Crewdy keeps from an agent.
 const ERROR_LIMIT: u64 = 4_000;
+/// The longest message of an agent or an app. One with a picture in it can be some megabytes long.
+const LINE_LIMIT: u64 = 16_000_000;
+/// A program that writes more than this before Crewdy reads it must wait.
+const QUEUE_LIMIT: usize = 32_000_000;
+/// What a line costs in the queue besides its text.
+const LINE_COST: usize = 64;
 /// A status command that takes longer than this counts as failed.
 const CHECK_LIMIT: Duration = Duration::from_secs(15);
-/// Keys and session marks in Crewdy's own environment. An agent that sees one could bill the key and not the plan,
-/// or think that it runs inside another agent.
-const HIDDEN: [&str; 6] =
-    ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY", "CLAUDECODE"];
 
-/// What the program of an app gets from Crewdy's own environment.
+/// What a program of an app, or an agent, gets from Crewdy's own environment.
 const KEPT: [&str; 7] = ["HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR", "XDG_RUNTIME_DIR"];
+/// What only an agent gets: its own settings folder, the way to the network, and on Linux the way to the key store and
+/// to a browser for a sign-in. The commands of an agent can read all of this, so a key must not be in it. An agent
+/// that sees a provider key would also bill the key and not the plan.
+const KEPT_BY_AGENTS: [&str; 21] = [
+    "TERM", "TZ", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy",
+    "https_proxy", "all_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+    "DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "BROWSER", "__CF_USER_TEXT_ENCODING",
+];
 
 const RUN: u8 = 0;
 const PAUSE: u8 = 1;
@@ -67,6 +78,7 @@ impl Stop {
 fn folders() -> Vec<PathBuf> {
     let mut folders: Vec<PathBuf> =
         std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
+    folders.retain(|folder| !platform::in_mount(folder));
     if let Some(home) = std::env::home_dir() {
         folders.extend([".local/bin", ".bun/bin", ".volta/bin", ".npm-global/bin", ".cargo/bin"].map(|f| home.join(f)));
         // Node versions from nvm, newest first.
@@ -92,15 +104,21 @@ pub fn find(program: &str) -> Option<PathBuf> {
     folders().into_iter().map(|folder| folder.join(program)).find(|path| path.is_file())
 }
 
+fn is_kept_by_agents(name: &str) -> bool {
+    KEPT.contains(&name) || KEPT_BY_AGENTS.contains(&name) || name.starts_with("LC_") || name.starts_with("XDG_")
+}
+
 /// A command for an agent. Its folder goes on the PATH, because an agent from npm needs the `node` next to it.
 pub fn command(program: &Path) -> Command {
-    let mut command = Command::new(program);
+    let mut command = platform::command(program);
+    for (name, _) in std::env::vars_os() {
+        if !name.to_str().is_some_and(is_kept_by_agents) {
+            command.env_remove(name);
+        }
+    }
     let own = program.parent().map(Path::to_path_buf);
     if let Ok(path) = std::env::join_paths(own.into_iter().chain(folders())) {
         command.env("PATH", path);
-    }
-    for name in HIDDEN {
-        command.env_remove(name);
     }
     command
 }
@@ -150,6 +168,8 @@ pub struct Agent {
     child: Child,
     input: Option<ChildStdin>,
     lines: Receiver<String>,
+    /// The size of the lines that wait.
+    held: Arc<AtomicUsize>,
     errors: Arc<Mutex<String>>,
 }
 
@@ -164,16 +184,35 @@ impl Agent {
             .stderr(Stdio::piped())
             .spawn()?;
         let (out, err) = (child.stdout.take().ok_or("no output")?, child.stderr.take().ok_or("no error output")?);
+        let errors = Arc::new(Mutex::new(String::new()));
+        let held = Arc::new(AtomicUsize::new(0));
         let (sender, lines) = channel();
+        let (size, problem) = (held.clone(), errors.clone());
         thread::spawn(move || {
-            for line in BufReader::new(out).lines() {
-                let Ok(line) = line else { break };
+            let mut out = BufReader::new(out);
+            loop {
+                let mut line = Vec::new();
+                if !out.by_ref().take(LINE_LIMIT).read_until(b'\n', &mut line).is_ok_and(|length| length > 0) {
+                    break;
+                }
+                if line.len() as u64 == LINE_LIMIT && !line.ends_with(b"\n") {
+                    *problem.lock().unwrap() = "it sent a message that is too long".into();
+                    break;
+                }
+                while size.load(Ordering::Relaxed) > QUEUE_LIMIT {
+                    // Only this thread still has the size, so nobody reads the lines any more.
+                    if Arc::strong_count(&size) == 1 {
+                        return;
+                    }
+                    thread::sleep(TICK);
+                }
+                let line = String::from_utf8_lossy(&line).into_owned();
+                size.fetch_add(line.len() + LINE_COST, Ordering::Relaxed);
                 if sender.send(line).is_err() {
                     break;
                 }
             }
         });
-        let errors = Arc::new(Mutex::new(String::new()));
         let kept = errors.clone();
         thread::spawn(move || {
             let mut err = BufReader::new(err);
@@ -183,7 +222,7 @@ impl Agent {
             // An agent that writes to a closed pipe can stop, so read the rest too.
             let _ = std::io::copy(&mut err, &mut std::io::sink());
         });
-        Ok(Self { input: child.stdin.take(), child, lines, errors })
+        Ok(Self { input: child.stdin.take(), child, lines, held, errors })
     }
 
     pub fn send(&mut self, message: &Value) -> Result<(), Halt> {
@@ -211,7 +250,10 @@ impl Agent {
     pub fn poll(&mut self, limit: Duration) -> Result<Option<Value>, Halt> {
         match self.lines.recv_timeout(limit) {
             // An agent can print a line that is not JSON, such as an update notice.
-            Ok(line) => Ok(serde_json::from_str(&line).ok()),
+            Ok(line) => {
+                self.held.fetch_sub(line.len() + LINE_COST, Ordering::Relaxed);
+                Ok(serde_json::from_str(&line).ok())
+            }
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => Err(self.ended()),
         }
@@ -250,8 +292,9 @@ pub fn ask_once(command: Command, messages: &[Value], find: impl Fn(&Value) -> O
     Err("The agent did not answer in time".into())
 }
 
-fn signal(group: u32, name: &str) {
-    let _ = Command::new("/bin/kill").args([name, "--", &format!("-{group}")]).stderr(Stdio::null()).status();
+/// Sends a signal to a process and to all that it started.
+pub fn signal(group: u32, name: &str) {
+    let _ = platform::command("/bin/kill").args([name, "--", &format!("-{group}")]).stderr(Stdio::null()).status();
 }
 
 /// Asks a program and its whole group to end, then forces it. The program must lead its own group.
@@ -288,6 +331,37 @@ mod tests {
         let mut agent = shell("echo update available; read line; echo \"$line\"");
         agent.send(&json!({"a": 1})).unwrap();
         assert_eq!(agent.next(&Stop::default()).unwrap(), json!({"a": 1}));
+    }
+
+    #[test]
+    fn an_agent_gets_no_key_from_the_environment() {
+        for name in ["HOME", "LC_ALL", "XDG_DATA_DIRS", "CODEX_HOME", "HTTPS_PROXY"] {
+            assert!(is_kept_by_agents(name), "{name}");
+        }
+        for name in ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK", "CLAUDECODE"] {
+            assert!(!is_kept_by_agents(name), "{name}");
+        }
+        // Cargo gives this name to each test, and no agent needs it.
+        assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
+        let mut agent = shell("printf '\"%s%s\"\\n' \"$CARGO_PKG_NAME\" \"${HOME:+home}\"");
+        assert_eq!(agent.next(&Stop::default()).unwrap(), json!("home"));
+    }
+
+    #[test]
+    fn a_program_that_writes_too_much_waits_or_ends() {
+        let mut agent = shell("head -c 17000000 /dev/zero | tr '\\0' x; sleep 60");
+        let error = agent.next(&Stop::default()).unwrap_err().reason();
+        assert!(error.contains("too long"), "{error}");
+        // 1,000,000 bytes on each line, with no end.
+        let mut agent = shell("line=$(head -c 1000000 /dev/zero | tr '\\0' 1); while :; do echo $line; done");
+        let start = Instant::now();
+        while agent.held.load(Ordering::Relaxed) <= QUEUE_LIMIT && start.elapsed() < Duration::from_secs(30) {
+            thread::sleep(TICK);
+        }
+        thread::sleep(TICK * 4);
+        let full = agent.held.load(Ordering::Relaxed);
+        assert!(full > QUEUE_LIMIT && full < QUEUE_LIMIT + 2_000_000, "{full}");
+        agent.poll(Duration::from_secs(1)).unwrap();
     }
 
     #[test]

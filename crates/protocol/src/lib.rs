@@ -395,6 +395,8 @@ pub struct Skill {
     pub on: bool,
     /// The app or the agent that it comes from. Empty for a skill of Crewdy, which the person can edit.
     pub source: String,
+    /// An app wrote it, and not the person.
+    pub from_app: bool,
 }
 
 /// An app that the person connected: one MCP server. Bots reach it only through Crewdy.
@@ -440,7 +442,8 @@ pub struct AppTool {
     pub says_read: bool,
     /// The bots that must not use it.
     pub off_for: Vec<String>,
-    /// Why it asks each time, also as "read": "delete", "message", "money", or "password". Empty when it does not.
+    /// Why it asks each time, also as "read": "delete", "message", "money", "password", or "change", where a rule can allow
+    /// one exact call. Empty when it does not.
     pub always: String,
 }
 
@@ -643,6 +646,8 @@ pub struct View {
     pub harnesses: Vec<Harness>,
     /// The speech models are installed.
     pub models: bool,
+    /// The download of the speech models, or none when it does not run and did not fail.
+    pub models_fetch: Option<ModelsFetch>,
     /// A voice print exists.
     pub voice: bool,
     /// Status, last prompt, last reply, and prompts this week.
@@ -664,6 +669,16 @@ pub struct View {
     pub proposals: Vec<Memory>,
     /// Approvals and tasks that wait for the person, in all chats.
     pub needs: usize,
+}
+
+/// How far the download of the speech models is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModelsFetch {
+    /// Bytes.
+    pub done: u64,
+    pub total: u64,
+    /// Why it stopped. Empty while it runs.
+    pub problem: String,
 }
 
 /// The newest exchanges of the open chat in a `View`, and the size of one `history_page`.

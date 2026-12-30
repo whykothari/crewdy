@@ -79,7 +79,7 @@ fn header_value(header: &str, name: &str) -> Option<String> {
 fn talk(url: &str, body: Option<(&str, String)>, local: bool) -> Result<Response> {
     let kind = body.as_ref().map(|(kind, _)| ("Content-Type".to_string(), (*kind).to_string()));
     let headers = kind.into_iter().chain([("Accept".into(), "application/json".into())]).collect();
-    let request = Request { url, headers, body: body.map(|(_, body)| body), seconds: SECONDS, public: !local };
+    let request = Request { url, headers, body: body.map(|(_, body)| body), seconds: SECONDS, public: !local, stop: None };
     web::send(&request, &mut |_| false)
 }
 
@@ -135,6 +135,12 @@ fn about_issuer(issuer: &str, local: bool) -> Result<Value> {
     Ok(about)
 }
 
+/// The browser opens this page, so an app on the web must not send the person to a page in their own network.
+fn check_page(page: &str, local: bool) -> Result<()> {
+    let address = web::check(page)?;
+    if local { Ok(()) } else { address.server().map(drop) }
+}
+
 /// Prepares a sign-in to the app at `url`. `header` is its `WWW-Authenticate` header, and `redirect` is the page on this
 /// computer where the person comes back.
 pub fn start(app: &str, url: &str, header: &str, scopes: &[String], redirect: &str) -> Result<Pending> {
@@ -169,7 +175,7 @@ pub fn start(app: &str, url: &str, header: &str, scopes: &[String], redirect: &s
         fields.push(("scope", &scope));
     }
     let page = text(&about, "authorization_endpoint");
-    web::check(&page)?;
+    check_page(&page, local)?;
     let join = if page.contains('?') { '&' } else { '?' };
     Ok(Pending {
         app: app.into(),
@@ -310,6 +316,15 @@ mod tests {
         assert!(fails(&|o| pages(o, &format!("{o}/mcp"), o, &json!({"code_challenge_methods_supported": ["plain"]}))).contains("PKCE"));
         assert!(fails(&|o| pages(o, &format!("{o}/mcp"), o, &json!({"registration_endpoint": null}))).contains("access token"));
         assert!(fails(&|o| pages(o, &format!("{o}/mcp"), o, &json!({"authorization_endpoint": "file:///x"}))).contains("http"));
+    }
+
+    #[test]
+    fn an_app_on_the_web_sends_the_person_to_no_local_page() {
+        for page in ["http://127.0.0.1:631/admin", "http://localhost/", "https://192.168.1.1/reset", "https://10.0.0.1/"] {
+            assert!(check_page(page, false).unwrap_err().to_string().contains("private network"), "{page}");
+        }
+        check_page("http://127.0.0.1:9000/authorize", true).unwrap();
+        check_page("https://1.1.1.1/authorize", false).unwrap();
     }
 
     #[test]

@@ -4,14 +4,14 @@
 use crate::db::Db;
 use crate::hash;
 use crate::mcp::Tool;
-use crate::redact::redact;
+use crate::redact::{looks_like_key, redact};
 use crate::{Result, calls, data_dir, settings};
 use crewdy_protocol::{App, AppTool};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// The name of the value that Crewdy sends as `Authorization: Bearer`.
 pub const TOKEN: &str = "Access token";
@@ -26,8 +26,12 @@ const TOOL_LIMIT: usize = 50;
 const HASH_LENGTH: usize = 6;
 const ABOUT_LIMIT: usize = 1_000;
 /// More code than this is too much to check at each start.
-const CODE_FILES: usize = 20_000;
-const CODE_BYTES: u64 = 300_000_000;
+const CODE_FILES: usize = 100_000;
+const CODE_BYTES: u64 = 1_000_000_000;
+/// What stands between the paths in one word of a command, such as `--require=./a.js`.
+const BETWEEN: [char; 14] = ['=', ' ', '\t', '\n', '"', '\'', ';', ',', '|', '&', '(', ')', '<', '>'];
+/// The ends of the names of environment variables that hold a secret.
+const KEY_NAMES: [&str; 8] = ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASS", "AUTH", "CREDENTIALS"];
 
 /// How Crewdy reaches an app. It has only the names of its secrets.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -80,13 +84,58 @@ impl Server {
         }
     }
 
-    /// A hash of the command and of the code that Crewdy can see. When it changes, the person must approve it again.
-    pub fn fingerprint(&self) -> Result<String> {
-        let mut seen = Seen { hashes: vec![hash::hex(&serde_json::to_vec(self)?)], files: 0, bytes: 0 };
+    /// A word of the command with the folders of the app in it.
+    pub fn filled(&self, text: &str, app: &str) -> String {
+        text.replace("${PLUGIN_ROOT}", &self.root).replace("${PLUGIN_DATA}", &self.data(app).display().to_string())
+    }
+
+    /// True when the address, a word of the command, or a value has a key in it. The place of an app is no secret store.
+    pub fn holds_key(&self) -> bool {
+        let page = self.url.split_once("://").map_or("", |(_, rest)| rest).split_once(['/', '?', '#']);
+        // A path on this computer can have such a part, for example a temp folder.
+        let is_path = |word: &str| word.starts_with(['/', '.', '~']);
+        page.is_some_and(|(_, page)| looks_like_key(page))
+            || self.args.iter().flat_map(|arg| arg.split('=')).any(|word| !is_path(word) && looks_like_key(word))
+            || self.env.iter().any(|(name, value)| {
+                let name = name.to_uppercase();
+                !value.is_empty() && KEY_NAMES.iter().any(|end| name.ends_with(end)) || !is_path(value) && looks_like_key(value)
+            })
+    }
+
+    /// Refuses an app from a source whose command names a file outside the app, because its fingerprint does not see that
+    /// file. The data folder of the app is fine for anything but the command.
+    pub fn stays_inside(&self, app: &str) -> Result<()> {
         if self.root.is_empty() {
-            let folder = Path::new(&self.cwd);
+            return Ok(());
+        }
+        let (root, data, folder) = (Path::new(&self.root), self.data(app), self.folder(app));
+        let known = |path: &str, with_data: bool| {
+            let path = folder.join(self.filled(path, app));
+            is_seen(root, &path) || (with_data && real(&path).starts_with(real(&data)))
+        };
+        let named = |word: &String| {
+            // An address on the web is no path. The text before it can be one.
+            let word = if word.contains("file:") { word } else { word.split("://").next().unwrap_or_default() };
+            let mut parts = word.split(BETWEEN).flat_map(|part| part.split(':')).filter(|part| part.contains('/') || *part == "..");
+            parts.any(|part| part.starts_with('~') || !known(part, true))
+        };
+        let command = &self.command;
+        if !is_seen(root, &folder) || (command.contains('/') && !known(command, false)) || self.args.iter().chain(self.env.values()).any(named) {
+            return Err("Its command uses a file outside the app, which Crewdy cannot check".into());
+        }
+        Ok(())
+    }
+
+    /// A hash of the command and of the code that Crewdy can see. When it changes, the person must approve it again.
+    /// `commit` is that of the git source, because an app can load code from another folder of its source.
+    pub fn fingerprint(&self, app: &str, commit: &str) -> Result<String> {
+        self.stays_inside(app)?;
+        let hashes = vec![hash::hex(&serde_json::to_vec(self)?), commit.into()];
+        let mut seen = Seen { hashes, files: 0, bytes: 0, root: PathBuf::from(&self.root) };
+        if self.root.is_empty() {
+            let folder = self.folder(app);
             for word in std::iter::once(&self.command).chain(&self.args).filter(|word| word.contains('/') || word.contains('.')) {
-                let path = folder.join(word);
+                let path = folder.join(self.filled(word, app));
                 if path.is_file() {
                     seen.file(&path)?;
                 }
@@ -98,7 +147,26 @@ impl Server {
     }
 }
 
+/// The path with no link and no `..` in it, also for a file that is not there.
+fn real(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| {
+        let mut above = path.parent().map(real).unwrap_or_default();
+        match path.components().next_back() {
+            Some(Component::ParentDir) => drop(above.pop()),
+            Some(part) => above.push(part),
+            None => {}
+        }
+        above
+    })
+}
+
+/// True for a place in an app that its fingerprint covers. The history of git is not in it.
+fn is_seen(root: &Path, path: &Path) -> bool {
+    real(path).strip_prefix(real(root)).is_ok_and(|inner| inner.iter().all(|part| part != ".git"))
+}
+
 struct Seen {
+    root: PathBuf,
     hashes: Vec<String>,
     files: usize,
     bytes: u64,
@@ -109,7 +177,7 @@ impl Seen {
         self.files += 1;
         self.bytes += path.metadata()?.len();
         if self.files > CODE_FILES || self.bytes > CODE_BYTES {
-            return Err("This app has too much code for Crewdy to check".into());
+            return Err("This app has more than 100,000 files or 1 GB of code, which is too much for Crewdy to check at each start".into());
         }
         self.hashes.push(format!("{} {}", path.display(), hash::hex(&std::fs::read(path)?)));
         Ok(())
@@ -121,10 +189,12 @@ impl Seen {
         for entry in entries {
             let (kind, path) = (entry.file_type()?, entry.path());
             if kind.is_symlink() {
-                // A link can go to code outside the app, which this check would not see.
                 self.hashes.push(format!("{} -> {}", path.display(), path.read_link()?.display()));
                 if path.is_file() {
                     self.file(&path)?;
+                } else if path.is_dir() && !is_seen(&self.root, &path) {
+                    // The walk sees a folder of the app at its own place, but nothing outside the app.
+                    return Err(format!("This app has a link to a folder that Crewdy cannot check: {}", path.display()).into());
                 }
             } else if kind.is_file() {
                 self.file(&path)?;
@@ -444,14 +514,71 @@ mod tests {
         std::fs::write(root.join("lib/a.js"), "one").unwrap();
         let app = Server { command: "node".into(), args: vec!["lib/a.js".into()], root: root.display().to_string(), ..Server::default() };
         let mine = Server { root: String::new(), cwd: root.display().to_string(), ..app.clone() };
-        let (first, second) = (app.fingerprint().unwrap(), mine.fingerprint().unwrap());
+        let print = |server: &Server| server.fingerprint("x", "c1").unwrap();
+        let (first, second) = (print(&app), print(&mine));
         std::fs::write(root.join("lib/.git/x"), "x").unwrap();
-        assert_eq!((app.fingerprint().unwrap(), mine.fingerprint().unwrap()), (first.clone(), second.clone()));
+        assert_eq!((print(&app), print(&mine)), (first.clone(), second.clone()));
+        assert_ne!(app.fingerprint("x", "c2").unwrap(), first);
         std::fs::write(root.join("lib/a.js"), "two").unwrap();
-        assert!(app.fingerprint().unwrap() != first && mine.fingerprint().unwrap() != second);
+        assert!(print(&app) != first && print(&mine) != second);
         let other = Server { args: vec!["lib/a.js".into(), "--all".into()], ..app.clone() };
-        assert_ne!(other.fingerprint().unwrap(), app.fingerprint().unwrap());
+        assert_ne!(print(&other), print(&app));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn code_outside_an_app_from_a_source_is_refused() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("crewdy-out-{}", std::process::id()));
+        let root = base.join("app");
+        for folder in [root.join("lib"), root.join(".git"), base.join("other")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let app = |command: &str, args: &[&str]| Server {
+            command: command.into(),
+            args: args.iter().map(ToString::to_string).collect(),
+            root: root.display().to_string(),
+            ..Server::default()
+        };
+        for (command, args) in [
+            ("node", vec!["${PLUGIN_ROOT}/lib/a.js", "lib/../b.js", "--db=${PLUGIN_DATA}/x.db", "@scope/pkg", "https://a.example/x?y=/z"]),
+            ("./lib/run", vec!["-y"]),
+        ] {
+            app(command, &args).stays_inside("x").unwrap();
+        }
+        for (command, args) in [
+            ("../../x", vec![]),
+            ("/bin/sh", vec![]),
+            ("${PLUGIN_DATA}/x", vec![]),
+            ("node", vec!["${PLUGIN_ROOT}/../../x"]),
+            ("node", vec!["--import=file:///x.js"]),
+            ("node", vec!["--require=../other/x.js"]),
+            ("node", vec![".git/x.js"]),
+            ("sh", vec!["-c", "cd .. && node x"]),
+            ("node", vec!["~/x.js"]),
+        ] {
+            assert!(app(command, &args).stays_inside("x").is_err(), "{command} {args:?}");
+        }
+        assert!(Server { env: [("NODE_PATH".into(), "../other".into())].into(), ..app("node", &[]) }.stays_inside("x").is_err());
+        symlink(root.join("lib"), root.join("again")).unwrap();
+        app("node", &[]).fingerprint("x", "").unwrap();
+        symlink(base.join("other"), root.join("out")).unwrap();
+        assert!(app("node", &[]).fingerprint("x", "").unwrap_err().to_string().contains("link to a folder"));
+        assert!(app("node", &["out/x.js"]).stays_inside("x").is_err());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_key_in_a_place_is_found() {
+        let web = |url: &str| Server { url: url.into(), ..Server::default() };
+        let local = |arg: &str| Server { command: "npx".into(), args: vec![arg.into()], ..Server::default() };
+        let named = |name: &str, value: &str| Server { env: [(name.to_string(), value.to_string())].into(), ..Server::default() };
+        assert!(web("https://a.example/s/550e8400-e29b-41d4-a716-446655440000/mcp").holds_key());
+        assert!(!web("https://my-app-9f8a7b6c5d4e3f2a1b0c.a.example/v1/mcp-server").holds_key());
+        assert!(local("--code=9f8a7b6c5d4e3f2a1b0c").holds_key());
+        assert!(!local("/tmp/9f8a7b6c5d4e3f2a1b0c/x.js").holds_key() && !local("@scope/mcp-server-2@1.2.3-beta4").holds_key());
+        assert!(named("NOTES_KEY", "abc").holds_key() && !named("MODE", "fast").holds_key() && !named("API_KEY", "").holds_key());
     }
 
     #[test]

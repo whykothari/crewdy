@@ -2,14 +2,16 @@
 //! window to the page, and only to the site that the person saw. It never goes in the chat, the activity log, an error, or a
 //! result for the bot.
 
-use super::{ASK_LIMIT, Browser, LOAD, LOGIN, key_named};
+use super::{ASK_LIMIT, Browser, LOAD, LOGIN, key_named, policy};
 use crate::api::{Crewdy, STATUS};
 use crate::fetch::Address;
+use crate::hash::sha256;
 use crate::history::{self, cut};
 use crate::platform::Sound;
+use crate::redact::MASK;
 use crate::state::{State, now};
 use crate::turns::{Job, Lane};
-use crate::{Result, audit, secrets, state_path};
+use crate::{Result, audit, new_token, secrets, state_path};
 use crewdy_protocol::Login;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -25,6 +27,43 @@ const REASON_LIMIT: usize = 200;
 const HIDE_FROM: usize = 3;
 /// The name of all saved sign-ins in the store. The ID of an app has no colon.
 const STORE: &str = "crewdy:logins";
+
+/// A typed value that no result may show. Crewdy keeps only what finds it again in a text, and not the value.
+#[derive(Clone)]
+pub(super) struct Hidden {
+    size: usize,
+    /// The sum of the bytes. It is quick to check at each place of a long page, before the hash.
+    sum: usize,
+    salt: String,
+    hash: [u8; 32],
+}
+
+impl Hidden {
+    fn new(value: &str) -> Result<Self> {
+        let salt = new_token()?;
+        Ok(Self { size: value.len(), sum: value.bytes().map(usize::from).sum(), hash: sha256(format!("{salt}{value}").as_bytes()), salt })
+    }
+
+    /// The text with the mask in each place of the value.
+    pub(super) fn mask(&self, text: &str) -> String {
+        let bytes = text.as_bytes();
+        let sum_at = |at: usize| bytes.iter().skip(at).take(self.size).copied().map(usize::from).sum::<usize>();
+        let (mut out, mut from, mut at, mut sum) = (String::new(), 0, 0, sum_at(0));
+        while at + self.size <= bytes.len() {
+            let found = (sum == self.sum).then(|| text.get(at..at + self.size)).flatten().filter(|part| sha256(format!("{}{part}", self.salt).as_bytes()) == self.hash);
+            if found.is_some() {
+                out += &text[from..at];
+                out += MASK;
+                at += self.size;
+                (from, sum) = (at, sum_at(at));
+            } else {
+                sum = sum + bytes.get(at + self.size).copied().map_or(0, usize::from) - usize::from(bytes[at]);
+                at += 1;
+            }
+        }
+        out + &text[from..]
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum End {
@@ -148,9 +187,11 @@ impl Browser {
             // A name that is too short to hide is no secret, and a password always is.
             let mut seen = self.seen();
             let secrets = [password, code].into_iter().filter(|value| !value.is_empty()).chain([user].into_iter().filter(|value| value.chars().count() > HIDE_FROM));
-            seen.secrets.extend(secrets.map(String::from));
-            seen.secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-            seen.secrets.dedup();
+            for secret in secrets {
+                seen.hidden.extend([Hidden::new(secret)?, Hidden::new(&policy::escape(secret))?]);
+            }
+            // A short value can be a part of a longer one.
+            seen.hidden.sort_by_key(|hidden| std::cmp::Reverse(hidden.size));
         }
         let done = self.ask_page("sign", &json!({"origin": site, "user": user, "password": password, "code": code}));
         match done.as_ref().ok().and_then(Value::as_str) {
@@ -255,6 +296,13 @@ mod tests {
 
     fn login(site: &str) -> Login {
         Login { site: site.into(), user: true, password: true, ..Login::default() }
+    }
+
+    #[test]
+    fn a_typed_value_is_hidden_and_not_kept() {
+        let hidden = Hidden::new("wint€r").unwrap();
+        assert_eq!(hidden.mask("wint€r, a wint€rwint€r and €retniw wint€"), format!("{MASK}, a {MASK}{MASK} and €retniw wint€"));
+        assert_eq!((hidden.mask(""), hidden.mask("win"), hidden.mask("€€ wint€r")), (String::new(), "win".into(), format!("€€ {MASK}")));
     }
 
     #[test]

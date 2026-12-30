@@ -15,12 +15,12 @@ use crate::approvals::{self, Ask};
 use crate::fetch::Address;
 use crate::harness::{find_program, testing};
 use crate::history::cut;
-use crate::redact::MASK;
 use crate::sandbox::{self, Walls};
 use crate::state::State;
 use crate::turns::Job;
 use crate::{Result, audit, bot_dir, only_mine, state_path};
 use crewdy_protocol::Computer;
+use login::Hidden;
 use pipe::Pipe;
 use policy::Element;
 use proxy::Proxy;
@@ -47,6 +47,8 @@ const REACT: Duration = Duration::from_millis(400);
 const TICK: Duration = Duration::from_millis(50);
 /// A browser that nobody used for this long closes.
 const IDLE: Duration = Duration::from_secs(10 * 60);
+/// The most browsers that run at one time, because each one takes much memory.
+const OPEN_LIMIT: usize = 3;
 /// The part of a page that one read gives.
 const TEXT_LIMIT: usize = 12_000;
 const URL_LIMIT: usize = 2_000;
@@ -116,7 +118,7 @@ struct Seen {
     /// A new tab that a page wants. It opens in the one tab.
     popup: Option<String>,
     /// What the person typed to sign in. No result has it.
-    secrets: Vec<String>,
+    hidden: Vec<Hidden>,
     used: Instant,
 }
 
@@ -138,6 +140,8 @@ struct Ears {
 #[derive(Default)]
 pub struct Browsers {
     open: Mutex<HashMap<String, Arc<Browser>>>,
+    /// Held while a browser starts, so two calls at once start one browser each and stay under the limit.
+    starting: Mutex<()>,
     proxy: Mutex<Option<Arc<Proxy>>>,
 }
 
@@ -159,6 +163,25 @@ impl Browsers {
         if let Some(browser) = browser {
             browser.pipe.close();
         }
+    }
+
+    /// Closes the browser that nobody used for the longest time when no more can open. One that the person controls, that
+    /// works in a call, or that waits for a sign-in stays.
+    fn make_room(&self, signs_in: &[String]) -> Result<()> {
+        let mut open = self.open.lock().unwrap();
+        open.retain(|_, browser| browser.pipe.is_open());
+        if open.len() < OPEN_LIMIT {
+            return Ok(());
+        }
+        let free = |(bot, browser): &(&String, &Arc<Browser>)| !signs_in.contains(bot) && !browser.seen().control && browser.busy.try_lock().is_ok();
+        let oldest = open.iter().filter(free).min_by_key(|(_, browser)| browser.seen().used).map(|(bot, _)| bot.clone());
+        let bot = oldest.ok_or_else(|| format!("The browsers of {OPEN_LIMIT} other bots work now, and no more can open. Try again in a minute."))?;
+        let browser = open.remove(&bot);
+        drop(open);
+        if let Some(browser) = browser {
+            browser.pipe.close();
+        }
+        Ok(())
     }
 
     pub fn close_idle(&self) {
@@ -282,8 +305,8 @@ impl Browser {
 
     /// Hides what the person typed to sign in, also as a page address writes it.
     fn hide(&self, text: &str) -> String {
-        let secrets = self.seen().secrets.clone();
-        secrets.iter().fold(text.to_string(), |text, secret| text.replace(secret, MASK).replace(&policy::escape(secret), MASK))
+        let hidden = self.seen().hidden.clone();
+        hidden.iter().fold(text.to_string(), |text, hidden| hidden.mask(&text))
     }
 }
 
@@ -324,9 +347,14 @@ impl Crewdy {
         if let Some(browser) = self.browsers.get(bot) {
             return Ok(browser);
         }
+        let _starting = self.browsers.starting.lock().unwrap();
+        if let Some(browser) = self.browsers.get(bot) {
+            return Ok(browser);
+        }
         self.browsers.close(bot);
         State::load(&state_path())?.bot(bot).ok_or("This bot is not in your crew")?;
         let (_, program) = installed().ok_or_else(|| format!("No browser is on this computer that bots can use. {INSTALL}"))?;
+        self.browsers.make_room(&self.logins.list().into_iter().map(|login| login.bot).collect::<Vec<_>>())?;
         let proxy = self.browsers.proxy(self.host.opens_local_pages())?;
         let profile = bot_dir(bot).join(FOLDER);
         std::fs::create_dir_all(&profile)?;
@@ -341,7 +369,7 @@ impl Crewdy {
             blocked: None,
             said: Vec::new(),
             popup: None,
-            secrets: Vec::new(),
+            hidden: Vec::new(),
             used: Instant::now(),
         }));
         let options = options(&profile, proxy.port);

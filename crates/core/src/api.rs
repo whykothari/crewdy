@@ -22,7 +22,7 @@ use crate::{
     routines, sandbox, settings, setup, skills, state_path, tasks,
 };
 use crewdy_protocol::{
-    About, Approval, Apps, BotView, CHANGED, Chat, Exchange, Harness, ImportBot, LINES, Memory, Routine, Sandbox, Settings, Skill, TRAINING, View,
+    About, Approval, Apps, BotView, CHANGED, Chat, Exchange, Harness, ImportBot, LINES, Memory, ModelsFetch, Routine, Sandbox, Settings, Skill, TRAINING, View,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -40,6 +40,8 @@ pub const REPLY: usize = 2;
 pub const WEEK: usize = 3;
 /// How often a paused Crewdy checks whether it must open the microphone again.
 const MIC_IDLE: Duration = Duration::from_millis(200);
+/// How often Crewdy looks whether the speech models came.
+const MODELS_CHECK: Duration = Duration::from_secs(1);
 /// Deleting a bot waits this long for its agent to end.
 const STOP_WAIT: Duration = Duration::from_secs(5);
 const STOP_CHECK: Duration = Duration::from_millis(50);
@@ -57,14 +59,7 @@ const TASK_PROMPT: &str = "Learn this task. When I ask for it by name later, do 
 const IMAGE_LIMIT: usize = 2 * 1024 * 1024;
 const PNG_START: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// Support links. Replace them when the Crewdy site is live.
-const LINKS: [(&str, &str); 3] = [
-    ("help", "https://crewdy.example/help"),
-    (
-        "feedback",
-        "mailto:feedback@example.com?subject=Crewdy%20feedback",
-    ),
-    ("privacy", "https://crewdy.example/privacy"),
-];
+const LINKS: [(&str, &str); 2] = [("help", "https://crewdy.example/help"), ("privacy", "https://crewdy.example/privacy")];
 
 /// What the place that runs Crewdy does for it. The desktop app is one host. The test server is another, which
 /// plays no sound, says nothing aloud, and keeps the clipboard in memory.
@@ -163,6 +158,7 @@ pub struct Crewdy {
     pub(crate) talks: Mutex<Talks>,
     /// The chat that can be answered now with no wake name.
     answering: Mutex<Option<String>>,
+    pub(crate) models_fetch: Mutex<Option<ModelsFetch>>,
 }
 
 pub fn listen_label(listening: bool) -> &'static str {
@@ -326,6 +322,7 @@ impl Crewdy {
             spoken: Mutex::default(),
             talks: Mutex::default(),
             answering: Mutex::default(),
+            models_fetch: Mutex::default(),
         }));
         if interrupted > 0 {
             crewdy.host.notify("Crewdy", "A bot was interrupted. Open its chat to try again.");
@@ -605,6 +602,7 @@ impl Crewdy {
                 done()
             }
             "open_url" => self.open_url(&arg::<String>(args, "url")?).and_then(|()| done()),
+            "fetch_models" => self.fetch_models().and_then(|()| done()),
             "pick_folder" => Ok(json!(self.host.pick_folder()?)),
             "copy_text" => self.host.copy(arg(args, "text")?).and_then(|()| done()),
             "speak_text" => {
@@ -763,6 +761,7 @@ impl Crewdy {
             colors: mascot::COLORS.map(|(name, hex)| (name.into(), hex.into())).into(),
             harnesses: self.agents(),
             models: Engine::models_installed(&models_dir()),
+            models_fetch: self.models_fetch.lock().unwrap().clone(),
             voice: !state.voice.is_empty(),
             lines: self.lines(),
             history,
@@ -1339,8 +1338,14 @@ impl Crewdy {
         self.listening() || self.training.lock().unwrap().is_some()
     }
 
-    /// The microphone loop of the desktop app. It returns only on an error.
+    /// The microphone loop of the desktop app. It waits for the speech models, and returns only on an error.
     pub fn listen(&'static self) -> Result<()> {
+        if !Engine::models_installed(&models_dir()) {
+            self.show(STATUS, "Get the speech models in the Setup Checklist".into());
+            while !Engine::models_installed(&models_dir()) {
+                thread::sleep(MODELS_CHECK);
+            }
+        }
         let engine = Engine::load(&models_dir())?;
         let rate = platform::mic_rate()?;
         let _ = self.rate.set(rate);

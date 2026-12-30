@@ -1044,7 +1044,6 @@ button { cursor: default; }
 /* Add Bot: the name ideas sit under the name field, and an error shows between them. */
 .name-ideas.start { justify-content: flex-start; max-width: none; margin-top: 8px; }
 .field-error { margin-top: 6px; color: var(--wait); font-size: 12px; }
-.setup-list { margin-top: 14px; }
 
 .settings { display: grid; grid-template-columns: 160px minmax(0, 1fr); min-height: 460px; }
 .settings-nav { display: flex; flex-direction: column; gap: 2px; padding: 16px 10px; border-right: 1px solid var(--line); background: var(--sidebar); border-radius: 12px 0 0 12px; }

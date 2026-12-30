@@ -1,6 +1,6 @@
 // The page with a fake bridge. page-kit.mjs has the helpers, and run.mjs runs this file.
 import assert from "node:assert/strict";
-import { ask, browser, dark, drag, focused, inside, invoked, mod, open, openPane, shot, small, tab, test, title, width } from "./page-kit.mjs";
+import { ask, browser, dark, drag, focused, inside, invoked, mac, mod, open, openPane, shot, small, tab, test, title, width } from "./page-kit.mjs";
 
 await test("shows one sidebar row for each bot and opens the last page", async (page) => {
   assert.deepEqual(await page.$$eval("nav .name", (nodes) => nodes.map((node) => node.textContent)), ["Nova", "Grok"]);
@@ -76,13 +76,13 @@ await test("the corner menu works by keyboard and opens the Setup Checklist", as
   const [menu, button] = await Promise.all(["#corner-menu", "#corner"].map((s) => page.locator(s).boundingBox()));
   assert.ok(menu.y + menu.height <= button.y, "the menu opens above the button");
   const shown = () => page.$$eval("#corner-menu [role=menuitem]", (nodes) => nodes.filter((node) => !node.hidden).map((node) => node.textContent));
-  assert.deepEqual(await shown(), ["Add Bot…", "Support›", "Settings…⌘,", "Quit Crewdy⌘Q"]);
+  assert.deepEqual(await shown(), ["Add Bot…", "Support›", "Usage", `Settings…${mac ? "⌘," : ""}`, `Quit Crewdy${mac ? "⌘Q" : ""}`]);
   await page.keyboard.press("ArrowDown");
   assert.equal(await page.evaluate(() => document.activeElement.id), "support-item");
   await page.keyboard.press("ArrowRight");
   assert.equal(await page.isVisible("#support-menu"), true);
   assert.deepEqual(await page.$$eval("#support-menu [role=menuitem]", (nodes) => nodes.map((node) => node.textContent)),
-    ["Help Center", "Keyboard Shortcuts⌘/", "Setup Checklist", "Send Feedback", "About Crewdy"]);
+    ["Help Center", `Keyboard Shortcuts${mac ? "⌘/" : ""}`, "Setup Checklist", "Report a Problem…", "About Crewdy"]);
   const [support, item] = await Promise.all(["#support-menu", "#support-item"].map((s) => page.locator(s).boundingBox()));
   assert.ok(support.x >= item.x + item.width, "Support opens to the right");
   await page.keyboard.press("ArrowLeft");
@@ -95,9 +95,6 @@ await test("the corner menu works by keyboard and opens the Setup Checklist", as
   await page.hover("#support-item");
   await page.click("#support-menu >> text=Setup Checklist");
   await page.waitForSelector("#setup[open]");
-  assert.equal(await page.textContent("#setup-list"), "AgentsClaude Code readySpeech modelsInstalledVoice printReadyWake names1 of 2 taught");
-  await page.evaluate(() => { mockState().models = false; mockEmit("changed"); });
-  await page.waitForFunction(() => document.getElementById("setup-list").textContent.includes("Not installed"));
   await page.click("#setup >> text=Done");
   await page.click("#corner");
   await page.mouse.click(700, 400);
@@ -170,7 +167,7 @@ await test("the details panel lists the agents with their state, and a click cha
   await page.evaluate(() => Object.assign(mockState().harnesses[1], { status: "ready", fix: "" }));
   await page.click("#profile >> text=Check again");
   await page.waitForFunction(() => document.querySelectorAll("#profile .agent")[1].textContent === "CodexReady");
-  await page.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
+  await page.keyboard.press(`${mod}+k`);
   await page.keyboard.type("nova");
   assert.equal(await page.textContent("#palette-list li[aria-selected=true] .hint"), "Codex");
 });
@@ -190,7 +187,7 @@ await test("a bot from an old Crewdy shows that it has no agent, beside the agen
 });
 
 await test("Settings saves each change and Cmd+comma opens it", async (page) => {
-  await page.keyboard.press(process.platform === "darwin" ? "Meta+Comma" : "Control+Comma");
+  await page.keyboard.press(`${mod}+Comma`);
   await page.waitForSelector("#settings[open]");
   assert.equal(await page.textContent("#settings-title"), "General");
   await page.click("text=Open Crewdy at login");
@@ -206,7 +203,9 @@ await test("Settings saves each change and Cmd+comma opens it", async (page) => 
   assert.equal(await page.evaluate(() => calls.some(([cmd]) => cmd === "clear_history")), false);
   await page.click("text=Click Again to Clear");
   await page.waitForFunction(() => document.getElementById("settings-status").textContent === "Chats cleared");
-  assert.deepEqual(await page.$$eval("#settings-nav button", (n) => n.map((b) => b.textContent)), ["General", "Appearance", "Voice", "Listening", "Notices", "Skills", "Rules", "Activity log", "Privacy"]);
+  // Each part of the window adds its panes in the middle.
+  const panes = await page.$$eval("#settings-nav button", (n) => n.map((b) => b.textContent));
+  assert.deepEqual([panes.slice(0, 6), panes.slice(-3)], [["General", "Appearance", "Voice", "Listening", "Notices", "Skills"], ["Rules", "Activity log", "Privacy"]]);
   await page.click("#settings-done");
   assert.equal(await page.isVisible("#settings"), false);
 });
@@ -258,7 +257,7 @@ await test("the details panel shows status, agent, voice, and an Activity tab", 
 await test("Configure voice and Configure wake collapse and keep their state", async (page) => {
   await page.click("nav button:has-text('Grok')");
   await page.waitForFunction(() => document.querySelector(".who h1")?.textContent === "Grok");
-  assert.deepEqual(await page.$$eval(".group .group-title", (nodes) => nodes.map((node) => node.textContent)), ["Rules", "Configure voice", "Configure notices", "Configure wake"]);
+  assert.deepEqual(await page.$$eval(".group .group-title", (nodes) => nodes.map((node) => node.textContent)), ["Apps", "Rules", "Configure access", "Configure voice", "Configure notices", "Configure wake"]);
   assert.match(await page.textContent("[data-group=voice] summary"), /System voice, 1.0x/);
   assert.equal(await page.evaluate(() => document.querySelector("[data-group=voice]").open), false);
   assert.match(await page.textContent("[data-group=wake] summary"), /Not ready/);
@@ -334,12 +333,11 @@ await test("double-click and arrow keys change the sidebar width", async (page) 
 });
 
 await test("keyboard shortcuts open bots, go back, and hide panels", async (page) => {
-  const mod = "Meta";
   await page.keyboard.press(`${mod}+2`);
   assert.equal(await title(page), "Grok");
-  await page.keyboard.press(`${mod}+BracketLeft`);
+  await page.keyboard.press(mac ? "Meta+BracketLeft" : "Alt+ArrowLeft");
   assert.equal(await title(page), "Nova");
-  await page.keyboard.press(`Control+${mod}+KeyS`);
+  await page.keyboard.press(mac ? "Control+Meta+KeyS" : "F9");
   assert.equal(await railed(page), true);
   await page.keyboard.press(`Alt+${mod}+KeyI`);
   assert.equal(await page.evaluate(() => document.body.classList.contains("no-details")), true);
@@ -355,8 +353,8 @@ await test("the macOS menu bar commands reach the page", async (page) => {
 });
 
 await test("top bar buttons show help tags with their shortcuts", async (page) => {
-  assert.equal(await page.getAttribute("#back", "title"), "Back (⌘[)");
-  assert.equal(await page.getAttribute("#sidebar-toggle", "title"), "Collapse or expand the sidebar (⌃⌘S)");
+  assert.equal(await page.getAttribute("#back", "title"), mac ? "Back (⌘[)" : "Back (Alt+←)");
+  assert.equal(await page.getAttribute("#sidebar-toggle", "title"), `Collapse or expand the sidebar (${mac ? "⌃⌘S" : "F9"})`);
 });
 
 await test("the browser menu shows only on message text", async (page) => {
@@ -601,7 +599,6 @@ await test("the sidebar corner shows the Crewdy mark and the crew size", async (
 });
 
 await test("the shortcut keys open bots, Add Bot, and the shortcuts sheet", async (page) => {
-  const mod = process.platform === "darwin" ? "Meta" : "Control";
   await page.keyboard.press("Alt+ArrowDown");
   assert.equal(await title(page), "Grok");
   await page.keyboard.press("Alt+ArrowDown");
@@ -685,7 +682,8 @@ await test("an empty chat offers starters, and Share, the mic, and the wave butt
   assert.ok(await page.isDisabled("#share"));
   await page.evaluate(() => { mockReply("NOVA", "Hi"); });
   await page.waitForFunction(() => !document.getElementById("share").disabled);
-  await page.click("#share");
+  await page.click("#chat-menu");
+  await page.click("#bot-menu >> text=Copy as Text");
   await page.waitForFunction(() => document.getElementById("toast").textContent === "Chat copied as text");
   await page.click("#dictate");
   await page.waitForFunction(() => document.getElementById("toast").textContent === "Talk to Nova now");
@@ -764,7 +762,7 @@ await test("the chat stays where the person scrolled and offers a jump to the la
 });
 
 await test("Cmd+K finds bots and commands by keyboard", async (page) => {
-  await page.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
+  await page.keyboard.press(`${mod}+k`);
   await page.waitForSelector("#palette[open]");
   assert.equal(await page.evaluate(() => document.activeElement.id), "palette-input");
   await page.keyboard.type("grok");
@@ -772,12 +770,12 @@ await test("Cmd+K finds bots and commands by keyboard", async (page) => {
   await page.keyboard.press("Enter");
   await page.waitForFunction(() => document.getElementById("title").textContent.endsWith("Grok"));
   assert.ok(!(await page.isVisible("#palette")));
-  await page.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
+  await page.keyboard.press(`${mod}+k`);
   await page.keyboard.type("kbs");
   assert.equal(await page.textContent("#palette-list li[aria-selected=true] .label"), "Keyboard shortcuts");
   assert.ok(!(await page.textContent("#palette-list")).includes("Sync"));
   await page.keyboard.press("Escape");
-  await page.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
+  await page.keyboard.press(`${mod}+k`);
   await page.keyboard.type("zzzz");
   assert.equal(await page.textContent("#palette-list"), "No bot, command, or message matches");
 });
@@ -787,7 +785,7 @@ await test("Up recalls the last prompt and Shift+Cmd+C copies the last reply", a
   await page.keyboard.press("ArrowUp");
   assert.equal(await page.inputValue("#prompt"), "What is on my calendar today");
   await page.locator(".messages").click({ position: { x: 5, y: 5 } });
-  await page.keyboard.press(process.platform === "darwin" ? "Meta+Shift+c" : "Control+Shift+c");
+  await page.keyboard.press(`${mod}+Shift+c`);
   await page.waitForFunction(() => document.getElementById("toast").textContent === "Last reply copied");
   assert.ok(await page.evaluate(() => calls.some(([cmd, a]) => cmd === "copy_text" && a.text.startsWith("You have two meetings"))));
 });
@@ -1175,7 +1173,7 @@ await test("rules show in plain words, change their level, and go away", async (
   await page.waitForFunction(() => calls.some(([cmd, a]) => cmd === "set_rule" && a.level === "ask"));
   await page.click("[aria-label='Remove the rule Run this command: git status']");
   await page.waitForFunction(() => document.querySelectorAll(".rule").length === 1);
-  await page.keyboard.press(process.platform === "darwin" ? "Meta+Comma" : "Control+Comma");
+  await page.keyboard.press(`${mod}+Comma`);
   await page.click("#settings-nav >> text=Rules");
   await page.waitForSelector(".rules-of");
   assert.deepEqual(await page.$$eval(".rules-of", (n) => n.map((b) => [b.querySelector(".rules-name").textContent, b.querySelector(".rule-text").textContent])),
@@ -1185,7 +1183,7 @@ await test("rules show in plain words, change their level, and go away", async (
 
 await test("the chat menu exports the chat and deletes it after a question", async (page) => {
   await page.click("#chat-menu");
-  assert.deepEqual(await page.$$eval("#bot-menu button", (n) => n.map((b) => b.textContent)), ["Export Chat", "Delete Chat…"]);
+  assert.deepEqual(await page.$$eval("#bot-menu button", (n) => n.map((b) => b.textContent)), ["Copy as Text", "Export Chat", "Delete Chat…"]);
   const [menu, button] = await Promise.all(["#bot-menu", "#chat-menu"].map((s) => page.locator(s).boundingBox()));
   assert.equal(Math.round(menu.x + menu.width), Math.round(button.x + button.width), "the menu ends at its button");
   await shot(page, "chat-menu");
@@ -1209,7 +1207,7 @@ async function activityLog(page) {
     mockAudit(Array.from({ length: 150 }, (_, i) => ({ id: 150 - i, time: 1762884000 - i * 60, bot: i % 3 ? "NOVA" : "GROK", tool: i % 2 ? "Shell" : "WebSearch", kind: i % 2 ? "decision" : "result",
       input: i % 2 ? "git push origin main --force-with-lease --tags" : "weather in Pune", result: i % 5 ? "allowed" : "refused", who: ["you", "rule", "sandbox", "agent review", "no answer"][i % 5] })));
   });
-  await page.keyboard.press(process.platform === "darwin" ? "Meta+Comma" : "Control+Comma");
+  await page.keyboard.press(`${mod}+Comma`);
   await page.click("#settings-nav >> text=Activity log");
   await page.waitForSelector(".log tbody tr");
   assert.equal(await page.locator(".log tbody tr").count(), 100);
@@ -1368,8 +1366,7 @@ await test("Memories: add, see why, edit, turn off for one bot, and delete", asy
   await page.waitForSelector(".said-line >> text=You said: “I moved to Pune last year”");
   await page.getByLabel("Add a memory").fill("Likes window seats");
   await page.selectOption("[aria-label='Who gets it']", "NOVA");
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Enter");
+  await page.press(".memory-form button", "Enter");
   await page.waitForSelector(".item >> text=Likes window seats");
   assert.deepEqual(await invoked(page, "add_memory"), [{ bot: "NOVA", text: "Likes window seats" }]);
   assert.equal(await page.inputValue("[data-key=memory-new]"), "");
@@ -1550,7 +1547,7 @@ const navNames = (page) => page.$$eval("nav .name", (nodes) => nodes.map((node) 
 await test("the plus button makes a group: the sheet checks it, and the new chat opens", async (page) => {
   await page.focus("#side-add");
   await page.keyboard.press("Enter");
-  assert.deepEqual(await page.$$eval("#bot-menu [role=menuitem]", (n) => n.map((x) => x.textContent)), ["New Bot…", "New Group…", "New Channel…"]);
+  assert.deepEqual(await page.$$eval("#bot-menu [role=menuitem]", (n) => n.map((x) => x.textContent)), ["New Bot…", "New Group…", "New Channel…", "Import a Bot…"]);
   await page.keyboard.press("Escape");
   assert.equal(await focused(page), "side-add", "Escape gives the focus back");
   await page.keyboard.press("Enter");

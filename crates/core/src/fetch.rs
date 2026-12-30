@@ -1,10 +1,10 @@
 //! Reads a public web page for a tracker, with the system's `curl`. A page address can come from a bot, so Crewdy
 //! checks the address behind each name, also after each redirect, and refuses this computer and private networks.
 
-use crate::Result;
+use crate::{Result, platform};
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 const REDIRECTS: usize = 5;
 const SECONDS: &str = "20";
@@ -132,7 +132,7 @@ fn read(mut stream: impl Read, limit: u64) -> Result<Vec<u8>> {
 fn get(address: &Address) -> Result<(u16, String, String)> {
     let server = address.server()?;
     let ip = if server.is_ipv6() { format!("[{}]", server.ip()) } else { server.ip().to_string() };
-    let mut curl = Command::new("curl")
+    let mut curl = platform::command("curl")
         // -q ignores the person's own curl settings, which could add a proxy or a sign-in.
         .args(["-q", "--silent", "--show-error", "--compressed", "--globoff", "--noproxy", "*", "--proto", "=http,https"])
         .args(["--max-time", SECONDS, "--max-filesize", BYTES, "--user-agent", "Mozilla/5.0 (compatible; Crewdy)"])

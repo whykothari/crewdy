@@ -41,6 +41,7 @@ Wake words, speech-to-text, and voice match run on your computer. Crewdy keeps a
 
 - **A crew of named bots.** Each bot has its own name, wake word, avatar, voice, and chat history.
 - **Wake words with no training data.** Type a name, then say it 5 times. Crewdy builds the wake word from the name.
+- **Talk back and forth.** After a bot speaks, answer it with no name for a few seconds. Speak while it reads aloud, and it stops.
 - **Voice match.** Crewdy sends a spoken prompt only when the voice is yours.
 - **On-device speech.** Wake words, speech-to-text, and voice match use local models. No audio leaves your computer.
 - **Low CPU in a quiet room.** A small voice detector runs first, and the wake word model runs only when someone talks.
@@ -58,7 +59,12 @@ Wake words, speech-to-text, and voice match run on your computer. Crewdy keeps a
 - **Your own setup.** Bots can use the skills, memory files, and MCP servers that you already have in Claude Code or Codex. This is off until you turn it on.
 - **Bots for other agents.** Ask a bot a question from Claude Code or another agent on your computer. You choose the bots it can reach.
 - **Quiet hours.** Bots make no sound at night, and you set how much they may say aloud before you ask.
+- **Limits for commands.** Strict, Standard, or Open says which folders and web sites the commands of a bot can reach. Common places for keys and passwords stay closed.
+- **A browser for each bot.** A bot opens a web page, reads it, and uses it, in a browser apart from yours. You see the page live and can take the control. You type a password in a box that the bot never sees.
 - **You approve risky actions.** A bot asks before it deletes, sends, pays, reads a password file, or leaves its sandbox. Allow it once, always allow that exact command, or refuse.
+- **Setup Checklist and Usage.** Crewdy tests each part of your setup and says how to fix it. One card for each provider shows what is left of your plan.
+- **Bring your bots.** Import assistants from Claude, Codex, Gemini, Grok Bot, or pasted text. You check each one before it joins the crew.
+- **Share a chat.** Save a chat as one web page with no script. Crewdy shows the private details in it first, and hides the ones that you choose.
 - **A full history.** Search each chat, see each tool that a bot used, and read the activity log.
 - **Local only.** The app talks to its window over one WebSocket on 127.0.0.1, with a new token at each start.
 
@@ -155,6 +161,8 @@ cargo run -p crewdy -- add Nova
 
 Say the name of the bot, then your prompt. Stop talking to send it. To stop a prompt, end it with "cancel". You can also type a prompt in the chat of the bot.
 
+After a bot speaks, a soft tone says that it listens. Answer it with no name. Say "thanks" or "stop" to end the talk. Change the time to answer in Settings, or turn it off. Voice match does not check these answers, but a spoken yes to a risky action always needs the name of the bot and your voice.
+
 ### Put bots in a group
 
 Click the plus button, then New Group. A prompt with no `@name` goes to the lead bot. A channel is the same for one subject, with a purpose that each bot in it knows.
@@ -162,6 +170,12 @@ Click the plus button, then New Group. A prompt with no `@name` goes to the lead
 ### Watch a web page
 
 Ask a bot: "Watch this page each hour, and tell me when the price is under 300 dollars". You see the address, the schedule, and what it looks for, and say yes. Crewdy reads the page itself and starts the bot only when the text changes.
+
+### Let a bot use a web site
+
+Ask a bot: "Open example.com and tell me what it says". The bot needs Google Chrome, Chromium, Microsoft Edge, or Brave on your computer. It gets its own copy with no sign-ins of yours. A site that is not on the list of the bot asks you first, and so does each click that can send, buy, delete, or change something.
+
+When a site needs a password, the bot asks you to sign in. Check the site in the box, then type. The password goes to that site only. You can keep it in the Keychain, or in the Secret Service on Linux, and each later use still needs your click. To use the page yourself, open Computer in the details of the bot and click Take control.
 
 ### Connect an app
 
@@ -172,6 +186,14 @@ An app source is a folder or a Git repository with apps in the open [Agent Plugi
 ### Ask a bot from another agent
 
 Open Settings, then Outside agents. Add an agent, choose its bots, and copy the setup line that Crewdy shows. The agent then has the tools `list_bots`, `ask_bot`, and `bot_status`. It never speaks for you: an action that needs a yes still asks you in Crewdy. `codex exec` cannot ask you anything, so there Codex can only look at your bots.
+
+### Bring bots from another app
+
+Open the menu, then Import. Give an export file or paste the text. Crewdy reads the formats that it knows by itself. For other text, the agent that you choose finds the bots, with no tools. Check the bots, their facts, and their routines, then import them. Imported routines stay off until you turn them on.
+
+### Report a problem
+
+Choose Report a Problem in the menu. You see the exact text first, and it holds no prompts, replies, or files. Crewdy then opens a new issue in your browser. Reports are public, and you submit it there.
 
 ## Your data
 
@@ -185,6 +207,7 @@ Crewdy keeps all data on your computer, in one folder:
 | `state.json` | Bots, wake words, voice print, primary bot, and sidebar flags |
 | `crewdy.db` | The chats, the tools that bots used, the memories, the routines, the groups, the tasks, the pages, the skills, the apps, the outside agents, the rules, and the activity log |
 | `bots/<id>/` | The instructions of a bot, and `files/`, the folder where it works |
+| `bots/<id>/browser/` | The browser of a bot: its cookies, history, and the accounts it is signed in to. Reset in the Computer section deletes it |
 | `skills/<name>/SKILL.md` | Skills that you put there yourself. Crewdy finds them, and they stay off until you turn them on |
 | `app-sources/` | A copy of each app source that is a Git repository |
 | `plugin-data/<name>/` | The files that a local app keeps |
@@ -194,7 +217,7 @@ Crewdy keeps all data on your computer, in one folder:
 
 Crewdy hides passwords and keys before it saves a chat. Only your user account can open the chats. The agent that you choose for a bot sends its prompts to the company behind that agent.
 
-The keys and sign-in tokens of your apps are in the macOS Keychain, or in the Secret Service on Linux. No agent gets them.
+The keys and sign-in tokens of your apps, and the site passwords that you choose to keep, are in the macOS Keychain, or in the Secret Service on Linux. No agent gets them.
 
 Crewdy saves no audio. The voice print is a list of numbers, not a recording.
 
@@ -271,7 +294,7 @@ A Linux build check on Debian in Docker, to find Linux build errors from a Mac. 
 ## Roadmap
 
 - An agent for Grok Build.
-- Packages for Linux: AppImage, `.deb`, and `.rpm`.
+- Signed releases with updates.
 - Remote access, with its own sign-in first.
 
 ## Contributing
