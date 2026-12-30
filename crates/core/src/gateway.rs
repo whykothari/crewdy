@@ -62,7 +62,9 @@ impl Gateway {
 
     /// Ends the access of a turn.
     pub fn close(&self, access: &Access) {
-        self.turns.lock().unwrap().remove(&access.token);
+        if let Some(job) = self.turns.lock().unwrap().remove(&access.token) {
+            self.who.lock().unwrap().retain(|(turn, _), _| *turn != job.turn);
+        }
     }
 
     /// The decision about the call of a gateway tool that just ended.
