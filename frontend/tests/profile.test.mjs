@@ -1,7 +1,7 @@
 // Profiles the Crewdy page with the Chrome DevTools Protocol, and checks speed and memory budgets.
 // Run: ./scripts/test-ui.sh. Set SHOTS to a folder to keep the trace and CPU profile for the DevTools Performance panel.
 import { createRequire } from "node:module";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import path from "node:path";
 import assert from "node:assert/strict";
@@ -13,7 +13,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
 const pageUrl = pathToFileURL(path.join(root, "frontend/src/index.html")).href;
 const appJs = pathToFileURL(path.join(root, "frontend/src/app.js")).href;
-const mock = readFileSync(path.join(here, "mock.js"), "utf8");
+// The same fakes as in page-kit.mjs.
+const mock = ["mock.js", ...readdirSync(here).filter((name) => /^mock-.+\.js$/.test(name)).sort()]
+  .map((name) => readFileSync(path.join(here, name), "utf8")).join("\n");
 const out = process.env.SHOTS;
 // A 4 times slower CPU stands in for an older laptop.
 const SLOW_CPU = 4;
@@ -109,7 +111,13 @@ for (const [place, button] of Object.entries(PLACES)) {
     await page.clock.runFor(3000);
     const views = () => page.evaluate(() => calls.filter(([cmd]) => cmd === "view").length);
     const firstViews = await views();
-    const before = await metrics(cdp);
+    // A slow computer can still draw the last change of the click.
+    let before = await metrics(cdp);
+    for (let last; last?.LayoutCount !== before.LayoutCount || last.RecalcStyleCount !== before.RecalcStyleCount;) {
+      last = before;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      before = await metrics(cdp);
+    }
     await page.clock.runFor(30000);
     const change = delta(before, await metrics(cdp), ["LayoutCount", "RecalcStyleCount", "ScriptDuration"]);
     report.push([`Idle on ${place}, 10 refreshes`, change]);
