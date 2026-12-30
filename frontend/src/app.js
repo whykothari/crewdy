@@ -603,9 +603,10 @@ function alwaysLabel(approval) {
 // The schedule of a routine in words, with the exact fields after it.
 function approvalDetail({ tool, detail }) {
   if (!["create_routine", "pause_routine", "create_tracker"].includes(tool)) return detail;
-  return detail.replace(/^When: (.+)$/m, (line, schedule) => {
+  // The first line is the name, which the bot chose.
+  return detail.replace(/^(.*\n)When: (.+)$/m, (line, name, schedule) => {
     const words = scheduleText(schedule);
-    return words === schedule ? line : `When: ${words} (${schedule})`;
+    return words === schedule ? line : `${name}When: ${words} (${schedule})`;
   });
 }
 
@@ -2944,6 +2945,8 @@ function renderHistory() {
 async function showPage(page) {
   if (Object.hasOwn(SCREENS, page)) {
     screen = page;
+    // No chat is in view now, so a new reply counts as unread.
+    await invoke("open_page", { bot: null });
     follow(page);
     redraw();
     if (!document.activeElement?.closest("#places")) toScreenHead();

@@ -62,7 +62,9 @@ impl Gateway {
 
     /// Ends the access of a turn.
     pub fn close(&self, access: &Access) {
-        self.turns.lock().unwrap().remove(&access.token);
+        if let Some(job) = self.turns.lock().unwrap().remove(&access.token) {
+            self.who.lock().unwrap().retain(|(turn, _), _| *turn != job.turn);
+        }
     }
 
     /// The decision about the call of a gateway tool that just ended.
@@ -187,7 +189,12 @@ fn tools() -> Vec<Value> {
 
 /// What the person sees before a routine starts to run.
 fn routine_card(routine: &Routine) -> String {
-    let page = if routine.url.is_empty() { String::new() } else { format!("\nPage: {}", routine.url) };
+    let how = match routine.level.as_str() {
+        "urgent" => "Say it aloud",
+        "info" => "Only mark the chat",
+        _ => "Show a notice",
+    };
+    let page = if routine.url.is_empty() { String::new() } else { format!("\nPage: {}\nHow it tells you: {how}", routine.url) };
     format!("{}\nWhen: {}{page}\n\n{}", routine.name, routine.schedule, routine.instruction)
 }
 
@@ -328,7 +335,7 @@ impl Crewdy {
             }
             "create_page" => {
                 let id = pages::add(&self.db, &job.bot, text(input, "title"), text(input, "kind"), text(input, "body"))?;
-                Ok(format!("Made page {id}. The person sees it in the chat and in the Library."))
+                Ok(format!("Made page {id}. The person sees it in the chat and in Pages."))
             }
             "update_page" => {
                 let page = self.page_for(job, input)?;

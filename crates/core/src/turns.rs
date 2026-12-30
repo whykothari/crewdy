@@ -657,7 +657,7 @@ impl Crewdy {
     /// Tells the person about something, with a system notification when the chat is not in view.
     pub(crate) fn notify(&self, chat: &str, title: &str, text: &str, level: &str) {
         let page = State::load(&state_path()).map(|state| self.shown_page(&state)).unwrap_or_default();
-        if page == chat && self.host.page_in_view() {
+        if page == chat && self.sees_page() {
             return;
         }
         let notice = Notice { chat: chat.into(), title: title.into(), text: short(text), level: level.into() };

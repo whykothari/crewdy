@@ -432,7 +432,7 @@ await test("a bot asks before it watches a page", async ({ server }) => {
   await call(server, "send_prompt", { bot: nova, text: tool("create_tracker", input) });
   const { approvals: [approval] } = await until(() => call(server, "view"), (view) => view.approvals.length === 1);
   assert.deepEqual([approval.title, approval.rule], ["Watch a page", null]);
-  assert.equal(approval.detail, "Flight price\nWhen: 0 * * * *\nPage: https://example.com/fares\n\nUnder $300");
+  assert.equal(approval.detail, "Flight price\nWhen: 0 * * * *\nPage: https://example.com/fares\nHow it tells you: Show a notice\n\nUnder $300");
   await call(server, "decide_approval", { id: approval.id, decision: "refuse" });
   await until(() => turns(server, nova), ended);
   assert.deepEqual(await call(server, "list_routines"), []);
@@ -755,6 +755,23 @@ await test("a person saves a brief and a page tracker, and the card says why the
   await page.click("[aria-label='Run Flight price now']");
   await page.waitForSelector(".item .problem");
   await shot(page, "tracker");
+});
+
+await test("a reply under another screen counts as unread, and a deleted chat takes its tasks along", async ({ page, server }) => {
+  const [nova] = await crew(server, "Nova");
+  await page.goto(server.page);
+  await page.click("#places [data-screen=tasks]");
+  await call(server, "send_prompt", { bot: nova, text: tool("create_task", { title: "Book the hotel" }) });
+  const view = await until(() => call(server, "view"), ({ bots }) => bots[0].unread);
+  assert.equal(view.page, nova);
+  await page.click(`#assistants [data-bot="${nova}"]`);
+  await until(() => call(server, "view"), ({ bots }) => !bots[0].unread);
+  await call(server, "send_prompt", { bot: nova, text: "hello" });
+  await until(() => turns(server, nova), (list) => list.length === 2 && list[1].status === "done");
+  assert.equal((await call(server, "view")).bots[0].unread, false);
+  assert.equal((await call(server, "list_tasks")).length, 1);
+  await call(server, "delete_chat", { bot: nova });
+  assert.equal((await call(server, "list_tasks")).length, 0);
 });
 
 await browser.close();

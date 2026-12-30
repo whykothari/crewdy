@@ -26,6 +26,7 @@ pub fn testing() -> bool {
     cfg!(test) || std::env::var_os(DATA_DIR_VAR).is_some()
 }
 
+/// Core has no network code in the app. The real agents call the gateway themselves, and this one has no program to do it.
 /// The text that a gateway tool gives, and whether it worked.
 fn call_gateway(turn: &Turn, name: &str, input: &str) -> crate::Result<(String, bool)> {
     let access = turn.gateway.ok_or("The gateway does not run")?;

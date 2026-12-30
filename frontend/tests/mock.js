@@ -248,7 +248,7 @@ const commands = {
   remove_rule: ({ id }) => { rules = rules.filter((rule) => rule.id !== id); },
   audit_page: ({ bot: id, tool, before }) => structuredClone(audit.filter((line) => (!id || line.bot === id) && (!tool || line.tool === tool) && (!before || line.id < before)).slice(0, PAGE)),
   export_audit: () => "/Users/me/Downloads/Crewdy activity log.csv",
-  open_page: ({ bot: id }) => { views.page = id; },
+  open_page: ({ bot: id }) => { if (id) views.page = id; },
   add_bot: ({ name, harness }) => {
     const clean = name.trim();
     if (!NAME.test(clean)) throw "Use 2 to 20 English letters and spaces";
