@@ -187,8 +187,8 @@ fn scan(db: &Db, home: &Path) -> Result<Vec<SetupItem>> {
         let connected = apps::list(db)?;
         for (key, agent, path, name, entry) in servers(home) {
             let bots = connected.iter().find(|entry| entry.origin == key).map(|entry| entry.app.bots.clone()).unwrap_or_default();
-            let problem = server(&entry).err().map(|error| error.to_string()).unwrap_or_default();
-            items.push(SetupItem { key, kind: SERVER.into(), name, agent: agent.into(), path: path.display().to_string(), bots, problem });
+            let (place, problem) = server(&entry).map_or_else(|error| (String::new(), error.to_string()), |server| (server.place(), String::new()));
+            items.push(SetupItem { key, kind: SERVER.into(), name, agent: agent.into(), path: path.display().to_string(), place, bots, problem });
         }
     }
     Ok(items)

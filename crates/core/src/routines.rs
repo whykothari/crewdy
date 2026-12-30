@@ -186,12 +186,21 @@ fn after_failure(db: &Db, routine: &Routine, why: &str, time: u64) -> Result<u32
     Ok(fails + 1)
 }
 
-/// The turn of a tracker failed, so the change on the page is not told yet, and the next look counts as the first one.
+/// The turn of a tracker failed, so it waits longer before the next look.
 pub fn back_off(db: &Db, routine: &Routine, why: &str) -> Result<()> {
     if routine.kind == TRACKER {
         after_failure(db, routine, why, now())?;
-        db.conn().execute("UPDATE routines SET seen = '' WHERE id = ?", [routine.id])?;
     }
+    Ok(())
+}
+
+/// The bot did not come to the end of these turns, so a change on the page of a tracker is not told yet.
+pub fn look_again(db: &Db, turn: Option<i64>) -> Result<()> {
+    db.conn().execute(
+        "UPDATE routines SET seen = '' WHERE kind = ?1 AND id IN (SELECT routine FROM runs JOIN turns ON turns.id = turn
+         WHERE CASE WHEN ?2 IS NULL THEN status NOT IN ('done', 'quiet', 'failed', 'interrupted') ELSE turn = ?2 END)",
+        params![TRACKER, turn],
+    )?;
     Ok(())
 }
 
@@ -420,6 +429,31 @@ mod tests {
         assert_eq!(get(&db, id).unwrap().problem, "No network");
         save(&db, &Routine { id, ..tracker("*/5 * * * *", "https://example.com/a") }).unwrap();
         assert_eq!(get(&db, id).unwrap().problem, "");
+    }
+
+    #[test]
+    fn a_turn_that_ended_early_makes_its_tracker_look_again() {
+        let db = Db::in_memory();
+        let tracker = Routine { kind: TRACKER.into(), url: "https://example.com".into(), schedule: "0 * * * *".into(), ..daily("b1") };
+        let id = save(&db, &tracker).unwrap();
+        let seen = || db.conn().query_row("SELECT seen FROM routines", [], |row| row.get::<_, String>(0)).unwrap();
+        let run = |status: &str| {
+            db.conn().execute("UPDATE routines SET seen = 'new'", []).unwrap();
+            let turn = history::add(&db, "b1", "b1", "routine:1", "look", status).unwrap();
+            add_run(&db, id, turn, "").unwrap();
+            turn
+        };
+        for ended in ["done", "quiet"] {
+            run(ended);
+            look_again(&db, None).unwrap();
+            assert_eq!(seen(), "new", "{ended}");
+        }
+        let stopped = run("interrupted");
+        look_again(&db, Some(stopped)).unwrap();
+        assert_eq!(seen(), "");
+        run("working");
+        look_again(&db, None).unwrap();
+        assert_eq!(seen(), "");
     }
 
     #[test]

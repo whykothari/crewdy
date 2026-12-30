@@ -639,7 +639,9 @@ impl Crewdy {
                 }
             }
             "failed" => {
-                self.host.play(Sound::Refused);
+                if job.lane != Lane::Background || !self.is_quiet() {
+                    self.host.play(Sound::Refused);
+                }
                 self.show(STATUS, format!("{}: {error}", bot.name));
                 self.notify(&job.chat, &format!("{} could not finish", bot.name), &error, "notice");
             }
@@ -725,7 +727,9 @@ impl Crewdy {
 
     /// Saves how a turn ended, for the chat and for its tasks.
     fn save_ending(&self, turn: i64, ending: &Ending) {
-        if let Err(error) = history::finish(&self.db, turn, ending).and_then(|()| tasks::end_turn(&self.db, turn, ending.error)) {
+        let told = || if ["done", "quiet"].contains(&ending.status) { Ok(()) } else { routines::look_again(&self.db, Some(turn)) };
+        let saved = history::finish(&self.db, turn, ending).and_then(|()| tasks::end_turn(&self.db, turn, ending.error)).and_then(|()| told());
+        if let Err(error) = saved {
             self.show(STATUS, error.to_string());
         }
     }

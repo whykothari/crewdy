@@ -11,7 +11,7 @@ use crate::redact::redact;
 use crate::secrets::{self, Secrets};
 use crate::signin::{self, Pending};
 use crate::state::State;
-use crate::{Result, only_mine, state_path, web};
+use crate::{Result, approvals, only_mine, state_path, web};
 use crewdy_protocol::App;
 use std::collections::HashMap;
 use std::process::Command;
@@ -307,6 +307,7 @@ impl Crewdy {
         apps::get(&self.db, id)?;
         // The keys go first, so an error here never leaves them behind with no app.
         secrets::remove(id)?;
+        approvals::remove_rules_of_app(&self.db, id)?;
         apps::remove(&self.db, id)?;
         self.connections.close(id);
         self.changed();

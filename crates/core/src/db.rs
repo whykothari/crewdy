@@ -130,7 +130,8 @@ const STEPS: &[&str] = &["
         kind TEXT NOT NULL,
         body TEXT NOT NULL,
         revision INTEGER NOT NULL,
-        updated INTEGER NOT NULL
+        updated INTEGER NOT NULL,
+        chat TEXT NOT NULL
     );
     CREATE TABLE page_revisions (
         page INTEGER NOT NULL REFERENCES pages (id) ON DELETE CASCADE,
@@ -140,7 +141,8 @@ const STEPS: &[&str] = &["
         time INTEGER NOT NULL,
         PRIMARY KEY (page, revision)
     );
-    CREATE TABLE skills (name TEXT PRIMARY KEY, is_on INTEGER NOT NULL, bots TEXT NOT NULL);
+    -- `file` is the text that the person turned on. Another text in the file is off until the person sees it.
+    CREATE TABLE skills (name TEXT PRIMARY KEY, is_on INTEGER NOT NULL, bots TEXT NOT NULL, file TEXT NOT NULL);
     -- `seen` is the text of a tracker's page at its last check, and `fails` counts the checks that failed in a row.
     ALTER TABLE routines ADD COLUMN kind TEXT NOT NULL DEFAULT 'routine';
     ALTER TABLE routines ADD COLUMN url TEXT NOT NULL DEFAULT '';
@@ -188,6 +190,7 @@ const STEPS: &[&str] = &["
         token TEXT NOT NULL,
         level TEXT NOT NULL,
         bots TEXT NOT NULL,
+        is_on INTEGER NOT NULL DEFAULT 1,
         created INTEGER NOT NULL,
         used INTEGER NOT NULL DEFAULT 0
     );
