@@ -264,6 +264,22 @@
     return null;
   }
 
+  // A list shows its choices in a window of their own, which no picture has. So a click of the person only gives it the
+  // focus, and an arrow key takes the next choice.
+  function list({ by, ...point }) {
+    const node = by === undefined ? control(under(point)) : deepest((root) => root.activeElement);
+    if (node?.tagName !== "SELECT" || node.disabled || node.multiple || node.size > 1) return false;
+    if (by === undefined) node.focus();
+    if (!by) return true;
+    let at = node.selectedIndex + by;
+    while (node.options[at]?.disabled) at += by;
+    if (node.options[at]) {
+      node.selectedIndex = at;
+      changed(node);
+    }
+    return true;
+  }
+
   // What the person uses while they teach a task. The text of a guarded field stays here.
   function used(node) {
     const url = location.href;
@@ -295,6 +311,7 @@
     }
     case "sign": return sign(input);
     case "guard": return guardAll(document);
+    case "list": return list(input);
     case "under": return used(under(input));
     case "active": return used(deepest((root) => root.activeElement));
     case "place": return { url: location.href, title: clean(document.title) };

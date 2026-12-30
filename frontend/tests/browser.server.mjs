@@ -418,6 +418,9 @@ await chrome("a task that the person does once becomes a routine, with no secret
   await clickAt(0);
   await fill(0, "Ada L");
   await fill(50, "L");
+  await step("key", { key: "ArrowUp", code: "ArrowUp", number: 38, text: "" });
+  await step("key", { key: "ArrowUp", code: "ArrowUp", number: 38, text: "" });
+  await step("key", { key: "ArrowDown", code: "ArrowDown", number: 40, text: "" });
   await clickAt(100);
   await fill(150, "7");
   await fill(200, "482913");

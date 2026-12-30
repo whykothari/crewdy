@@ -80,7 +80,7 @@ export async function test(name, body) {
     results.push(["pass", name]);
   } catch (error) {
     await shot(page, `fail-${name.replaceAll(/\W+/g, "-")}`);
-    results.push(["FAIL", name, `${error.message.split("\n").slice(0, 4).join(" | ")} | server: ${server.log.slice(-5).join(" | ")}`]);
+    results.push(["FAIL", name, `${error.message.split("\n").slice(0, 40).join(" | ")} | server: ${server.log.slice(-5).join(" | ")}`]);
   } finally {
     await context.close();
     server.child.kill();

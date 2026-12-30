@@ -206,6 +206,8 @@ async function runApps(key, command, args, done = "") {
     result = await invoke(command, args) ?? null;
   } catch (error) {
     appsStatus(appProblem(String(error)), "no");
+    // A change that is still on its way does not take the place of this text.
+    appsSheet.runs += 1;
   }
   appsSheet.busy.delete(key);
   // An app can bring skills, and its bots get them with it.
@@ -774,10 +776,10 @@ function outsidePane() {
     element("p", { className: "setting muted" }, "What an outside agent asks never counts as your word. Approvals still come to you, and the activity log shows each call.")];
 }
 
-const outsideSheet = { dialog: document.getElementById("outside"), body: document.getElementById("outside-body"), agent: null, name: "", level: "read", bots: [], made: null, copied: false, error: "" };
+const outsideSheet = { dialog: document.getElementById("outside"), body: document.getElementById("outside-body"), agent: null, name: "", level: "read", bots: [], made: null, copied: false, copying: null, error: "" };
 
 function openOutside(agent) {
-  Object.assign(outsideSheet, { agent, name: agent?.name ?? "", level: agent?.level ?? "read", bots: agent ? agent.bots.filter(botOf) : [], made: null, copied: false, error: "" });
+  Object.assign(outsideSheet, { agent, name: agent?.name ?? "", level: agent?.level ?? "read", bots: agent ? agent.bots.filter(botOf) : [], made: null, copied: false, copying: null, error: "" });
   drawOutside();
   outsideSheet.dialog.showModal();
   outsideSheet.body.querySelector(agent ? "[data-key^=level-]:checked" : "[data-key=outside-name]").focus();
@@ -818,7 +820,8 @@ function secretParts() {
   const { made, name } = outsideSheet;
   const line = (label, about, text, key) => {
     const copy = action("Copy", async () => {
-      if (!await copyText(text)) { copy.textContent = "Not copied"; return; }
+      outsideSheet.copying = copyText(text);
+      if (!await outsideSheet.copying) { copy.textContent = "Not copied"; return; }
       outsideSheet.copied = true;
       copy.textContent = "Copied";
       setTimeout(() => { copy.textContent = "Copy"; }, 1500);
@@ -838,6 +841,8 @@ function secretParts() {
 }
 
 async function closeOutside() {
+  // A click on Done can come before the answer to a click on Copy.
+  await outsideSheet.copying;
   if (outsideSheet.made && !outsideSheet.copied && !await confirmSheet("Close with no copy?", "Crewdy cannot show the secret again. You can remove this agent and add it again.", "Close")) return;
   outsideSheet.made = null;
   outsideSheet.body.replaceChildren();

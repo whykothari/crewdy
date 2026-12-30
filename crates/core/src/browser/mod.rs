@@ -112,6 +112,16 @@ fn options(profile: &std::path::Path, port: u16) -> Vec<String> {
     options
 }
 
+/// How far a key moves the choice of a list. A space opens a list, and the person could not see it.
+fn list_step(key: &str) -> Option<i32> {
+    match key {
+        "ArrowDown" => Some(1),
+        "ArrowUp" => Some(-1),
+        " " => Some(0),
+        _ => None,
+    }
+}
+
 /// What Crewdy knows about the page of a browser.
 struct Seen {
     /// The debugging session of the one tab. Empty before it is there.
@@ -812,11 +822,15 @@ impl Crewdy {
         let text = |name: &str| step[name].as_str().unwrap_or_default().to_string();
         let whole = |name: &str| step[name].as_u64().unwrap_or(0);
         let (x, y) = (number("x").clamp(0.0, WIDTH.into()), number("y").clamp(0.0, HEIGHT.into()));
+        // A page that cannot be read gets the plain click or key.
+        let on_list = |input: &Value| browser.ask_page("list", input).is_ok_and(|done| done == true);
         browser.watch(step);
         browser.start_step();
         match step["kind"].as_str().unwrap_or_default() {
             "go" => return browser.go(&Address::parse(text("url").trim())?, LOAD),
             "back" => return browser.back(LOAD).map(drop),
+            "click" if on_list(&json!({"x": x, "y": y})) => {}
+            "key" if list_step(&text("key")).is_some_and(|by| on_list(&json!({"by": by}))) => {}
             "click" => browser.click(x, y, u32::try_from(whole("count")).unwrap_or(1).clamp(1, 3))?,
             "scroll" => browser.mouse("mouseWheel", x, y, &json!({"deltaX": number("dx"), "deltaY": number("dy")}))?,
             "text" => browser.call("Input.insertText", &json!({"text": text("text")})).map(drop)?,
