@@ -32,9 +32,10 @@ const TURN: u64 = 4;
 /// The name of the sandbox settings that Crewdy gives to Codex.
 const PROFILE: &str = "crewdy";
 /// Places in the home folder that hold keys, passwords, and tokens.
-const SECRET_PLACES: [&str; 17] = [
+const SECRET_PLACES: [&str; 20] = [
     ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker", ".config/gcloud", ".config/gh", ".netrc", ".npmrc", ".pypirc",
     ".pgpass", ".git-credentials", ".codex/auth.json", ".zsh_history", ".bash_history", "Library/Keychains",
+    ".claude/.credentials.json", ".claude.json", ".gemini/oauth_creds.json",
 ];
 
 pub struct Codex;

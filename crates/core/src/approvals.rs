@@ -90,7 +90,7 @@ fn rule_name(ask: &Ask) -> Option<String> {
     let what = if ask.tool == FETCH { site(input)? } else { input };
     // A yes to a line in the sandbox is no yes to the same line outside it.
     let place = if ask.flagged && !ask.reviewed { OUTSIDE } else { "" };
-    Some(format!("{}: {what}{place}", ask.tool))
+    Some(format!("{}{place}: {what}", ask.tool))
 }
 
 const OUTSIDE: &str = " (outside the sandbox)";
@@ -100,10 +100,10 @@ fn holds(rule: &str, ask: &Ask) -> bool {
     let Some(rest) = rule.strip_prefix(&ask.tool) else {
         return false;
     };
+    let rest = rest.strip_prefix(OUTSIDE).unwrap_or(rest);
     let Some(start) = rest.strip_prefix(": ") else {
         return rest.is_empty();
     };
-    let start = start.trim_end_matches(OUTSIDE);
     let input = ask.input.trim();
     input == start
         || match ask.tool.as_str() {
@@ -346,6 +346,8 @@ mod tests {
         }
         set_rule(&db, "b1", "Shell: cargo test", "allow").unwrap();
         assert_eq!(verdict(&db, &sandboxed("cargo test")), Verdict::Allow);
+        // A line cannot write the mark of a line outside the sandbox.
+        set_rule(&db, "b1", "Shell: cargo test # (outside the sandbox)", "allow").unwrap();
         let leaves = Ask { flagged: true, ..sandboxed("cargo test") };
         assert_eq!(verdict(&db, &leaves), Verdict::Ask(None));
         assert_eq!(title(&leaves), "Run a command outside the sandbox");
