@@ -66,6 +66,7 @@ await test("the files of a new Claude export go in as one list", async (page) =>
   await startImport(page, null, null);
   const file = (name, prompt) => ({ name: `${name}.json`, mimeType: "application/json", buffer: Buffer.from(JSON.stringify({ name, prompt_template: prompt })) });
   await page.setInputFiles("#import input[type=file]", [file("Trips", "Ask first"), file("Mail", "Sort it")]);
+  await page.locator(".import-file .label").nth(1).waitFor();
   assert.deepEqual(await page.$$eval(".import-file .label", (n) => n.map((x) => x.textContent)), ["Trips.json", "Mail.json"]);
   await shot(page, "import-files");
   await press(page, "import", "Read");
