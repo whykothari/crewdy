@@ -4,11 +4,11 @@
 
 use crate::Result;
 use crate::api::Crewdy;
-use crate::history;
 use crate::memory::{self, New};
-use crate::routines;
-use crate::turns::{Job, Lane};
-use crewdy_protocol::Routine;
+use crate::state::State;
+use crate::turns::{Job, Lane, NOTIFY};
+use crate::{chats, history, pages, routines, state_path, tasks};
+use crewdy_protocol::{Page, Routine};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -19,6 +19,8 @@ pub const NAME: &str = "crewdy";
 pub const PATH: &str = "/mcp";
 const PROTOCOL: &str = "2025-06-18";
 const NO_METHOD: i32 = -32601;
+/// Tools that work only in a chat with more bots.
+const GROUP_TOOLS: [&str; 2] = ["ask_bot", "wait_for_bot"];
 
 /// Where an agent finds the gateway for one turn.
 #[derive(Clone, Debug)]
@@ -97,6 +99,74 @@ fn tools() -> Vec<Value> {
             &["name", "instruction", "schedule"],
         ),
         tool("list_routines", "List your routines with their numbers.", &[], &[]),
+        tool(
+            "create_tracker",
+            "Watch a public web page and tell the person when something changes, such as a price. Use it only when the person asks for it.",
+            &[
+                ("name", "string", "A short name."),
+                ("url", "string", "The full web address."),
+                ("condition", "string", "What the person wants to know, such as \"the price is under 300 dollars\"."),
+                ("schedule", "string", "Five cron fields in local time, every 5 minutes or less often. For example \"0 * * * *\" for each hour."),
+                ("level", "string", "info, notice, or urgent. Urgent is spoken aloud."),
+            ],
+            &["name", "url", "condition", "schedule"],
+        ),
+        tool(
+            "create_task",
+            "Show work of more than a few steps in the person's task list. Returns the number of the task.",
+            &[("title", "string", "What you will do, in a few words.")],
+            &["title"],
+        ),
+        tool(
+            "update_task",
+            "Change the state of a task of yours. Use needs_input with your question when only the person can go on, review when the work is ready, and failed with the reason.",
+            &[
+                ("id", "integer", "The number of the task."),
+                ("state", "string", "working, needs_input, review, or failed."),
+                ("message", "string", "One line for the person: the question, the result, or the reason."),
+            ],
+            &["id", "state", "message"],
+        ),
+        tool("list_tasks", "List your open tasks with their numbers.", &[], &[]),
+        tool(
+            "create_page",
+            "Save a longer text that the person will keep, such as a plan. The chat shows a card for it, so give only a short summary in your reply.",
+            &[("title", "string", "A short title."), ("kind", "string", "doc, plan, brief, or dashboard."), ("body", "string", "The text in Markdown.")],
+            &["title", "kind", "body"],
+        ),
+        tool(
+            "update_page",
+            "Replace the text of a page. Read the page first, because the person can edit it too.",
+            &[
+                ("id", "integer", "The number of the page."),
+                ("revision", "integer", "The revision that you read."),
+                ("title", "string", "The new title. Leave it out to keep the old one."),
+                ("body", "string", "The whole new text in Markdown."),
+            ],
+            &["id", "revision", "body"],
+        ),
+        tool("read_page", "Read a page with its revision.", &[("id", "integer", "The number of the page.")], &["id"]),
+        tool("list_pages", "List your pages with their numbers.", &[], &[]),
+        tool(
+            NOTIFY,
+            "Tell the person something before they ask. Write the same in your reply, because they can miss the notification.",
+            &[
+                ("text", "string", "One short sentence."),
+                ("level", "string", "info only marks the chat, notice shows it with a tone, and urgent says it aloud."),
+            ],
+            &["text", "level"],
+        ),
+        tool(
+            "ask_bot",
+            "Give another bot of this chat a part of the work, and get its answer. Write all that it needs, because it does not see the chat.",
+            &[
+                ("bot", "string", "The name of the bot."),
+                ("task", "string", "What it must do and what it must answer."),
+                ("urgent", "boolean", "True puts it before the other requests of that bot."),
+            ],
+            &["bot", "task"],
+        ),
+        tool("wait_for_bot", "Wait again for a bot that still works on your request.", &[("id", "integer", "The number that ask_bot gave.")], &["id"]),
         tool("pause_routine", "Pause or resume one of your routines when the person asks for it.", &[("id", "integer", "The number of the routine."), ("on", "boolean", "False pauses it. True resumes it.")], &["id", "on"]),
     ]
 }
@@ -121,7 +191,13 @@ impl Crewdy {
                 "serverInfo": {"name": NAME, "version": env!("CARGO_PKG_VERSION")}
             }),
             "ping" => json!({}),
-            "tools/list" => json!({"tools": tools()}),
+            "tools/list" => {
+                let mut tools = tools();
+                if self.group_of(&job)?.is_none() {
+                    tools.retain(|tool| !GROUP_TOOLS.contains(&tool["name"].as_str().unwrap_or_default()));
+                }
+                json!({"tools": tools})
+            }
             "tools/call" => {
                 let result = self.run_tool(&job, text(params, "name"), &params["arguments"]);
                 self.changed();
@@ -191,14 +267,72 @@ impl Crewdy {
                     on: true,
                     ..Routine::default()
                 };
-                let id = routines::save(&self.db, &routine)?;
-                let next: String = self.db.conn().query_row(
-                    "SELECT strftime('%Y-%m-%d at %H:%M', next, 'unixepoch', 'localtime') FROM routines WHERE id = ?",
-                    [id],
-                    |row| row.get(0),
-                )?;
-                Ok(format!("Made routine {id}. Its first run is on {next}. The person sees it in your details. It runs while this computer is awake and Crewdy is open."))
+                self.add_routine(&routine)
             }
+            "create_tracker" => {
+                self.only_for_person(job)?;
+                self.add_routine(&Routine {
+                    bot: job.bot.clone(),
+                    name: text(input, "name").into(),
+                    instruction: text(input, "condition").into(),
+                    schedule: text(input, "schedule").into(),
+                    on: true,
+                    kind: routines::TRACKER.into(),
+                    url: text(input, "url").into(),
+                    level: text(input, "level").into(),
+                    ..Routine::default()
+                })
+            }
+            "create_task" => {
+                let id = tasks::add(&self.db, &job.bot, &job.chat, job.turn, text(input, "title"))?;
+                Ok(format!("Made task {id}. It shows as working until you change it or your turn ends."))
+            }
+            "update_task" => {
+                let id = input["id"].as_i64().unwrap_or_default();
+                let task = tasks::update(&self.db, &job.bot, job.turn, id, text(input, "state"), text(input, "message"))?;
+                if task.state == "needs_input"
+                    && job.lane != Lane::Person
+                    && let Some(bot) = State::load(&state_path())?.bot(&job.bot)
+                {
+                    self.tell(&job.chat, bot, &format!("{}: {}", task.title, task.message), "notice");
+                }
+                Ok(format!("Task {id} is now {}.", task.state))
+            }
+            "list_tasks" => {
+                let lines: Vec<String> =
+                    tasks::open(&self.db, Some(&job.bot))?.iter().map(|t| format!("- {}: {} ({}) {}", t.id, t.title, t.state, t.message)).collect();
+                Ok(if lines.is_empty() { "You have no open tasks.".into() } else { lines.join("\n") })
+            }
+            "create_page" => {
+                let id = pages::add(&self.db, &job.bot, text(input, "title"), text(input, "kind"), text(input, "body"))?;
+                Ok(format!("Made page {id}. The person sees it in the chat and in the Library."))
+            }
+            "update_page" => {
+                let page = self.page_for(job, input)?;
+                let title = Some(text(input, "title")).filter(|title| !title.is_empty()).unwrap_or(&page.title);
+                let revision = pages::save(&self.db, page.id, title, text(input, "body"), input["revision"].as_i64().unwrap_or_default())?;
+                Ok(format!("Saved page {}. It is now revision {revision}.", page.id))
+            }
+            "read_page" => {
+                let page = self.page_for(job, input)?;
+                Ok(format!("Page {}, revision {}, \"{}\":\n\n{}", page.id, page.revision, page.title, page.body))
+            }
+            "list_pages" => {
+                let lines: Vec<String> =
+                    pages::list(&self.db, Some(&job.bot))?.iter().map(|page| format!("- {}: {} ({})", page.id, page.title, page.kind)).collect();
+                Ok(if lines.is_empty() { "You have no pages.".into() } else { lines.join("\n") })
+            }
+            NOTIFY => {
+                let (words, level) = (text(input, "text").trim(), text(input, "level"));
+                if words.is_empty() || !routines::LEVELS.contains(&level) {
+                    return Err("Give a text and a level: info, notice, or urgent".into());
+                }
+                let state = State::load(&state_path())?;
+                self.tell(&job.chat, state.bot(&job.bot).ok_or("This bot is not in the crew any more")?, words, level);
+                Ok("The person gets it.".into())
+            }
+            "ask_bot" => self.ask_bot(job, text(input, "bot"), text(input, "task"), input["urgent"] == true),
+            "wait_for_bot" => self.wait_for_bot(job, input["id"].as_i64().unwrap_or_default()),
             "list_routines" => {
                 let lines: Vec<String> = routines::list(&self.db, Some(&job.bot))?
                     .iter()
@@ -220,12 +354,26 @@ impl Crewdy {
         }
     }
 
-    /// A routine must not make more routines, because nobody asked for them.
+    fn add_routine(&self, routine: &Routine) -> Result<String> {
+        let id = routines::save(&self.db, routine)?;
+        let next: String = self.db.conn().query_row(
+            "SELECT strftime('%Y-%m-%d at %H:%M', next, 'unixepoch', 'localtime') FROM routines WHERE id = ?",
+            [id],
+            |row| row.get(0),
+        )?;
+        Ok(format!("Made routine {id}. Its first run is on {next}. The person sees it in your details. It runs while this computer is awake and Crewdy is open."))
+    }
+
+    /// A bot reads and changes its own pages, and those of the bots in the same chat.
+    fn page_for(&self, job: &Job, input: &Value) -> Result<Page> {
+        let page = pages::get(&self.db, input["id"].as_i64().unwrap_or_default())?;
+        let shared = || chats::get(&self.db, &job.chat).is_ok_and(|chat| chat.is_some_and(|chat| chat.bots.contains(&page.bot)));
+        if page.bot == job.bot || shared() { Ok(page) } else { Err("You have no such page".into()) }
+    }
+
+    /// A routine or another bot must not make more routines, because the person did not ask for them.
     fn only_for_person(&self, job: &Job) -> Result<()> {
-        match job.lane {
-            Lane::Person => Ok(()),
-            Lane::Background => Err("Only the person can ask for this, in a chat".into()),
-        }
+        if job.lane == Lane::Person { Ok(()) } else { Err("Only the person can ask for this, in a chat".into()) }
     }
 }
 
@@ -236,13 +384,13 @@ mod tests {
     #[test]
     fn a_token_works_for_one_turn() {
         let gateway = Gateway::default();
-        let job = Job { turn: 1, chat: "b1".into(), bot: "b1".into(), text: "hi".into(), lane: Lane::Person, paused: false };
+        let job = Job::new(1, "b1", "b1", "hi".into(), Lane::Person);
         assert!(gateway.open(&job).unwrap().is_none());
         gateway.set_port(4000);
         let (one, two) = (gateway.open(&job).unwrap().unwrap(), gateway.open(&job).unwrap().unwrap());
         assert_eq!(one.url, "http://127.0.0.1:4000/mcp");
         assert_ne!(one.token, two.token);
-        assert_eq!(gateway.turn(&one.token), Some(job));
+        assert_eq!(gateway.turn(&one.token).unwrap().turn, 1);
         gateway.close(&one);
         assert!(gateway.turn(&one.token).is_none() && gateway.turn("").is_none());
         assert!(gateway.turn(&two.token).is_some());

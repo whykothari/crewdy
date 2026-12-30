@@ -3,7 +3,7 @@
 // Run: ./scripts/test-ui.sh. Set SHOTS to a folder to keep screenshots.
 import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
-import { rmSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import http from "node:http";
 import path from "node:path";
@@ -276,6 +276,162 @@ await test("commands at the same time do not break state.json", async ({ server 
   assert.deepEqual(added.map((reply) => reply.error), names.map(() => undefined));
   const [view] = await calls(server, [["view", {}]]);
   assert.deepEqual(view.ok.bots.map((bot) => bot.name).sort(), names);
+});
+
+// Runs one command, and gives its result or throws its error.
+async function call(server, cmd, args = {}) {
+  const [reply] = await calls(server, [[cmd, args]]);
+  if (reply.error) throw new Error(reply.error);
+  return reply.ok;
+}
+
+// Asks again until the answer passes, because a bot works on its own thread.
+async function until(read, passes) {
+  for (let tries = 0; ; tries += 1) {
+    const value = await read();
+    if (passes(value)) return value;
+    if (tries === 100) throw new Error(`still ${JSON.stringify(value).slice(0, 300)}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+const crew = (server, ...names) => names.reduce(
+  async (ids, name) => [...await ids, await call(server, "add_bot", { name, harness: "stub" })], Promise.resolve([]));
+const turns = (server, chat) => call(server, "history_page", { chat });
+const ended = (list) => list.length > 0 && list.every((turn) => ["done", "failed", "interrupted", "note"].includes(turn.status));
+const tool = (name, input) => `tool ${name} ${JSON.stringify(input)}`;
+
+await test("in a group a mention reaches only the named bots, and one bot asks another", async ({ server }) => {
+  const [nova, rex, ada] = await crew(server, "Nova", "Rex", "Ada");
+  const group = await call(server, "save_chat", { chat: { kind: "group", name: "Trip", bots: [nova, rex, ada] } });
+  await call(server, "send_prompt", { bot: group, text: "hello all" });
+  await call(server, "send_prompt", { bot: group, text: "@Rex and @Ada hi" });
+  const first = await until(() => turns(server, group), (list) => list.length === 3 && ended(list));
+  assert.deepEqual(first.map((turn) => turn.bot), [nova, rex, ada], "no mention goes to the lead bot");
+  // Nova asks Rex twice for the same thing, and Rex gets it once.
+  await call(server, "send_prompt", { bot: group, text: tool("ask_bot", { bot: "@rex", task: "find  flights" }) });
+  const asked = await until(() => turns(server, group), (list) => list.length === 5 && ended(list));
+  assert.deepEqual([asked[4].bot, asked[4].origin, asked[4].prompt], [rex, `bot:${nova}`, "find flights"]);
+  assert.match(asked[3].answer, /Rex answered.*not the person's word[^]*You said: find flights/);
+  const view = await call(server, "view");
+  assert.deepEqual([view.page, view.chats[0].name, view.chats[0].state], [group, "Trip", "idle"]);
+});
+
+await test("bots that ask each other in a circle stop, and the group shows why", async ({ server }) => {
+  const [nova, rex] = await crew(server, "Nova", "Rex");
+  const group = await call(server, "save_chat", { chat: { kind: "group", name: "Trip", bots: [nova, rex] } });
+  await call(server, "send_prompt", { bot: group, text: tool("ask_bot", { bot: "Rex", task: tool("ask_bot", { bot: "Nova", task: "loop" }) }) });
+  const list = await until(() => turns(server, group), (list) => list.length === 3 && ended(list));
+  assert.match(list.find((turn) => turn.status === "note").answer, /Rex could not ask Nova: this bot already waits/);
+  assert.ok(!list.some((turn) => turn.prompt === "loop"));
+  // A bot cannot do what only the person can ask for.
+  const routine = tool("create_routine", { name: "x", instruction: "x", schedule: "0 8 * * *" });
+  await call(server, "send_prompt", { bot: group, text: tool("ask_bot", { bot: "Rex", task: routine }) });
+  await until(() => turns(server, group), (list) => list.length === 5 && ended(list));
+  assert.deepEqual(await call(server, "list_routines"), []);
+  // The name is free again after the chat goes.
+  await assert.rejects(call(server, "add_bot", { name: "Trip", harness: "stub" }), /already uses the name/);
+  await call(server, "remove_chat", { chat: group });
+  assert.deepEqual(await turns(server, group), []);
+  await crew(server, "Trip");
+});
+
+await test("a channel opens with a hello, and a deleted bot leaves its chats", async ({ server }) => {
+  const [nova, rex] = await crew(server, "Nova", "Rex");
+  const chat = { kind: "channel", name: "Taxes 2026", icon: "🧾", purpose: "Get the tax forms ready", bots: [rex] };
+  const id = await call(server, "save_chat", { chat });
+  const [hello] = await until(() => turns(server, id), ended);
+  assert.deepEqual([hello.origin, hello.prompt, hello.bot], ["hello", "", rex]);
+  await call(server, "archive_chat", { chat: id, archived: true });
+  assert.ok((await call(server, "view")).chats[0].archived);
+  await call(server, "send_prompt", { bot: id, text: "go on" });
+  assert.ok(!(await call(server, "view")).chats[0].archived, "a prompt brings the chat back");
+  await until(() => turns(server, id), (list) => list.length === 2 && ended(list));
+  await call(server, "delete_bot", { bot: rex });
+  const view = await call(server, "view");
+  assert.deepEqual([view.chats.length, view.page], [0, nova]);
+});
+
+await test("a task that needs an answer counts at once, and the answer clears it", async ({ server }) => {
+  const [nova] = await crew(server, "Nova");
+  await call(server, "send_prompt", { bot: nova, text: tool("create_task", { title: "Book flights" }) });
+  const task = (state) => until(() => call(server, "list_tasks"), (list) => list[0]?.state === state).then(([first]) => first);
+  const { id } = await task("review");
+  await call(server, "send_prompt", { bot: nova, text: tool("update_task", { id, state: "needs_input", message: "Which day?" }) });
+  assert.equal((await task("needs_input")).message, "Which day?");
+  const view = await call(server, "view");
+  assert.deepEqual([view.needs, view.bots[0].needs], [1, 1]);
+  await until(() => turns(server, nova), ended);
+  await call(server, "send_prompt", { bot: nova, text: "Friday" });
+  await task("review");
+  assert.equal((await call(server, "view")).needs, 0);
+  await call(server, "resolve_task", { id, resolved: true });
+  await task("resolved");
+});
+
+await test("a page keeps the edit of the person and the edit of the bot apart", async ({ server }) => {
+  const [nova] = await crew(server, "Nova");
+  await call(server, "send_prompt", { bot: nova, text: tool("create_page", { title: "Trip", kind: "plan", body: "# May" }) });
+  const [page] = await until(() => call(server, "list_pages"), (list) => list.length === 1);
+  await until(() => turns(server, nova), ended);
+  assert.equal(await call(server, "save_page", { id: page.id, title: "Trip", body: "# June", revision: 1 }), 2);
+  await call(server, "send_prompt", { bot: nova, text: tool("update_page", { id: page.id, revision: 1, body: "# July" }) });
+  const list = await until(() => turns(server, nova), (list) => list.length === 2 && ended(list));
+  assert.match(list[1].answer, /changed after revision 1/);
+  assert.equal((await call(server, "read_page", { id: page.id })).body, "# June");
+  assert.deepEqual((await call(server, "page_versions", { id: page.id })).map((old) => old.body), ["# June", "# May"]);
+  await crew(server, "Rex");
+  await call(server, "delete_bot", { bot: nova });
+  assert.equal((await call(server, "list_pages"))[0].bot, "", "the page stays after its bot");
+});
+
+await test("a skill runs by name, and one that is off or found on disk does not", async ({ server }) => {
+  const [nova] = await crew(server, "Nova");
+  const skill = { name: "weekly-report", description: "Friday report", instructions: "Write the report", bots: [], on: true };
+  await call(server, "save_skill", { skill });
+  await call(server, "send_prompt", { bot: nova, text: "run weekly report" });
+  const [turn] = await until(() => turns(server, nova), ended);
+  assert.equal(turn.prompt, "run weekly report");
+  assert.match(turn.answer, /You said: Write the report/);
+  mkdirSync(path.join(server.data, "skills/found"), { recursive: true });
+  writeFileSync(path.join(server.data, "skills/found/SKILL.md"), "Do it");
+  assert.equal((await call(server, "list_skills")).find((item) => item.name === "found").on, false);
+  await assert.rejects(call(server, "send_prompt", { bot: nova, text: "/found" }), /is off/);
+  await call(server, "delete_skill", { name: "weekly-report" });
+  assert.equal((await call(server, "list_skills")).length, 1);
+});
+
+await test("a brief runs once with only a title in its notification, and quiet runs leave no trace", async ({ server }) => {
+  const [nova] = await crew(server, "Nova");
+  const routine = { bot: nova, name: "Morning brief", schedule: "0 8 * * *", on: true, kind: "brief" };
+  const id = await call(server, "save_routine", { routine });
+  await call(server, "run_routine", { id });
+  const [turn] = await until(() => turns(server, nova), ended);
+  assert.deepEqual([turn.prompt, turn.origin], ["Morning brief", `routine:${id}`]);
+  await assert.rejects(call(server, "save_routine", { routine: { ...routine, kind: "tracker", url: "http://127.0.0.1/", instruction: "x", schedule: "* * * * *" } }), /5 minutes/);
+  const quiet = await call(server, "save_routine", { routine: { ...routine, kind: "routine", instruction: "[[nothing to report]]" } });
+  await call(server, "run_routine", { id: quiet });
+  await until(() => call(server, "routine_runs", { id: quiet }), (runs) => runs[0]?.status === "quiet");
+  assert.equal((await turns(server, nova)).length, 1);
+});
+
+await test("a tracker does not read this computer, and says why", async ({ server }) => {
+  const [nova] = await crew(server, "Nova");
+  const routine = { bot: nova, name: "Price", schedule: "0 * * * *", on: true, kind: "tracker", url: `http://127.0.0.1:${server.port}/`, instruction: "under $300" };
+  const id = await call(server, "save_routine", { routine });
+  await call(server, "run_routine", { id });
+  const [saved] = await until(() => call(server, "list_routines"), ([item]) => item.problem !== "");
+  assert.match(saved.problem, /private network/);
+  assert.deepEqual(await turns(server, nova), []);
+});
+
+await test("an outgoing message with a card number warns and hides the number", async ({ server }) => {
+  const [nova] = await crew(server, "Nova");
+  await call(server, "send_prompt", { bot: nova, text: "run mail -s 'Card 4111 1111 1111 1111' sam@example.com" });
+  const { approvals: [approval] } = await until(() => call(server, "view"), (view) => view.approvals.length === 1);
+  assert.deepEqual(approval.warnings, ["Card number that ends in 1111"]);
+  assert.match(approval.detail, /•••• •••• •••• 1111/);
+  await call(server, "decide_approval", { id: approval.id, decision: "refuse" });
 });
 
 const tab = (page, name) => page.click(`#profile [data-key="tab-${name}"]`);

@@ -39,6 +39,14 @@ pub fn get(db: &Db, id: &str) -> Result<Option<Chat>> {
     Ok(db.conn().query_row(&format!("SELECT {COLUMNS} FROM chats WHERE id = ?"), [id], chat).optional()?)
 }
 
+/// The person calls bots and chats by name, so two of them cannot share one. `id` is the chat that wants the name.
+pub fn check_free(db: &Db, id: &str, name: &str) -> Result<()> {
+    if list(db)?.iter().any(|chat| chat.id != id && chat.name.eq_ignore_ascii_case(name)) {
+        return Err(format!("A chat already uses the name {name}").into());
+    }
+    Ok(())
+}
+
 /// Saves a chat. An empty ID makes a new one. Returns the ID.
 pub fn save(db: &Db, state: &State, wanted: &Chat) -> Result<String> {
     let name = wanted.name.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -64,10 +72,10 @@ pub fn save(db: &Db, state: &State, wanted: &Chat) -> Result<String> {
     if bots.iter().any(|bot| state.bot(bot).is_none()) {
         return Err("One of these bots is not in your crew".into());
     }
-    let taken = |other: &str| other.eq_ignore_ascii_case(&name);
-    if state.bots.iter().any(|bot| taken(&bot.name)) || list(db)?.iter().any(|chat| chat.id != wanted.id && taken(&chat.name)) {
-        return Err(format!("{name} is in use already").into());
+    if state.bots.iter().any(|bot| bot.name.eq_ignore_ascii_case(&name)) {
+        return Err(format!("A bot already uses the name {name}").into());
     }
+    check_free(db, &wanted.id, &name)?;
     let members = serde_json::to_string(&bots)?;
     let conn = db.conn();
     if wanted.id.is_empty() {
@@ -85,12 +93,16 @@ pub fn save(db: &Db, state: &State, wanted: &Chat) -> Result<String> {
     if changed == 0 { Err("Crewdy has no such chat".into()) } else { Ok(wanted.id.clone()) }
 }
 
+pub fn rename(db: &Db, id: &str, name: &str) -> Result<()> {
+    db.conn().execute("UPDATE chats SET name = ? WHERE id = ?", [name, id])?;
+    Ok(())
+}
+
 pub fn set_archived(db: &Db, id: &str, archived: bool) -> Result<()> {
     db.conn().execute("UPDATE chats SET archived = ? WHERE id = ?", params![archived, id])?;
     Ok(())
 }
 
-/// A new message brings an archived chat back only when the person writes in it, so this sets only the mark.
 pub fn set_unread(db: &Db, id: &str, unread: bool) -> Result<()> {
     db.conn().execute("UPDATE chats SET unread = ? WHERE id = ?", params![unread, id])?;
     Ok(())
@@ -101,14 +113,14 @@ pub fn delete(db: &Db, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Takes a deleted bot out of each chat. A chat with no bot goes too, and this returns its ID.
-pub fn leave(db: &Db, bot: &str) -> Result<Vec<String>> {
+/// Takes a deleted bot out of each chat. A chat with no bot goes too, and this returns its ID and its name.
+pub fn leave(db: &Db, bot: &str) -> Result<Vec<(String, String)>> {
     let mut empty = Vec::new();
     for mut chat in list(db)?.into_iter().filter(|chat| chat.bots.iter().any(|member| member == bot)) {
         chat.bots.retain(|member| member != bot);
         if chat.bots.is_empty() {
             delete(db, &chat.id)?;
-            empty.push(chat.id);
+            empty.push((chat.id, chat.name));
         } else {
             db.conn().execute("UPDATE chats SET bots = ? WHERE id = ?", params![serde_json::to_string(&chat.bots)?, chat.id])?;
         }
@@ -184,7 +196,7 @@ mod tests {
         for bot in &chat.bots[..2] {
             assert!(leave(&db, bot).unwrap().is_empty());
         }
-        assert_eq!(leave(&db, &chat.bots[2]).unwrap(), [id]);
+        assert_eq!(leave(&db, &chat.bots[2]).unwrap(), [(id, "Holiday".to_string())]);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use crate::Result;
 use crate::db::Db;
 use crate::harness::Stop;
 use crate::redact::redact;
-use crate::shell;
+use crate::{outgoing, shell};
 use crate::state::now;
 use crewdy_protocol::{Approval, Rule};
 use rusqlite::params;
@@ -220,7 +220,9 @@ impl Approvals {
     }
 
     /// Puts an action on the list. The answer comes from `wait`.
-    pub fn add(&self, chat: &str, bot: &str, turn: i64, ask: &Ask, kind: Option<&str>) -> Approval {
+    pub fn add(&self, chat: &str, bot: &str, turn: i64, ask: &Ask, kind: Option<&str>, folder: &Path) -> Approval {
+        let leaves = kind == Some("message");
+        let detail = redact(&ask.input);
         let approval = Approval {
             id: format!("a{}", self.count.fetch_add(1, Ordering::Relaxed)),
             chat: chat.into(),
@@ -228,9 +230,10 @@ impl Approvals {
             exchange: turn,
             tool: ask.tool.clone(),
             title: title(ask),
-            detail: redact(&ask.input),
+            detail: if leaves { outgoing::mask(&detail) } else { detail },
             sensitive: kind.map(Into::into),
             rule: rule_name(ask).filter(|_| kind.is_none()),
+            warnings: if leaves { outgoing::warnings(&ask.input, folder) } else { Vec::new() },
             created: now(),
             expires: now() + WAIT_SECONDS,
         };
@@ -357,10 +360,10 @@ mod tests {
 
     #[test]
     fn an_approval_works_once_and_only_for_its_action() {
-        let approvals = Approvals::default();
+        let (approvals, folder) = (Approvals::default(), Path::new("/tmp"));
         let (first, second) = (
-            approvals.add("b1", "b1", 1, &shell("rm a"), Some("delete")),
-            approvals.add("b1", "b1", 1, &shell("rm b"), Some("delete")),
+            approvals.add("b1", "b1", 1, &shell("rm a"), Some("delete"), folder),
+            approvals.add("b1", "b1", 1, &shell("rm b"), Some("delete"), folder),
         );
         assert!(approvals.decide(&first.id, "always").is_err());
         approvals.decide(&first.id, "once").unwrap();
@@ -369,5 +372,7 @@ mod tests {
         assert_eq!(approvals.list().len(), 1);
         assert_eq!(approvals.wait(&Approval { expires: now(), ..second.clone() }, &Stop::default()), Choice::NoAnswer);
         assert!(approvals.decide(&second.id, "once").is_err());
+        let mail = approvals.add("b1", "b1", 1, &shell("mail -s 'Card 4111 1111 1111 1111' sam@example.com"), Some("message"), folder);
+        assert!(mail.warnings[0].contains("1111") && !mail.detail.contains("4111"));
     }
 }

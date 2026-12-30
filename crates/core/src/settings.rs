@@ -19,6 +19,18 @@ pub fn load() -> Settings {
         .unwrap_or_default()
 }
 
+/// True for a time such as "07:30".
+fn is_time(text: &str) -> bool {
+    let part = |text: &str, limit: u8| text.len() == 2 && text.parse().is_ok_and(|value: u8| value < limit);
+    text.split_once(':').is_some_and(|(hour, minute)| part(hour, 24) && part(minute, 60))
+}
+
+/// True when the local time `now`, such as "23:10", is in the quiet hours. They can go over midnight.
+pub fn is_quiet(settings: &Settings, now: &str) -> bool {
+    let (from, to) = (settings.quiet_from.as_str(), settings.quiet_to.as_str());
+    if from <= to { from <= now && now < to } else { now >= from || now < to }
+}
+
 pub fn check(settings: &Settings) -> Result<()> {
     if !APPEARANCES.contains(&settings.appearance.as_str()) {
         return Err("Use system, light, or dark".into());
@@ -28,6 +40,10 @@ pub fn check(settings: &Settings) -> Result<()> {
     }
     if settings.audit_days == 0 {
         return Err("Keep the activity log for 1 day or more".into());
+    }
+    let (from, to) = (&settings.quiet_from, &settings.quiet_to);
+    if from.is_empty() != to.is_empty() || [from, to].iter().any(|time| !time.is_empty() && !is_time(time)) {
+        return Err("Use a start and an end such as 22:00 and 07:00 for quiet hours".into());
     }
     Ok(())
 }
@@ -56,5 +72,20 @@ mod tests {
         };
         assert!(check(&fast).is_err());
         assert!(check(&Settings::default()).is_ok());
+    }
+
+    #[test]
+    fn quiet_hours_go_over_midnight() {
+        let set = |from: &str, to: &str| Settings { quiet_from: from.into(), quiet_to: to.into(), ..Settings::default() };
+        let night = set("22:00", "07:00");
+        check(&night).unwrap();
+        for (now, quiet) in [("21:59", false), ("22:00", true), ("03:00", true), ("07:00", false), ("12:00", false)] {
+            assert_eq!(is_quiet(&night, now), quiet, "{now}");
+        }
+        assert!(is_quiet(&set("12:00", "13:00"), "12:30") && !is_quiet(&set("12:00", "13:00"), "13:00"));
+        assert!(!is_quiet(&Settings::default(), "00:00") && !is_quiet(&set("08:00", "08:00"), "08:00"));
+        for (from, to) in [("22:00", ""), ("25:00", "07:00"), ("7:00", "08:00"), ("22:60", "07:00")] {
+            assert!(check(&set(from, to)).is_err(), "{from} {to}");
+        }
     }
 }

@@ -12,10 +12,12 @@ use crate::gateway::Gateway;
 use crate::harness::Stop;
 use crate::memory::{self, New};
 use crate::{
-    Result, audit, avatars_dir, bot_dir, data_dir, harness, history, mascot, models_dir, only_mine, profile, routines, settings,
-    state_path,
+    Result, audit, avatars_dir, bot_dir, chats, data_dir, harness, history, mascot, models_dir, only_mine, pages, profile,
+    routines, settings, skills, state_path, tasks,
 };
-use crewdy_protocol::{About, Approval, BotView, CHANGED, Exchange, Harness, LINES, Routine, Settings, TRAINING, View};
+use crewdy_protocol::{
+    About, BotView, CHANGED, Chat, Exchange, Harness, LINES, Routine, Settings, Skill, TRAINING, View,
+};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -70,8 +72,9 @@ pub trait Host: Send + Sync {
     fn version(&self) -> String;
     /// A status line changed. The desktop app shows it in the menu bar menu.
     fn line_changed(&self, _line: usize, _text: &str) {}
-    /// The view was read. The desktop app names the primary bot in the menu bar menu.
-    fn view_read(&self, _state: &State) {}
+    /// The view was read. The desktop app names the primary bot in the menu bar menu, and shows how much waits for the
+    /// person.
+    fn view_read(&self, _state: &State, _needs: usize) {}
     /// The settings changed. The desktop app shows or hides the tray icon and sets the theme.
     fn settings_changed(&self, _settings: &Settings) {}
     /// True when the person can see the open page now, so a new reply there is read.
@@ -86,6 +89,9 @@ pub trait Host: Send + Sync {
     }
     fn voices(&self) -> Vec<String> {
         platform::voices()
+    }
+    fn screen_locked(&self) -> bool {
+        platform::screen_locked()
     }
     /// Shows a system notification.
     fn notify(&self, title: &str, text: &str) {
@@ -127,6 +133,8 @@ pub struct Crewdy {
     dictate: Mutex<Option<String>>,
     /// The next spoken prompt is a task to learn, from Teach a task.
     task: AtomicBool,
+    /// When bots spoke before the person asked, in the last hour.
+    pub(crate) spoken: Mutex<Vec<Instant>>,
 }
 
 pub fn listen_label(listening: bool) -> &'static str {
@@ -181,18 +189,6 @@ fn sentence(text: &str) -> String {
     })
 }
 
-/// The ID and the name of the bot that a wake word belongs to.
-fn bot_for_word(word: &str) -> (String, String) {
-    State::load(&state_path())
-        .ok()
-        .and_then(|state| {
-            state
-                .bot_for_word(word)
-                .map(|bot| (bot.id.clone(), bot.name.clone()))
-        })
-        .unwrap_or_else(|| (word.to_string(), word.to_string()))
-}
-
 /// What a bot does now, from its queue, its approvals, and its last turn.
 fn bot_state(working: bool, needs: usize, last: Option<&Exchange>) -> String {
     let state = if needs > 0 {
@@ -219,7 +215,7 @@ fn bot_view(state: &State, bot: &Bot) -> BotView {
         voice: bot.voice.clone(),
         speed: bot.speed.unwrap_or(1.0),
         name_problem: state.check_name(&bot.id, &bot.name).err().map(|e| e.to_string()),
-        has_word: state.has_word(bot),
+        has_word: state.has_word(&bot.name),
         primary: state.primary.as_deref() == Some(bot.id.as_str()),
         pinned: bot.pinned,
         hidden: bot.hidden,
@@ -227,6 +223,7 @@ fn bot_view(state: &State, bot: &Bot) -> BotView {
         role: bot.role.clone(),
         state: bot_state(false, 0, None),
         needs: 0,
+        breaks_quiet: bot.breaks_quiet,
     }
 }
 
@@ -257,6 +254,7 @@ impl Crewdy {
             eprintln!("Crewdy could not read the old chats: {error}");
         }
         let interrupted = history::interrupt_open(&db)?;
+        tasks::fail_open(&db)?;
         history::prune(&db, settings.history_days)?;
         audit::prune(&db, settings.audit_days)?;
         let crewdy: &'static Self = Box::leak(Box::new(Self {
@@ -283,6 +281,7 @@ impl Crewdy {
             listening: AtomicBool::new(settings.listening),
             dictate: Mutex::default(),
             task: AtomicBool::new(false),
+            spoken: Mutex::default(),
         }));
         if interrupted > 0 {
             crewdy.host.notify("Crewdy", "A bot was interrupted. Open its chat to try again.");
@@ -305,6 +304,41 @@ impl Crewdy {
         match cmd {
             "view" => Ok(serde_json::to_value(self.view())?),
             "open_page" => self.open_page(arg(args, "bot")?).and_then(|()| done()),
+            "save_chat" => Ok(json!(self.save_chat(&arg::<Chat>(args, "chat")?)?)),
+            "archive_chat" => {
+                chats::set_archived(&self.db, &arg::<String>(args, "chat")?, arg(args, "archived")?)?;
+                self.changed();
+                done()
+            }
+            "remove_chat" => self.remove_chat(&arg::<String>(args, "chat")?).and_then(|()| done()),
+            "list_tasks" => Ok(serde_json::to_value(tasks::list(&self.db)?)?),
+            "resolve_task" => {
+                tasks::resolve(&self.db, arg(args, "id")?, arg(args, "resolved")?)?;
+                self.changed();
+                done()
+            }
+            "list_pages" => Ok(serde_json::to_value(pages::list(&self.db, arg::<Option<String>>(args, "bot")?.as_deref())?)?),
+            "read_page" => Ok(serde_json::to_value(pages::get(&self.db, arg(args, "id")?)?)?),
+            "save_page" => {
+                let (title, body): (String, String) = (arg(args, "title")?, arg(args, "body")?);
+                let revision = pages::save(&self.db, arg(args, "id")?, &title, &body, arg(args, "revision")?)?;
+                self.changed();
+                Ok(json!(revision))
+            }
+            "page_versions" => Ok(serde_json::to_value(pages::revisions(&self.db, arg(args, "id")?)?)?),
+            "delete_page" => {
+                pages::delete(&self.db, arg(args, "id")?)?;
+                self.changed();
+                done()
+            }
+            "list_skills" => Ok(serde_json::to_value(skills::list(&self.db)?)?),
+            "save_skill" => skills::save(&self.db, &arg::<Skill>(args, "skill")?).and_then(|()| done()),
+            "delete_skill" => skills::delete(&self.db, &arg::<String>(args, "name")?).and_then(|()| done()),
+            "set_breaks_quiet" => {
+                let on: bool = arg(args, "on")?;
+                self.change_bot(&arg::<String>(args, "bot")?, |b| b.breaks_quiet = on)?;
+                done()
+            }
             "add_bot" => Ok(json!(self.add_bot(&arg::<String>(args, "name")?, &arg::<String>(args, "harness")?)?)),
             "set_harness" => self.set_harness(&arg::<String>(args, "bot")?, &arg::<String>(args, "harness")?).and_then(|()| done()),
             "check_harnesses" => Ok(serde_json::to_value(self.check_harnesses())?),
@@ -340,8 +374,7 @@ impl Crewdy {
             }
             "delete_chat" => {
                 let bot: String = arg(args, "bot")?;
-                self.stop_turn(&bot);
-                history::remove(&self.db, &bot)?;
+                self.empty_chat(&bot)?;
                 self.changed();
                 done()
             }
@@ -518,9 +551,12 @@ impl Crewdy {
 
     pub fn view(&self) -> View {
         let state = State::load(&state_path()).unwrap_or_default();
-        // The page asks for the view after each change, so the menu bar name stays current with it.
-        self.host.view_read(&state);
-        let (page, approvals) = (state.shown_page(), self.approvals.list());
+        let (page, approvals) = (self.shown_page(&state), self.approvals.list());
+        // The bot and the chat of each thing that waits for the person.
+        let mut needs = tasks::needs(&self.db).unwrap_or_default();
+        needs.extend(approvals.iter().map(|approval| (approval.bot.clone(), approval.chat.clone())));
+        // The page asks for the view after each change, so the menu bar stays current with it.
+        self.host.view_read(&state, needs.len());
         let history = self.shown_history(&page).unwrap_or_else(|error| {
             eprintln!("chat file: {error}");
             HashMap::new()
@@ -529,7 +565,28 @@ impl Crewdy {
             bots: state
                 .sidebar_order()
                 .into_iter()
-                .map(|bot| self.live_view(bot_view(&state, bot), &approvals, &history))
+                .map(|bot| {
+                    let mut view = bot_view(&state, bot);
+                    view.needs = needs.iter().filter(|(bot, _)| *bot == view.id).count();
+                    let asks = approvals.iter().filter(|approval| approval.bot == view.id).count();
+                    let last = history.get(&view.id).and_then(|turns| turns.last());
+                    view.state = bot_state(self.queue.is_working(&view.id), asks, last);
+                    view
+                })
+                .collect(),
+            chats: chats::list(&self.db)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|chat| {
+                    let asks = approvals.iter().filter(|approval| approval.chat == chat.id).count();
+                    let last = history.get(&chat.id).and_then(|turns| turns.last());
+                    Chat {
+                        needs: needs.iter().filter(|(_, id)| *id == chat.id).count(),
+                        state: bot_state(self.queue.works_in(&chat.id), asks, last),
+                        has_word: state.has_word(&chat.name),
+                        ..chat
+                    }
+                })
                 .collect(),
             page,
             colors: mascot::COLORS.map(|(name, hex)| (name.into(), hex.into())).into(),
@@ -539,7 +596,7 @@ impl Crewdy {
             lines: self.lines(),
             history,
             listening: self.listening(),
-            needs: approvals.len(),
+            needs: needs.len(),
             approvals,
         }
     }
@@ -554,11 +611,10 @@ impl Crewdy {
         Ok(history)
     }
 
-    fn live_view(&self, mut view: BotView, approvals: &[Approval], history: &HashMap<String, Vec<Exchange>>) -> BotView {
-        view.needs = approvals.iter().filter(|approval| approval.bot == view.id).count();
-        let last = history.get(&view.id).and_then(|turns| turns.last());
-        view.state = bot_state(self.queue.is_working(&view.id), view.needs, last);
-        view
+    /// The bot or the chat on screen.
+    pub(crate) fn shown_page(&self, state: &State) -> String {
+        let chat = state.page.as_deref().filter(|page| chats::get(&self.db, page).is_ok_and(|chat| chat.is_some()));
+        chat.map_or_else(|| state.shown_page(), Into::into)
     }
 
     fn check_harnesses(&self) -> Vec<Harness> {
@@ -568,12 +624,68 @@ impl Crewdy {
         found
     }
 
-    /// The name people see for a bot ID, which stays the same after a rename.
-    pub(crate) fn name_of(&self, bot: &str) -> String {
-        State::load(&state_path())
+    /// The name people see for the ID of a bot or a chat, which stays the same after a rename.
+    pub(crate) fn name_of(&self, id: &str) -> String {
+        let bot = State::load(&state_path()).ok().and_then(|state| state.bot(id).map(|bot| bot.name.clone()));
+        let chat = || chats::get(&self.db, id).ok().flatten().map(|chat| chat.name);
+        bot.or_else(chat).unwrap_or_else(|| id.into())
+    }
+
+    /// The ID and the name of the bot or the chat that a wake word belongs to.
+    fn owner_of(&self, word: &str) -> (String, String) {
+        let bot = State::load(&state_path())
             .ok()
-            .and_then(|state| state.bot(bot).map(|bot| bot.name.clone()))
-            .unwrap_or_else(|| bot.into())
+            .and_then(|state| state.bot_for_word(word).map(|bot| (bot.id.clone(), bot.name.clone())));
+        let chat = || {
+            let chats = chats::list(&self.db).unwrap_or_default();
+            chats.into_iter().find(|chat| state::word(&chat.name) == word).map(|chat| (chat.id, chat.name))
+        };
+        bot.or_else(chat).unwrap_or_else(|| (word.into(), word.into()))
+    }
+
+    /// Makes or changes a group or a channel. A new name needs a new wake word.
+    fn save_chat(&'static self, wanted: &Chat) -> Result<String> {
+        let state = State::load(&state_path())?;
+        let old = chats::get(&self.db, &wanted.id)?;
+        let id = chats::save(&self.db, &state, wanted)?;
+        let saved = chats::get(&self.db, &id)?.ok_or("Crewdy has no such chat")?;
+        self.change_state(|state| {
+            match &old {
+                Some(old) if old.name != saved.name => state.forget_word(&old.name),
+                Some(_) => {}
+                None => state.page = Some(id.clone()),
+            }
+            Ok(())
+        })?;
+        if old.is_none() && saved.kind == "channel" {
+            self.open_channel(&id, &saved.bots[0])?;
+        }
+        Ok(id)
+    }
+
+    fn remove_chat(&self, id: &str) -> Result<()> {
+        let chat = chats::get(&self.db, id)?.ok_or("Crewdy has no such chat")?;
+        self.empty_chat(id)?;
+        chats::delete(&self.db, id)?;
+        self.change_state(|state| {
+            state.forget_word(&chat.name);
+            Ok(())
+        })
+    }
+
+    /// Ends the work in a chat, and deletes its turns.
+    fn empty_chat(&self, chat: &str) -> Result<()> {
+        self.stop_turn(chat);
+        // A turn that ends now would write in the chat again.
+        self.wait_until(|| !self.queue.works_in(chat));
+        history::remove(&self.db, chat)
+    }
+
+    fn wait_until(&self, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() && start.elapsed() < STOP_WAIT {
+            thread::sleep(STOP_CHECK);
+        }
     }
 
     fn transcript(&self, chat: &str) -> Result<String> {
@@ -609,8 +721,9 @@ impl Crewdy {
         let _files = self.files.lock().unwrap();
         let path = state_path();
         let mut state = State::load(&path)?;
-        if let Ok(shown) = state.bot_mut(&bot) {
-            shown.unread = false;
+        match state.bot_mut(&bot) {
+            Ok(shown) => shown.unread = false,
+            Err(_) => chats::set_unread(&self.db, &bot, false)?,
         }
         state.page = Some(bot);
         state.save(&path)
@@ -618,6 +731,7 @@ impl Crewdy {
 
     /// Adds a bot with no wake word yet and opens its page. The window then asks the person to teach the wake name.
     fn add_bot(&self, name: &str, harness: &str) -> Result<String> {
+        chats::check_free(&self.db, "", name.trim())?;
         let mut id = String::new();
         self.change_state(|state| {
             id = state.add_bot(name, harness)?;
@@ -653,13 +767,19 @@ impl Crewdy {
         if let Some(avatar) = avatar {
             let _ = std::fs::remove_file(avatar);
         }
-        self.stop_turn(bot);
+        self.drop_jobs(|job| job.bot == bot, "You deleted this bot");
         // The agent can still write in the folder until its turn ends.
-        let start = Instant::now();
-        while self.queue.is_working(bot) && start.elapsed() < STOP_WAIT {
-            thread::sleep(STOP_CHECK);
-        }
+        self.wait_until(|| !self.queue.is_working(bot));
         history::remove(&self.db, bot)?;
+        for (empty, name) in chats::leave(&self.db, bot)? {
+            history::remove(&self.db, &empty)?;
+            self.change_state(|state| {
+                state.forget_word(&name);
+                Ok(())
+            })?;
+        }
+        tasks::delete_of(&self.db, bot)?;
+        pages::keep_of(&self.db, bot)?;
         approvals::remove_rules_of(&self.db, bot)?;
         memory::delete_of(&self.db, bot)?;
         routines::delete_of(&self.db, bot)?;
@@ -694,7 +814,7 @@ impl Crewdy {
         ))
     }
 
-    /// A new message brings a hidden bot back to the sidebar. A reply off screen also marks it unread.
+    /// A new message brings a hidden bot back to the sidebar. A reply off screen also marks the bot or the chat unread.
     pub(crate) fn mark_message(&self, bot: &str, reply: bool) {
         let _files = self.files.lock().unwrap();
         let path = state_path();
@@ -703,6 +823,9 @@ impl Crewdy {
         };
         let on_page = state.page.as_deref() == Some(bot) && self.host.page_in_view();
         let Ok(changed) = state.bot_mut(bot) else {
+            if reply && !on_page {
+                let _ = chats::set_unread(&self.db, bot, true);
+            }
             return;
         };
         changed.hidden = false;
@@ -736,22 +859,39 @@ impl Crewdy {
         self.show(STATUS, idle_status(self.listening()));
     }
 
-    /// Puts a prompt of the person in the bot's queue. The answer comes on another thread, so the caller does not wait.
-    fn deliver(&'static self, bot: &str, text: &str) -> Result<()> {
+    /// The bots that a prompt goes to, each with the text that its agent gets.
+    fn receivers(&self, chat: &str, text: &str) -> Result<Vec<(String, String)>> {
+        let state = State::load(&state_path())?;
+        let bots = if state.bot(chat).is_some() {
+            vec![chat.to_string()]
+        } else {
+            chats::targets(&chats::get(&self.db, chat)?.ok_or("This bot is not in your crew")?, &state, text)
+        };
+        let skills = skills::list(&self.db)?;
+        bots.into_iter().map(|bot| skills::expand(&skills, &bot, text).map(|text| (bot, text))).collect()
+    }
+
+    /// Puts a prompt of the person in the queue of the bot, or of each bot that it names in a group. The answer comes on
+    /// another thread, so the caller does not wait.
+    fn deliver(&'static self, chat: &str, text: &str) -> Result<()> {
+        let receivers = self.receivers(chat, text)?;
         let count = {
             let _files = self.files.lock().unwrap();
             let path = state_path();
             let mut state = State::load(&path)?;
-            state.bot(bot).ok_or("This bot is not in your crew")?;
             let count = state.record_send();
             state.save(&path)?;
             count
         };
-        self.mark_message(bot, false);
-        self.show(PROMPT, format!("{}: {text}", self.name_of(bot)));
+        self.mark_message(chat, false);
+        chats::set_archived(&self.db, chat, false)?;
+        self.show(PROMPT, format!("{}: {text}", self.name_of(chat)));
         self.show(WEEK, week_line(count));
         self.host.play(Sound::Sent);
-        self.queue_prompt(bot, bot, text, Lane::Person, "user").map(drop)
+        for (bot, prompt) in receivers {
+            self.queue_prompt(chat, &bot, text, prompt, Lane::Person, "user")?;
+        }
+        Ok(())
     }
 
     /// A prompt typed in the chat, or a choice clicked in it. It goes the same way as a spoken prompt.
@@ -867,10 +1007,10 @@ impl Crewdy {
                 if settings::load().wake_sound {
                     self.host.play(Sound::Wake);
                 }
-                self.show(STATUS, format!("Listening for {}", bot_for_word(&word).1));
+                self.show(STATUS, format!("Listening for {}", self.owner_of(&word).1));
             }
             Event::Prompt { bot: word, text, voice } => {
-                let (bot, name) = bot_for_word(&word);
+                let (bot, name) = self.owner_of(&word);
                 let mut text = sentence(&text);
                 if self.task.swap(false, Ordering::Relaxed) && !text.is_empty() {
                     text = format!("{TASK_PROMPT}{text}");
@@ -940,12 +1080,10 @@ impl Crewdy {
                         words = Some(state.words);
                     }
                 }
-                if let Some(bot) = self.dictate.lock().unwrap().take() {
-                    let state = State::load(&state_path())?;
-                    if let Some(bot) = state.bot(&bot) {
-                        listener.start(&bot.word());
-                        self.show(STATUS, format!("Listening for {}", bot.name));
-                    }
+                if let Some(id) = self.dictate.lock().unwrap().take() {
+                    let name = self.name_of(&id);
+                    listener.start(&state::word(&name));
+                    self.show(STATUS, format!("Listening for {name}"));
                 }
                 // A reply read aloud can say a bot name, and that must not wake the bot.
                 if !listener.is_listening() {
@@ -965,10 +1103,11 @@ impl Crewdy {
         }
     }
 
-    /// Records the name 5 times from the live microphone, then makes it the bot's name and wake word.
+    /// Records the name 5 times from the live microphone, then makes it the name and the wake word of the bot or the chat.
     fn teach(&self, id: &str, name: &str) -> Result<String> {
         let state = State::load(&state_path())?;
         let name = state.check_name(id, name)?;
+        chats::check_free(&self.db, id, &name)?;
         let rate = *self.rate.get().ok_or("The microphone is not ready")?;
         let engine = Engine::load(&models_dir())?;
         let (sender, mic) = channel();
@@ -989,7 +1128,16 @@ impl Crewdy {
         self.host.emit(TRAINING, json!(TAKES + 1));
         let word = engine.enroll(&name, &takes, rate)?;
         let voice = engine.embedding(rate, &takes.concat())?;
-        self.change_state(|state| state.rename(id, &name, word, voice))?;
+        let chat = chats::get(&self.db, id)?;
+        self.change_state(|state| {
+            let Some(chat) = &chat else {
+                return state.rename(id, &name, word, voice);
+            };
+            chats::rename(&self.db, id, &name)?;
+            state.forget_word(&chat.name);
+            state.add_word(word, voice);
+            Ok(())
+        })?;
         Ok(name)
     }
 }

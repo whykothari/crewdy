@@ -106,6 +106,12 @@ pub fn revisions(db: &Db, id: i64) -> Result<Vec<Page>> {
     Ok(query.query_map([id], page)?.collect::<rusqlite::Result<_>>()?)
 }
 
+/// The pages of a deleted bot stay in the library, because the person can still need them.
+pub fn keep_of(db: &Db, bot: &str) -> Result<()> {
+    db.conn().execute("UPDATE pages SET bot = '' WHERE bot = ?", [bot])?;
+    Ok(())
+}
+
 pub fn delete(db: &Db, id: i64) -> Result<()> {
     db.conn().execute("DELETE FROM pages WHERE id = ?", [id])?;
     Ok(())

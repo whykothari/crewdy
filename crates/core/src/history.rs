@@ -21,6 +21,8 @@ const HIT_LENGTH: usize = 160;
 const COLUMNS: &str =
     "id, bot, time, prompt, answer, choices, answered, status, error, origin, harness, model, tokens_in, tokens_out";
 
+/// These are not talk: a line from Crewdy, and a run of a routine that had nothing to report.
+const SILENT: &str = "('note', 'quiet')";
 /// A turn that can still change. After a restart none of these runs any more.
 const OPEN: &str = "('queued', 'working', 'waiting', 'paused')";
 
@@ -188,7 +190,7 @@ pub fn turn(db: &Db, id: i64) -> Result<(String, Exchange)> {
 pub fn page(db: &Db, chat: &str, before: Option<i64>) -> Result<Vec<Exchange>> {
     let conn = db.conn();
     let mut query = conn.prepare(&format!(
-        "SELECT {COLUMNS} FROM turns WHERE chat = ? AND id < ? ORDER BY id DESC LIMIT {PAGE_SIZE}"
+        "SELECT {COLUMNS} FROM turns WHERE chat = ? AND id < ? AND status != 'quiet' ORDER BY id DESC LIMIT {PAGE_SIZE}"
     ))?;
     let mut turns = query
         .query_map(params![chat, before.unwrap_or(i64::MAX)], exchange)?
@@ -201,19 +203,21 @@ pub fn page(db: &Db, chat: &str, before: Option<i64>) -> Result<Vec<Exchange>> {
 pub fn last_of_each(db: &Db) -> Result<HashMap<String, Vec<Exchange>>> {
     let conn = db.conn();
     let mut query = conn.prepare(&format!(
-        "SELECT {COLUMNS}, chat FROM turns WHERE id IN (SELECT max(id) FROM turns WHERE status != 'note' GROUP BY chat)"
+        "SELECT {COLUMNS}, chat FROM turns WHERE id IN (SELECT max(id) FROM turns WHERE status NOT IN {SILENT} GROUP BY chat)"
     ))?;
     let rows = query.query_map([], |row| Ok((row.get(14)?, vec![exchange(row)?])))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// The turns of a chat after `seen` and before `turn`, with their calls, oldest first.
-pub fn between(db: &Db, chat: &str, seen: i64, turn: i64) -> Result<Vec<Exchange>> {
+/// The turns of a chat before `turn` that the session of `bot` does not know, with their calls, oldest first. `seen` is
+/// the last turn of that session. Another bot of a group can answer an older turn after it.
+pub fn between(db: &Db, chat: &str, bot: &str, seen: i64, turn: i64) -> Result<Vec<Exchange>> {
     let conn = db.conn();
     let mut query = conn.prepare(&format!(
-        "SELECT {COLUMNS} FROM turns WHERE chat = ? AND id > ? AND id < ? AND status != 'note' ORDER BY id"
+        "SELECT {COLUMNS} FROM turns WHERE chat = ?1 AND id < ?4 AND status NOT IN {SILENT} AND CASE WHEN bot = ?2 THEN id > ?3
+         ELSE answered > 0 AND (id > ?3 OR answered >= (SELECT time FROM turns WHERE id = ?3)) END ORDER BY id"
     ))?;
-    let turns = query.query_map(params![chat, seen, turn], exchange)?.collect::<rusqlite::Result<_>>()?;
+    let turns = query.query_map(params![chat, bot, seen, turn], exchange)?.collect::<rusqlite::Result<_>>()?;
     with_calls(&conn, turns)
 }
 
@@ -305,8 +309,8 @@ pub fn search(db: &Db, text: &str) -> Result<Vec<Hit>> {
     let conn = db.conn();
     let mut query = conn.prepare(&format!(
         "SELECT id, chat, bot, time, prompt, answer FROM turns
-         WHERE prompt LIKE ?1 ESCAPE '\\' OR answer LIKE ?1 ESCAPE '\\' OR id IN
-         (SELECT turn FROM calls WHERE input LIKE ?1 ESCAPE '\\' OR output LIKE ?1 ESCAPE '\\')
+         WHERE status != 'quiet' AND (prompt LIKE ?1 ESCAPE '\\' OR answer LIKE ?1 ESCAPE '\\' OR id IN
+         (SELECT turn FROM calls WHERE input LIKE ?1 ESCAPE '\\' OR output LIKE ?1 ESCAPE '\\'))
          ORDER BY id DESC LIMIT {HITS}"
     ))?;
     let rows = query.query_map([pattern], |row| {
@@ -321,11 +325,17 @@ pub fn search(db: &Db, text: &str) -> Result<Vec<Hit>> {
 
 /// The whole chat as Markdown, or none when it is empty. `name` gives the name of a bot by its ID.
 pub fn transcript(db: &Db, chat: &str, name: impl Fn(&str) -> String) -> Result<Option<String>> {
-    let turns = between(db, chat, 0, i64::MAX)?;
+    let turns = {
+        let conn = db.conn();
+        let mut query = conn.prepare(&format!("SELECT {COLUMNS} FROM turns WHERE chat = ? AND status NOT IN {SILENT} ORDER BY id"))?;
+        let turns = query.query_map([chat], exchange)?.collect::<rusqlite::Result<_>>()?;
+        with_calls(&conn, turns)?
+    };
     let mut parts = Vec::new();
     for turn in turns {
         if !turn.prompt.is_empty() {
-            parts.push(format!("**You:** {}", turn.prompt));
+            let author = turn.origin.strip_prefix("bot:").map_or_else(|| "You".into(), &name);
+            parts.push(format!("**{author}:** {}", turn.prompt));
         }
         for call in &turn.calls {
             parts.push(format!("- {} ({}): `{}`", call.name, call.status, call.input.replace('`', "'").replace('\n', " ")));
