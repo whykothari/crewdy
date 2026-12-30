@@ -252,7 +252,7 @@ async function takeControl(assistant, { login = "", teaching = false } = {}) {
   showSteps([]);
   document.getElementById("computer-done").textContent = teaching ? "Done" : "Give back";
   document.getElementById("computer-name").textContent = teaching ? `Teach ${assistant.name} a task` : `The browser of ${assistant.name}`;
-  document.getElementById("computer-note").textContent = teaching ? "Do the task once. Crewdy writes down each step, but never a password, a code, or a card number."
+  document.getElementById("computer-note").textContent = teaching ? "Do the task once. Crewdy writes down each step and leaves out the passwords, codes, and card numbers it finds. You check the steps at the end."
     : `${assistant.name} waits while you have the control. It can read the page that you leave open.`;
   steering.address.value = "";
   dialog.showModal();
