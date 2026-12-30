@@ -7,7 +7,6 @@ use crate::speech::Engine;
 use crate::state::{State, now};
 use crate::{Result, apps, harness, models_dir, platform, state_path};
 use crewdy_protocol::{Check, Harness, Usage};
-use std::process::Command;
 
 const READY: &str = "ready";
 /// The person must do something.
@@ -41,7 +40,7 @@ fn agent_lines(agents: &[Harness]) -> Vec<Check> {
 /// Whether git runs. macOS has a git that only opens an install window, so this asks for the developer tools first.
 fn git_line() -> Check {
     let fix = if cfg!(target_os = "macos") { "Run xcode-select --install in a terminal." } else { "Install git with your package manager." };
-    let runs = |program: &std::path::Path, arg: &str| Command::new(program).arg(arg).output().ok().filter(|output| output.status.success());
+    let runs = |program: &std::path::Path, arg: &str| platform::command(program).arg(arg).output().ok().filter(|output| output.status.success());
     let found = harness::find_program("git")
         .filter(|path| !path.starts_with("/usr/bin") || !cfg!(target_os = "macos") || runs("/usr/bin/xcode-select".as_ref(), "-p").is_some())
         .and_then(|path| runs(&path, "--version"));

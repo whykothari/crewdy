@@ -7,9 +7,12 @@ use crewdy_core::platform::{self, Sound};
 use crewdy_core::speech::Engine;
 use crewdy_core::state::State;
 use crewdy_core::{DATA_DIR_VAR, Result, data_dir, models_dir, settings, state_path};
-use crewdy_protocol::{LINES, MENU, Settings};
+#[cfg(target_os = "macos")]
+use crewdy_protocol::MENU;
+use crewdy_protocol::{LINES, Settings};
 use crewdy_server::{Events, Options};
 use serde_json::{Value, json};
+use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::thread;
@@ -253,6 +256,8 @@ const VIEW_COMMANDS: [(&str, &str, &str); 4] = [
     ("toggle-sidebar", "Toggle Sidebar", "Ctrl+Cmd+S"),
     ("toggle-details", "Toggle Details", "Alt+Cmd+I"),
 ];
+#[cfg(target_os = "macos")]
+const REPORT: (&str, &str) = ("feedback", "Report a Problem…");
 
 #[cfg(target_os = "macos")]
 fn app_menu(app: &AppHandle, events: Events) -> Result<()> {
@@ -274,11 +279,16 @@ fn app_menu(app: &AppHandle, events: Events) -> Result<()> {
                 &items[0], &items[1], &gaps[0], &items[2], &items[3], &gaps[1],
             ])?;
         }
+        if let Some(help) = kind.as_submenu()
+            && help.text()? == "Help"
+        {
+            help.append(&MenuItem::with_id(app, REPORT.0, REPORT.1, true, None::<&str>)?)?;
+        }
     }
     app.set_menu(menu)?;
     app.on_menu_event(move |_app, event| {
         let id = event.id().as_ref();
-        if VIEW_COMMANDS.iter().any(|(command, ..)| *command == id) {
+        if id == REPORT.0 || VIEW_COMMANDS.iter().any(|(command, ..)| *command == id) {
             events.send(MENU, json!(id));
         }
     });
@@ -314,12 +324,12 @@ fn tray(handle: &AppHandle, crewdy: &'static Crewdy) -> Result<()> {
     handle.manage(MenuLines(
         lines.try_into().map_err(|_| "the menu needs 4 lines")?,
     ));
+    // macOS tints a template icon to match a light or dark menu bar. Linux shows the picture as it is.
+    let mac = cfg!(target_os = "macos");
+    let icon: &[u8] = if mac { include_bytes!("../icons/tray.png") } else { include_bytes!("../icons/icon.png") };
     TrayIconBuilder::with_id(TRAY)
-        .icon(tauri::image::Image::from_bytes(include_bytes!(
-            "../icons/tray.png"
-        ))?)
-        // macOS tints a template icon to match a light or dark menu bar.
-        .icon_as_template(true)
+        .icon(tauri::image::Image::from_bytes(icon)?)
+        .icon_as_template(mac)
         .tooltip("Crewdy")
         .menu(&menu)
         .show_menu_on_left_click(true)
@@ -342,7 +352,7 @@ fn tray(handle: &AppHandle, crewdy: &'static Crewdy) -> Result<()> {
     Ok(())
 }
 
-fn start(app: &mut tauri::App) -> Result<()> {
+fn start(app: &mut tauri::App, starts: Option<UnixListener>) -> Result<()> {
     let handle = app.handle().clone();
     let events = Events::default();
     let host = AppHost { app: handle.clone(), events: events.clone() };
@@ -390,19 +400,41 @@ fn start(app: &mut tauri::App) -> Result<()> {
     window.build()?;
     crewdy.apply_settings(&settings::load());
     show_window(&handle);
+    if let Some(starts) = starts {
+        thread::spawn(move || {
+            while starts.accept().is_ok() {
+                show_window(&handle);
+            }
+        });
+    }
     Ok(())
 }
 
+/// True when the person can open a hidden window again: from the Dock, or from a tray icon that shows.
+fn can_come_back() -> bool {
+    cfg!(target_os = "macos") || (settings::load().menu_bar && !platform::is_gnome())
+}
+
+/// Runs the app. When Crewdy runs already, that one shows its window and this one ends.
 fn run_app() -> Result<()> {
+    std::fs::create_dir_all(data_dir())?;
+    let starts = match platform::claim(&data_dir().join("crewdy.sock")) {
+        Ok(None) => return Ok(()),
+        Ok(starts) => starts,
+        Err(error) => {
+            eprintln!("Crewdy cannot see whether it runs already: {error}");
+            None
+        }
+    };
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
         // The page calls no Tauri command. It sends every command over the server's WebSocket.
-        .setup(|app| start(app).map_err(|error| error as Box<dyn std::error::Error>))
+        .setup(|app| start(app, starts).map_err(|error| error as Box<dyn std::error::Error>))
         .on_window_event(|window, event| {
             // Closing the window keeps Crewdy listening in the menu bar.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let _ = window.hide();
+                let _ = if can_come_back() { window.hide() } else { window.minimize() };
             }
         })
         .build(tauri::generate_context!())?;

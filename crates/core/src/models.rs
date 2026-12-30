@@ -4,7 +4,7 @@
 use crate::api::Crewdy;
 use crate::harness::{self, find_program, signal};
 use crate::speech::{Engine, SPEECH_MODEL};
-use crate::{Result, models_dir};
+use crate::{Result, models_dir, platform};
 use crewdy_protocol::ModelsFetch;
 use std::io::Read;
 use std::path::Path;
@@ -19,7 +19,7 @@ const TOTAL: u64 = ARCHIVE + 643_854 + 29_596_979;
 const LOOK: Duration = Duration::from_millis(250);
 
 fn command(folder: &Path) -> Result<Command> {
-    let mut command = Command::new(find_program("bash").ok_or("Crewdy needs bash to get the speech models")?);
+    let mut command = platform::command(find_program("bash").ok_or("Crewdy needs bash to get the speech models")?);
     command.args(["-c", SCRIPT, "crewdy"]).arg(folder);
     Ok(command)
 }
