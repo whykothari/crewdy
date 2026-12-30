@@ -97,6 +97,8 @@ await test("a sign-in shows its exact site, and the typed text leaves the window
   await page.check("#login input[type=checkbox]");
   await inside(page, "#login");
   await shot(page, "login-sheet");
+  // A click on a checkbox does not move the focus in WebKit.
+  await page.focus("#login input[type=password]");
   await page.keyboard.press("Enter");
   await page.waitForSelector("#login", { state: "hidden" });
   assert.deepEqual((await invoked(page, "answer_login")).at(-1), { id: "login-1", user: "nova@example.com", password: "Winter-boat-77!", code: "", save: true });
