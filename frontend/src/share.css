@@ -12,6 +12,7 @@
 .flow .push:hover:not(.default, :disabled) { background: var(--hover); }
 .flow .field-error { margin: 0 0 10px; }
 .flow .banner { margin-top: 10px; }
+.flow .banner + .muted { margin-top: 10px; }
 .flow .problem { margin-top: 8px; line-height: 1.45; }
 
 /* Import a bot. */

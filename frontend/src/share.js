@@ -168,7 +168,7 @@ function agentLine() {
     : from === "claude" ? `Crewdy reads project files by itself, on this computer. ${agent.name} runs the new bots.`
     : from === "codex" ? `Crewdy reads this text by itself, on this computer. ${agent.name} runs the new bot.`
     : `${agent.name} reads this text to find the bots, which uses a little of your plan. Crewdy takes out the keys and passwords that it knows first. ${agent.name} also runs the new bots.`;
-  const choice = popup("Agent", view.harnesses.map((harness) => [harness.id, harness.status === "ready" ? harness.name : `${harness.name} (${AGENT_STATUS[harness.status][0].toLowerCase()})`]),
+  const choice = popup("Agent", view.harnesses.map((harness) => [harness.id, ["ready", "unknown"].includes(harness.status) ? harness.name : `${harness.name} (${AGENT_STATUS[harness.status][0].toLowerCase()})`]),
     agent.id, (id) => { importer.agent = id; drawImport(); });
   Object.assign(choice, { disabled: importer.busy });
   return [
