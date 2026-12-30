@@ -28,6 +28,7 @@ pub const DEFAULT: &str = stub::Stub::ID;
 pub const READY: &str = "ready";
 pub const MISSING: &str = "missing";
 pub const SIGNED_OUT: &str = "signed_out";
+pub const UNKNOWN: &str = "unknown";
 const PROBLEM_LIMIT: usize = 300;
 
 /// What an agent needs for one turn.
@@ -140,7 +141,7 @@ fn offered() -> impl Iterator<Item = &'static dyn Harness> {
 
 /// The agents before the first check.
 pub fn unchecked() -> Vec<HarnessInfo> {
-    offered().map(|harness| info(harness, "unknown", "", "")).collect()
+    offered().map(|harness| info(harness, UNKNOWN, "", "")).collect()
 }
 
 /// Checks each agent, all at the same time.
@@ -262,6 +263,6 @@ mod tests {
             assert_eq!(find(id).unwrap().id(), id);
         }
         assert!(find("nope").is_none());
-        assert!(unchecked().iter().all(|harness| harness.status == "unknown"));
+        assert!(unchecked().iter().all(|harness| harness.status == UNKNOWN));
     }
 }

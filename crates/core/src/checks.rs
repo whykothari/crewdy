@@ -109,7 +109,10 @@ impl Crewdy {
         let bots = State::load(&state_path()).unwrap_or_default().bots;
         let used = |agent: &Harness| !harness::testing() || bots.iter().any(|bot| bot.harness == agent.id);
         // The page can ask before the first check of the agents ends.
-        let known = Some(self.agents()).filter(|agents| !agents.is_empty()).unwrap_or_else(|| self.check_harnesses());
+        let mut known = self.agents();
+        if known.iter().any(|agent| agent.status == harness::UNKNOWN) {
+            known = self.check_harnesses();
+        }
         let ready = known.into_iter().filter(|agent| agent.status == harness::READY && used(agent));
         let agents: Vec<_> = ready.filter_map(|agent| harness::find(&agent.id)).collect();
         std::thread::scope(|scope| {
