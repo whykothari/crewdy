@@ -3301,7 +3301,9 @@ function openSetup() {
 }
 
 // Settings, in the sections that the Claude, Codex, and Grok desktop apps use and that apply to Crewdy.
-const SECTIONS = ["General", "Appearance", "Voice", "Listening", "Notices", "Skills", "Rules", "Activity log", "Privacy"];
+// Each other file adds its panes as { name: { body, load } }. load is optional, and runs when the pane opens.
+const PANES = { ...APPS_PANES, ...SETUP_PANES };
+const SECTIONS = ["General", "Appearance", "Voice", "Listening", "Notices", "Skills", ...Object.keys(PANES), "Rules", "Activity log", "Privacy"];
 const settingsSheet = { dialog: document.getElementById("settings"), section: "General", values: null };
 
 function toggle(label, key, hint = "") {
@@ -3563,6 +3565,7 @@ function logSection() {
 
 // The data that a section reads when it opens.
 async function loadSection() {
+  if (PANES[settingsSheet.section]) return PANES[settingsSheet.section].load?.();
   if (settingsSheet.section === "Activity log") return loadAudit(false);
   if (settingsSheet.section === "Skills") return loadSkills();
   if (settingsSheet.section !== "Rules") return;
@@ -3596,7 +3599,7 @@ function renderSettings() {
   document.getElementById("settings-nav").replaceChildren(...nav);
   document.getElementById("settings-title").textContent = settingsSheet.section;
   const body = document.getElementById("settings-body");
-  keepFocus(body, () => body.replaceChildren(...SECTION_BODY[settingsSheet.section]()));
+  keepFocus(body, () => body.replaceChildren(...(PANES[settingsSheet.section]?.body ?? SECTION_BODY[settingsSheet.section])()));
 }
 
 // draws is false for a control that must keep its node after a change.

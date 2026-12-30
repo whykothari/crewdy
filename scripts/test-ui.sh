@@ -12,8 +12,8 @@ npx --yes --package=playwright -- bash -c '
   export NODE_PATH="$(dirname "$(command -v playwright)")/.."
   playwright install chromium webkit
   for engine in chromium webkit; do
-    node frontend/tests/app.test.mjs "$engine"
-    node frontend/tests/server.test.mjs "$engine"
+    node frontend/tests/run.mjs page "$engine"
+    node frontend/tests/run.mjs server "$engine"
   done
   node frontend/tests/profile.test.mjs
 '

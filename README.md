@@ -227,7 +227,7 @@ Unit tests of all crates:
 cargo test --workspace --lib --bins
 ```
 
-Window tests in Chromium and WebKit, with a fake bridge (`frontend/tests/mock.js`) and against the real core (`frontend/tests/server.test.mjs`). They also check the speed and memory of the page. They need Node.js 22 or newer and get Playwright with `npx`.
+Window tests in Chromium and WebKit, with a fake bridge (`*.page.mjs`) and against the real core (`*.server.mjs`), in `frontend/tests`. They also check the speed and memory of the page. They need Node.js 22 or newer and get Playwright with `npx`.
 
 ```bash
 ./scripts/test-ui.sh

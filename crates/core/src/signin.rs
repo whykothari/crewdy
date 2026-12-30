@@ -241,7 +241,7 @@ pub fn refresh(tokens: &Tokens, local: bool) -> Option<Tokens> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::web::tests::{answer, serve_with};
+    use crate::web::tests::{answer, serve_on};
 
     #[test]
     fn a_header_gives_its_values() {
@@ -272,11 +272,11 @@ mod tests {
 
     /// Starts a sign-in at a server on this computer, whose pages name the address that `serve` picked.
     fn sign_in(change: impl Fn(&str) -> [String; 3], token: &str) -> (Result<Pending>, std::thread::JoinHandle<Vec<String>>) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", server.local_addr().unwrap());
         let mut pages = change(&origin).to_vec();
         pages.push(token.into());
-        let server = serve_with(listener, pages);
+        let server = serve_on(server, pages);
         (start("notes", &format!("{origin}/mcp"), "", &["read".into()], "http://127.0.0.1:9/signed-in"), server)
     }
 
