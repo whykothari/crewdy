@@ -118,8 +118,9 @@ pub fn note(db: &Db, chat: &str, bot: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// A turn that ended keeps its status, because a tool of the gateway can come back after a stop.
 pub fn set_status(db: &Db, turn: i64, status: &str) -> Result<()> {
-    db.conn().execute("UPDATE turns SET status = ? WHERE id = ?", params![status, turn])?;
+    db.conn().execute("UPDATE turns SET status = ? WHERE id = ? AND answered = 0", params![status, turn])?;
     Ok(())
 }
 

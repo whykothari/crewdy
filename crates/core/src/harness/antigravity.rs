@@ -36,7 +36,8 @@ const TOOL_FILES: &str = "/antigravity-cli/mcp/crewdy/";
 fn own(call: &Value) -> bool {
     let input = &call["rawInput"];
     let other = ["CommandLine", "Cwd", "BypassSandbox", "TargetFile", "AbsolutePath"].iter().any(|field| !input[field].is_null());
-    input["ServerName"] == NAME && input["ToolName"].as_str().is_some_and(gateway::has) && !other && paths(call).is_empty()
+    let kind = matches!(call["kind"].as_str(), None | Some("execute" | "other"));
+    kind && input["ServerName"] == NAME && input["ToolName"].as_str().is_some_and(gateway::has) && !other && paths(call).is_empty()
 }
 
 fn tool_name(call: &Value) -> String {
