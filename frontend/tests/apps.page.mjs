@@ -114,6 +114,19 @@ await test("a web app shows its address before the first contact, then its bots 
   await page.focus("[data-key=class-list_notes]");
   await page.selectOption("[data-key=class-list_notes]", "read");
   await status(page, "List notes runs with no question now.");
+  // The answer to a slow first change does not take the place of what the second one says.
+  await page.evaluate(() => { window.mockBotWait = new Promise((resolve) => { window.mockBotGo = resolve; }); });
+  await page.click("[data-key=bot-GROK]");
+  await page.selectOption("[data-key=class-list_notes]", "write");
+  await status(page, "List notes asks you each time.");
+  await page.evaluate(() => { mockBotGo(); window.mockBotWait = undefined; });
+  await page.waitForSelector("[data-key=tools-of]", { state: "detached" });
+  await status(page, "List notes asks you each time.");
+  await page.check("[data-key=bot-GROK]");
+  await status(page, "Grok can use Linear.");
+  await page.focus("[data-key=class-list_notes]");
+  await page.selectOption("[data-key=class-list_notes]", "read");
+  await status(page, "List notes runs with no question now.");
   assert.deepEqual(await last(page, "set_tool_class"), { app: "linear", tool: "list_notes", class: "read" });
   assert.equal(await focused(page), "class-list_notes");
   await page.selectOption("[data-key=class-add_note]", "read");
