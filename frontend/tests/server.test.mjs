@@ -7,7 +7,7 @@ import http from "node:http";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { serveNotes } from "./notes-app.mjs";
-import { act, addBot, allow, ask, binary, browser, call, calls, crew, ended, open, openCrew, say, shot, tab, test, tool, turns, typed, until } from "./server-kit.mjs";
+import { act, addBot, allow, ask, binary, browser, call, calls, crew, ended, mod, open, openCrew, say, shot, tab, test, tool, turns, typed, until } from "./server-kit.mjs";
 
 // Sends a raw HTTP request, so a test can set the Host and Origin headers that a browser sets itself.
 function request(port, headers) {
@@ -765,7 +765,7 @@ await test("a person opens a page from the chat, edits it, and keeps the text wh
 
 await test("a person writes a skill in Settings and runs it with /", async ({ page, server }) => {
   const [nova] = await openCrew(page, server, "Nova");
-  await page.keyboard.press(process.platform === "darwin" ? "Meta+Comma" : "Control+Comma");
+  await page.keyboard.press(`${mod}+Comma`);
   await page.click("#settings-nav >> text=Skills");
   await page.click("[data-key=new-skill]");
   await page.fill("#skill-name", "x");
