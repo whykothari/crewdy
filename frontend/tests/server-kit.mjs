@@ -58,6 +58,15 @@ export function serve() {
   });
 }
 
+// The browser of a bot ends just after the server, and writes until then. The retries of rmSync do not delete a file that
+// came after its first look.
+async function remove(folder) {
+  for (let left = 40; ; left -= 1) {
+    try { return rmSync(folder, { recursive: true, force: true }); } catch (error) { if (!left) throw error; }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+}
+
 export async function test(name, body) {
   const server = await serve();
   const context = await browser.newContext({ viewport: { width: 1180, height: 720 } });
@@ -75,8 +84,7 @@ export async function test(name, body) {
   } finally {
     await context.close();
     server.child.kill();
-    // The browser of a bot ends just after the server, and writes until then.
-    rmSync(server.data, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await remove(server.data);
   }
 }
 

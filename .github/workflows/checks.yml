@@ -44,6 +44,8 @@ jobs:
             target
             !target/test-report
           key: ${{ matrix.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+      # The build script of the speech library downloads it, and that download can fail for a moment.
+      - run: for n in 1 2 3; do cargo check -p crewdy-core && exit; sleep 20; done; exit 1
       # Speech tests need the macOS voice and the models, so test-all.sh leaves them out.
       # A test that hangs must stop before the job does, so that the next steps can still show the logs.
       - run: ./scripts/test-all.sh
