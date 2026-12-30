@@ -507,7 +507,7 @@ function appBots(app) {
   })) : element("p", { className: "muted" }, "Add a bot first. Then you can give it this app.")];
 }
 
-const ALWAYS_WHY = { delete: "It deletes something", message: "It sends something to other people", money: "It moves money", password: "It uses a password or a key" };
+const ALWAYS_WHY = { delete: "It deletes something", message: "It sends something to other people", money: "It moves money", password: "It uses a password or a key", change: "It runs or changes something" };
 
 function appToolRow(app, tool, bot) {
   const label = appToolLabel(tool.name);

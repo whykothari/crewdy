@@ -64,6 +64,25 @@ fn looks_secret(word: &str) -> bool {
     })
 }
 
+/// The shortest random part that counts as a key.
+const KEY_LENGTH: usize = 20;
+/// How often a key changes between letters and digits, at least.
+const KEY_MIX: usize = 3;
+
+/// True when a part of an address or of a command looks random: long, with mixed letters and digits, and with no word.
+/// The commit or the hash after `@`, `#`, or `sha256:` pins a version, so it is no key.
+pub fn looks_like_key(text: &str) -> bool {
+    let is_part = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
+    text.split(|c| !is_part(c)).any(|part| {
+        let before = &text[..part.as_ptr() as usize - text.as_ptr() as usize];
+        let pins = before.ends_with(['@', '#']) || before.ends_with("sha256:");
+        let word = |piece: &str| piece.len() >= 4 && piece.chars().all(|c| c.is_ascii_alphabetic());
+        let pieces = || part.split(['-', '_']);
+        let mixed = |piece: &str| piece.as_bytes().windows(2).filter(|two| two[0].is_ascii_digit() != two[1].is_ascii_digit()).count();
+        !pins && part.len() >= KEY_LENGTH && !pieces().any(word) && pieces().map(mixed).sum::<usize>() >= KEY_MIX
+    })
+}
+
 /// The same text with each secret replaced by dots.
 pub fn redact(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -129,6 +148,17 @@ mod tests {
         }
         let pem = format!("a\n{KEY_START}RSA PRIVATE KEY-----\nabc\n{KEY_END}RSA PRIVATE KEY-----\nb");
         assert_eq!(redact(&pem), format!("a\n{MASK}\nb"));
+    }
+
+    #[test]
+    fn a_random_part_looks_like_a_key() {
+        for key in ["9f8a7b6c5d4e3f2a1b0c", "s/550e8400-e29b-41d4-a716-446655440000/mcp", "aB3dE6gH9jK2mN5pQ8rS"] {
+            assert!(looks_like_key(key), "{key}");
+        }
+        let commit = "9f8a7b6c5d4e3f2a1b0c9f8a7b6c5d4e3f2a1b0c";
+        for plain in ["@scope/mcp-server-filesystem-2025.11", "claude-sonnet-4-5-20250929-v1", &format!("git+https://a.example/x@{commit}"), &format!("me/é#{commit}"), &format!("i@sha256:{commit}")] {
+            assert!(!looks_like_key(plain), "{plain}");
+        }
     }
 
     #[test]
