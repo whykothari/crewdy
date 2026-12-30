@@ -251,7 +251,18 @@ await test("a page keeps the edit of the person and the edit of the bot apart", 
   assert.match(list[1].answer, /changed after revision 1/);
   assert.equal((await call(server, "read_page", { id: page.id })).body, "# June");
   assert.deepEqual((await call(server, "page_versions", { id: page.id })).map((old) => old.body), ["# June", "# May"]);
-  await crew(server, "Rex");
+  const [rex] = await crew(server, "Rex");
+  const group = await call(server, "save_chat", { chat: { kind: "group", name: "Trip", bots: [rex, nova] } });
+  const read = async (id) => {
+    const before = (await turns(server, group)).length;
+    await call(server, "send_prompt", { bot: group, text: tool("read_page", { id }) });
+    return (await until(() => turns(server, group), (list) => list.length > before && ended(list))).at(-1).answer;
+  };
+  assert.match(await read(page.id), /You have no such page/, "a page from a private chat stays private in a group");
+  await call(server, "send_prompt", { bot: group, text: tool("ask_bot", { bot: "Nova", task: tool("create_page", { title: "Plan", kind: "plan", body: "# Lisbon" }) }) });
+  const shared = await until(() => call(server, "list_pages"), (list) => list.length === 2);
+  await until(() => turns(server, group), ended);
+  assert.match(await read(shared.find((item) => item.title === "Plan").id), /# Lisbon/, "a page that Nova made in the group is for both");
   await call(server, "delete_bot", { bot: nova });
   assert.equal((await call(server, "list_pages"))[0].bot, "", "the page stays after its bot");
 });
@@ -268,6 +279,8 @@ await test("a skill runs by name, and one that is off or found on disk does not"
   writeFileSync(path.join(server.data, "skills/found/SKILL.md"), "Do it");
   assert.equal((await call(server, "list_skills")).find((item) => item.name === "found").on, false);
   await assert.rejects(call(server, "send_prompt", { bot: nova, text: "/found" }), /is off/);
+  writeFileSync(path.join(server.data, "skills/weekly-report/SKILL.md"), "Do something else");
+  await assert.rejects(call(server, "send_prompt", { bot: nova, text: "/weekly-report" }), /is off/);
   await call(server, "delete_skill", { name: "weekly-report" });
   assert.equal((await call(server, "list_skills")).length, 1);
 });

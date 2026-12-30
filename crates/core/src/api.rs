@@ -263,6 +263,7 @@ impl Crewdy {
             eprintln!("Crewdy could not read the old chats: {error}");
         }
         harness::clean_up();
+        routines::look_again(&db, None)?;
         let interrupted = history::interrupt_open(&db)?;
         tasks::fail_open(&db)?;
         history::prune(&db, settings.history_days)?;

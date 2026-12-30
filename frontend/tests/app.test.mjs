@@ -1241,6 +1241,9 @@ await test("a notice from another chat opens that chat, and an urgent one stays 
   await page.waitForSelector(".notice");
   await page.evaluate(() => mockEmit("notice", { chat: "GROK", title: "Grok asks: run a command", text: "rm x", level: "urgent" }));
   await shot(page, "notices");
+  // The same line shows once, and an older plain line leaves before an urgent one.
+  await page.evaluate(() => { for (const text of ["a", "b", "b", "c"]) mockEmit("notice", { chat: "GROK", title: "Grok", text, level: "info" }); });
+  assert.deepEqual(await page.$$eval(".notice .muted", (nodes) => nodes.map((node) => node.textContent)), ["rm x", "b", "c"]);
   await page.click(".notice.info .notice-text");
   await page.waitForFunction(() => document.getElementById("title").textContent.endsWith("Grok"));
   await page.waitForFunction(() => !document.querySelector(".notice"));
