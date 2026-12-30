@@ -190,6 +190,8 @@ async function drawSteering() {
   if (!now || !steering.dialog.open || bot !== steering.bot) return;
   // The sheet stays, because the next key of the person would else go to the chat behind it.
   if (!now.control) {
+    // The steps that the person showed so far are still there.
+    if (now.steps && steering.teaching) return endLesson();
     steering.ended = true;
     document.getElementById("computer-note").textContent = "Your control ended, because this browser closed or was given back.";
     document.getElementById("computer-done").textContent = "Close";
@@ -197,14 +199,14 @@ async function drawSteering() {
   }
   if (document.activeElement !== steering.address) steering.address.value = now.url;
   if (now.picture) steering.picture.src = pictureUrl(now);
-  if (now.steps) showSteps(now.steps);
+  if (now.steps) showSteps(now.steps, now.steps_full);
 }
 
 const isTeaching = () => steering.teaching && !steering.ended;
 
-function showSteps(steps) {
+function showSteps(steps, full = false) {
   const line = document.getElementById("computer-steps");
-  const text = steps.length ? `Step ${steps.length}: ${steps.at(-1)}` : "";
+  const text = full ? "A routine has no room for more steps. Click Done to keep these." : steps.length ? `Step ${steps.length}: ${steps.at(-1)}` : "";
   if (line.textContent !== text) Object.assign(line, { textContent: text, title: text });
 }
 

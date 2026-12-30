@@ -2331,7 +2331,14 @@ document.getElementById("routine-form").addEventListener("submit", async (event)
   routineSheet.dialog.close();
   await loadTab();
 });
-document.getElementById("routine-cancel").addEventListener("click", () => routineSheet.dialog.close());
+// Nobody else has the steps of a new task, so a lost sheet would mean that the person does it all again.
+async function closeRoutine() {
+  const { dialog, routine, steps } = routineSheet;
+  if (!routine.id && steps.value.trim() && !await confirmSheet("Throw away this task?", "The steps that you showed are not saved. You cannot undo this.", "Throw Away")) return;
+  dialog.close();
+}
+document.getElementById("routine-cancel").addEventListener("click", closeRoutine);
+routineSheet.dialog.addEventListener("cancel", (event) => { event.preventDefault(); closeRoutine(); });
 
 // The panel has regions, so a redraw touches only the parts that can change and never the text that the person edits.
 let detailsKey = "";

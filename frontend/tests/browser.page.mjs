@@ -263,7 +263,15 @@ await test("the words of the person stay, and a lesson with no step saves nothin
   await page.evaluate(() => mockWrite());
   await page.waitForTimeout(100);
   assert.equal(await page.inputValue("#routine-instruction"), "My own words");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("#confirm[open] >> text=Throw away this task?");
+  await shot(page, "teach-throw-away");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("#confirm", { state: "hidden" });
+  assert.equal(await page.inputValue("#routine-instruction"), "My own words");
   await page.click("#routine-cancel");
+  await page.click("#confirm-ok");
+  await page.waitForSelector("#routine", { state: "hidden" });
   await page.evaluate(() => { window.mockNoWriter = true; });
   await page.click("text=Teach by doing…");
   await page.fill("#computer-address", "shop.example");
@@ -271,6 +279,15 @@ await test("the words of the person stay, and a lesson with no step saves nothin
   await page.waitForSelector("#computer-steps >> text=Step 1");
   await page.click("#computer-done");
   await page.waitForSelector('#routine-instruction[placeholder^="Nova could not write this"]');
+});
+
+await test("the steps stay when the control ends by itself, and a full lesson says so", async (page) => {
+  await teach(page);
+  await page.evaluate(() => { mockLesson({ full: true }); });
+  await page.waitForSelector("#computer-steps >> text=no room for more steps");
+  await page.evaluate(() => { mockLesson({ control: false }); });
+  await page.waitForSelector("#routine[open]");
+  assert.equal(await page.inputValue("#routine-steps"), "Open https://shop.example/orders");
 });
 
 await test("the Teach sheets fit a small dark window", at({ width: 1180, height: 600 }, "dark", async (page) => {

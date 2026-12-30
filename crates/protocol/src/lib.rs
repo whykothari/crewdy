@@ -296,6 +296,8 @@ pub struct Computer {
     pub picture: String,
     /// What the person did so far, while they teach a task.
     pub steps: Option<Vec<String>>,
+    /// A routine has no room for more steps.
+    pub steps_full: bool,
     pub width: u32,
     pub height: u32,
 }

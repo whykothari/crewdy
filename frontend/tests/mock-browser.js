@@ -1,5 +1,6 @@
 // The browser of a bot in the test double: one page picture, the steps of the person, and the sign-ins.
 const mockPages = {};
+window.mockLesson = (change) => Object.values(mockPages).forEach((page) => Object.assign(page, change));
 const PICTURE = () => {
   const canvas = Object.assign(document.createElement("canvas"), { width: 1280, height: 800 });
   const ink = canvas.getContext("2d");
@@ -13,7 +14,7 @@ views.logins = [];
 Object.assign(commands, {
   computer: ({ bot, picture }) => {
     const page = mockPages[bot];
-    return { browser: window.mockNoBrowser ? "" : "Google Chrome", open: Boolean(page), control: page?.control ?? false, url: page?.url ?? "", title: page?.title ?? "", picture: page?.url && picture ? PICTURE() : "", width: 1280, height: 800, steps: page?.steps ?? null };
+    return { browser: window.mockNoBrowser ? "" : "Google Chrome", open: Boolean(page), control: page?.control ?? false, url: page?.url ?? "", title: page?.title ?? "", picture: page?.url && picture ? PICTURE() : "", width: 1280, height: 800, steps: page?.steps ?? null, steps_full: page?.full ?? false };
   },
   control_computer: ({ bot, on }) => { if (on) mockPages[bot] ??= { url: "", title: "" }; if (mockPages[bot]) mockPages[bot].control = on; },
   start_lesson: ({ bot }) => { mockPages[bot] = { url: "", title: "", ...mockPages[bot], control: true, steps: [] }; },

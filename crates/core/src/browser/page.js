@@ -274,7 +274,9 @@
       return words && words.length <= LABEL ? { url, role: "text", label: words } : null;
     }
     const { user, password, code } = login();
-    const kind = guard(at) || ((password || code) && at === user ? "sign-in" : "")
+    // A page that asks for the name first has no password yet, so its own words must say that it is a sign-in.
+    const signs = () => /\b(sign|log)[ _-]?in\b|\bauth/i.test([location.href, document.title, ...[...document.querySelectorAll("h1, button")].map(labelOf)].join(" "));
+    const kind = guard(at) || (at === user && (password || code || signs()) ? "sign-in" : "")
       // A box for one letter is a part of a code.
       || (writable(at) && at.maxLength === 1 ? "code" : "");
     const holds = at.tagName === "SELECT" ? at.selectedOptions[0]?.text : !writable(at) ? "" : at.isContentEditable ? at.innerText : at.value;

@@ -8,6 +8,7 @@ use crate::harness;
 use crate::history::cut;
 use crate::learn::json_list;
 use crate::redact::{looks_like_key, redact};
+use crate::routines::TEXT_LIMIT;
 use crate::state::State;
 use crate::turns::block;
 use crate::{Result, state_path};
@@ -17,13 +18,14 @@ use serde_json::Value;
 const NAME_LIMIT: usize = 80;
 const TYPED_LIMIT: usize = 500;
 const INSTRUCTION_LIMIT: usize = 600;
-const STEPS: usize = 200;
 /// A text of this many digits, and nothing else, can be a one-time code.
 const CODE_DIGITS: std::ops::RangeInclusive<usize> = 6..=8;
 const CARD_DIGITS: std::ops::RangeInclusive<usize> = 13..=19;
 /// The part of the page that a step was in, when it belongs to another site.
 const FRAME: &str = "frame";
 const SIGN_IN: &str = "Sign in";
+/// The names in an address of a code that is too short to look like a key.
+const CODE_NAMES: [&str; 2] = ["code", "otp"];
 
 /// What `page.js` says about the part of the page that the person uses.
 #[derive(Debug, Default, Deserialize)]
@@ -54,6 +56,8 @@ pub struct Lesson {
     steps: Vec<Step>,
     /// The person typed in the field that has the focus, and no step has that text yet.
     typed: bool,
+    /// A routine has no room for more steps, so the lesson took no more.
+    pub full: bool,
 }
 
 /// The address of a page as a step shows it.
@@ -62,10 +66,13 @@ fn page_of(address: &Address) -> String {
     if looks_like_key(path) { address.origin() } else { format!("{}{path}", address.origin()) }
 }
 
+/// The person sees when a part of the address is not here, because the address of a document can look like a key too.
 fn open_line(address: &Address) -> String {
     let full = policy::full(address);
-    let query = full.split_once(['?', '#']).map_or("", |(_, query)| query);
-    if looks_like_key(query) { format!("Open {}", full.trim_end_matches(query).trim_end_matches(['?', '#'])) } else { format!("Open {}", redact(&full)) }
+    let (start, query) = full.split_once(['?', '#']).unwrap_or((&full, ""));
+    let has_code = query.split(['&', '#', '?']).filter_map(|pair| pair.split_once('=')).any(|(name, _)| CODE_NAMES.contains(&name.to_lowercase().as_str()));
+    let kept = if looks_like_key(start) { address.origin() } else { start.into() };
+    if kept != start || has_code || looks_like_key(query) { format!("Open {kept} (the rest is left out, because it can be a key)") } else { format!("Open {}", redact(&full)) }
 }
 
 fn is_card(digits: &[u32]) -> bool {
@@ -102,7 +109,7 @@ impl Part {
     fn filled(&self) -> String {
         match self.guard.as_str() {
             "password" | "code" | "sign-in" => SIGN_IN.into(),
-            FRAME => format!("Use the part of the page from {} by hand", self.label),
+            FRAME => format!("Use the part of the page from {} by hand", quoted(&self.label, NAME_LIMIT)),
             "" if self.role == "list" => format!("Pick {} in {}", quoted(&self.text, NAME_LIMIT), self.name()),
             "" if self.text.is_empty() => format!("Empty {}", self.name()),
             "" if !is_private(&self.text) => format!("Type {} in {}", quoted(&self.text, TYPED_LIMIT), self.name()),
@@ -113,12 +120,16 @@ impl Part {
 
 impl Lesson {
     fn add(&mut self, page: String, field: Option<String>, text: String) {
-        let step = Step { text, page, field };
-        if step.field.is_some() && self.steps.last().is_some_and(|last| last.field == step.field && last.page == step.page) {
-            self.steps.pop();
+        if self.full {
+            return;
         }
-        if self.steps.len() < STEPS {
-            self.steps.push(step);
+        let step = Step { text, page, field };
+        let before = self.steps.pop_if(|last| step.field.is_some() && last.field == step.field && last.page == step.page);
+        self.steps.push(step);
+        if self.lines().join("\n").chars().count() > TEXT_LIMIT {
+            self.steps.pop();
+            self.steps.extend(before);
+            self.full = true;
         }
     }
 
@@ -169,7 +180,7 @@ impl Browser {
     }
 
     /// Writes the step for the text that the person typed, before the focus or the page can change.
-    fn note_typed(&self) {
+    pub(super) fn note_typed(&self) {
         let typed = self.seen().lesson.as_mut().is_some_and(|lesson| std::mem::take(&mut lesson.typed));
         if let Some(part) = typed.then(|| self.part("active", &Value::Null)).flatten() {
             self.note(|lesson| lesson.fill(&part));
@@ -228,13 +239,14 @@ impl Crewdy {
         Ok(())
     }
 
-    /// Gives the control back, and gives the steps as text.
+    /// Gives the control back, and gives the steps as text. The steps are there too when the control ended before this.
     pub(crate) fn end_lesson(&'static self, bot: &str) -> Result<String> {
         let browser = self.browsers.get(bot).ok_or("This browser closed, so its steps are gone. Teach the task again.")?;
-        browser.note_typed();
-        let steps = browser.seen().lesson.as_ref().map(Lesson::lines).ok_or("Nobody teaches this bot now")?;
-        self.control_computer(bot, false, "you")?;
-        Ok(steps.join("\n"))
+        if browser.seen().control {
+            self.control_computer(bot, false, "you")?;
+        }
+        let lesson = browser.seen().lesson.take().ok_or("Nobody teaches this bot now")?;
+        Ok(lesson.lines().join("\n"))
     }
 
     /// The bot writes the instruction for the steps that the person did. Its agent has no tools here, so the words of a
@@ -320,7 +332,7 @@ mod tests {
         assert_eq!(lines[..5], [
             "Sign in (on https://shop.example/list)",
             "Fill in the text box \"Card number\" by hand",
-            "Use the part of the page from pay.example by hand",
+            "Use the part of the page from \"pay.example\" by hand",
             "Fill in the text box \"Number\" by hand",
             "Fill in the text box \"Note\" by hand",
         ]);
@@ -329,8 +341,24 @@ mod tests {
     }
 
     #[test]
+    fn a_long_lesson_stops_where_a_routine_has_no_more_room() {
+        let mut lesson = Lesson::default();
+        for number in 0..40 {
+            lesson.fill(&part("text box", &format!("Box {number}"), &"word ".repeat(40)));
+        }
+        let steps = lesson.lines();
+        assert!(lesson.full && steps.join("\n").len() <= TEXT_LIMIT);
+        lesson.click(&part("button", "Send", ""));
+        assert_eq!(lesson.lines(), steps);
+    }
+
+    #[test]
     fn an_address_keeps_no_key() {
-        assert_eq!(open_line(&address("https://a.example/in?t=a8f3k2m9x4c7v1b6n5q0")), "Open https://a.example/in");
+        let cut = |kept: &str| format!("Open {kept} (the rest is left out, because it can be a key)");
+        assert_eq!(open_line(&address("https://a.example/in?t=a8f3k2m9x4c7v1b6n5q0")), cut("https://a.example/in"));
+        assert_eq!(open_line(&address("https://a.example/magic/a8f3k2m9x4c7v1b6n5q0")), cut("https://a.example"));
+        assert_eq!(open_line(&address("https://a.example/in?a=1&code=4f9a2b")), cut("https://a.example/in"));
+        assert_eq!(open_line(&address("https://a.example/in?zipcode=10115")), "Open https://a.example/in?zipcode=10115");
         assert_eq!(open_line(&address("https://a.example/in?password=hunter22")), format!("Open https://a.example/in?password={}", crate::redact::MASK));
         assert_eq!(page_of(&address("https://a.example/a8f3k2m9x4c7v1b6n5q0/x")), "https://a.example");
     }

@@ -44,6 +44,9 @@ const PAGES = {
     <label style="top:250px"><input type="checkbox"> Late only</label><textarea style="top:300px" aria-label="Note"></textarea>`,
   "/keys": `${PLACED}<form action="/order" method="post"><input style="top:0" name="email" aria-label="Email"><input style="top:50px" name="password" type="password"><button style="top:100px">Sign in</button></form>
     <input style="top:150px" aria-label="Card number">`,
+  // A sign-in that asks for the password on its next page, and a form that only looks like one.
+  "/who": `<title>Sign in</title>${PLACED}<form action="/order" method="post"><input style="top:0" name="email" aria-label="Email"><button style="top:50px">Next</button></form>`,
+  "/contact": `<title>Contact</title>${PLACED}<form action="/order" method="post"><input style="top:0" name="email" aria-label="Email"><button style="top:50px">Send</button></form>`,
   "/covered": `<title>Covered</title><button>Next</button><div style="position:fixed;inset:0;background:#fff">Win a prize</div>`,
 };
 
@@ -428,6 +431,13 @@ await chrome("a task that the person does once becomes a routine, with no secret
   await type(PASSWORD);
   await fill(150, "4111 1111 1111 1111");
   await step("scroll", { x: 10, y: 10, dx: 0, dy: 50 });
+  await step("go", { url: `${site}/who` });
+  await fill(0, "ada@example.com");
+  await step("go", { url: `${site}/contact` });
+  await clickAt(0);
+  await step("text", { text: "shop@example.com" });
+  // The control can end before the window asks for the steps, and the last text is in them all the same.
+  await call(server, "control_computer", { bot, on: false });
   const steps = await call(server, "end_lesson", { bot });
   assert.deepEqual(steps.split("\n"), [
     `Open ${site}/desk`,
@@ -442,6 +452,10 @@ await chrome("a task that the person does once becomes a routine, with no secret
     `Open ${site}/keys`,
     "Sign in",
     'Fill in the text box "Card number" by hand',
+    `Open ${site}/who`,
+    "Sign in",
+    `Open ${site}/contact`,
+    'Type "shop@example.com" in the text box "Email"',
   ]);
   assert.equal((await call(server, "computer", { bot, picture: false })).steps, null);
   assert.match(await call(server, "write_lesson", { bot, steps }), /^Look at the open orders/);

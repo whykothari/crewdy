@@ -745,6 +745,7 @@ impl Crewdy {
         {
             let seen = browser.seen();
             (computer.open, computer.control, computer.steps) = (true, seen.control, seen.lesson.as_ref().map(Lesson::lines));
+            computer.steps_full = seen.lesson.as_ref().is_some_and(|lesson| lesson.full);
         }
         // A page that loads has no place for a moment.
         if let Ok(Some((_, url, title))) = browser.place() {
@@ -762,6 +763,9 @@ impl Crewdy {
         let browser = if on { Some(self.browser(bot)?) } else { self.browsers.get(bot) };
         let Some(browser) = browser else { return Ok(()) };
         let place = if on { None } else { browser.place().ok().flatten() };
+        if !on {
+            browser.note_typed();
+        }
         // What the person typed must be out of reach before the bot goes on, also on the pages before this one.
         let hidden = || browser.ask_page("guard", &Value::Null).and_then(|_| browser.call("Page.resetNavigationHistory", &json!({})));
         if !on && browser.pipe.is_open() && hidden().is_err() {
@@ -769,7 +773,11 @@ impl Crewdy {
         }
         {
             let mut seen = browser.seen();
-            (seen.control, seen.used, seen.lesson) = (on, Instant::now(), None);
+            (seen.control, seen.used) = (on, Instant::now());
+            // The steps of a lesson stay until the window has them, also when Crewdy ends a control that the person forgot.
+            if on {
+                seen.lesson = None;
+            }
             if let Some((address, ..)) = place {
                 seen.sites.insert(policy::site(&address.host).into());
             }
