@@ -192,7 +192,12 @@ impl Crewdy {
                     ..Routine::default()
                 };
                 let id = routines::save(&self.db, &routine)?;
-                Ok(format!("Made routine {id}. The person sees it in your details. It runs while this computer is awake and Crewdy is open."))
+                let next: String = self.db.conn().query_row(
+                    "SELECT strftime('%Y-%m-%d at %H:%M', next, 'unixepoch', 'localtime') FROM routines WHERE id = ?",
+                    [id],
+                    |row| row.get(0),
+                )?;
+                Ok(format!("Made routine {id}. Its first run is on {next}. The person sees it in your details. It runs while this computer is awake and Crewdy is open."))
             }
             "list_routines" => {
                 let lines: Vec<String> = routines::list(&self.db, Some(&job.bot))?
