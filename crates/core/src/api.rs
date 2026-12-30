@@ -8,7 +8,7 @@ use crate::calls::Calls;
 use crate::connect::Connections;
 use crate::db::Db;
 use crate::platform::{self, Sound};
-use crate::speech::{ANSWER_MATCH, Engine, Event, Listener, VOICE_MATCH};
+use crate::speech::{ANSWER_MATCH, Engine, Event, Listener, SENTENCE, VOICE_MATCH, VOICE_MODEL_SIZE, voice_model};
 use crate::state::{self, Bot, State};
 use crate::talk::{self, Conversation, Next, Talk, Talks};
 use crate::turns::{Lane, Queue};
@@ -47,6 +47,8 @@ const STOP_CHECK: Duration = Duration::from_millis(50);
 pub const TAKES: usize = 5;
 /// A take starts at the tone, so it leaves time to react before the name.
 pub const TAKE_SECONDS: usize = 3;
+/// Time to read the sentence of the voice print aloud.
+pub const SENTENCE_SECONDS: usize = 8;
 const SPOKEN_TEXT_LIMIT: usize = 600;
 /// The choice after a new bot said what it learned about the person. It is the yes for those memories.
 const MEMORIES_OK: &str = "sounds right";
@@ -318,9 +320,24 @@ impl Crewdy {
         if interrupted > 0 {
             crewdy.host.notify("Crewdy", "A bot was interrupted. Open its chat to try again.");
         }
+        crewdy.note_voice_model()?;
         thread::spawn(|| crewdy.check_harnesses());
         thread::spawn(|| crewdy.keep_schedule());
         Ok(crewdy)
+    }
+
+    /// Older versions of Crewdy did not write down which voice model made a print. It is the one that is here now, and a later
+    /// one must not use that print.
+    fn note_voice_model(&self) -> Result<()> {
+        let model = voice_model(&models_dir());
+        let state = State::load(&state_path()).unwrap_or_default();
+        if state.voice_model > 0 || !state.knows_voice(model) {
+            return Ok(());
+        }
+        self.change_state(|state| {
+            state.voice_model = model;
+            Ok(())
+        })
     }
 
     pub fn lines(&self) -> [String; LINES] {
@@ -560,6 +577,7 @@ impl Crewdy {
             "set_primary" => self.set_primary(arg(args, "bot")?).and_then(|()| done()),
             "delete_bot" => self.delete_bot(&arg::<String>(args, "bot")?).and_then(|()| done()),
             "teach_wake_name" => Ok(json!(self.teach(&arg::<String>(args, "bot")?, &arg::<String>(args, "name")?)?)),
+            "record_sentence" => self.record_sentence().and_then(|()| done()),
             "stop_teaching" => {
                 // Dropping the sender ends the recording with "Cancelled".
                 *self.training.lock().unwrap() = None;
@@ -598,6 +616,7 @@ impl Crewdy {
             }
             "open_url" => self.open_url(&arg::<String>(args, "url")?).and_then(|()| done()),
             "fetch_models" => self.fetch_models().and_then(|()| done()),
+            "replace_voice_model" => self.replace_voice_model().and_then(|()| done()),
             "pick_folder" => Ok(json!(self.host.pick_folder()?)),
             "copy_text" => self.host.copy(arg(args, "text")?).and_then(|()| done()),
             "speak_text" => {
@@ -671,7 +690,7 @@ impl Crewdy {
         self.changed();
     }
 
-    fn change_state(&self, change: impl FnOnce(&mut State) -> Result<()>) -> Result<()> {
+    pub(crate) fn change_state(&self, change: impl FnOnce(&mut State) -> Result<()>) -> Result<()> {
         let _files = self.files.lock().unwrap();
         let path = state_path();
         let mut state = State::load(&path)?;
@@ -714,6 +733,7 @@ impl Crewdy {
             eprintln!("chat file: {error}");
             HashMap::new()
         });
+        let voice = voice_model(&models_dir());
         View {
             bots: state
                 .sidebar_order()
@@ -746,7 +766,9 @@ impl Crewdy {
             harnesses: self.agents(),
             models: Engine::models_installed(&models_dir()),
             models_fetch: self.models_fetch.lock().unwrap().clone(),
-            voice: !state.voice.is_empty(),
+            voice: state.knows_voice(voice),
+            // An old model must go first, because its recordings go with it.
+            sentence: (voice == VOICE_MODEL_SIZE && state.knows_voice(voice) && state.sentence.is_empty()).then(|| SENTENCE.into()),
             lines: self.lines(),
             history,
             listening: self.listening(),
@@ -1322,7 +1344,7 @@ impl Crewdy {
         self.listening() || self.training.lock().unwrap().is_some()
     }
 
-    /// The microphone loop of the desktop app. It waits for the speech models, and returns only on an error.
+    /// Listens with the speech models of the desktop app. It waits for them, and returns only on an error.
     pub fn listen(&'static self) -> Result<()> {
         if !Engine::models_installed(&models_dir()) {
             self.show(STATUS, "Get the speech models in the Setup Checklist".into());
@@ -1330,11 +1352,17 @@ impl Crewdy {
                 thread::sleep(MODELS_CHECK);
             }
         }
-        let engine = Engine::load(&models_dir())?;
         let rate = platform::mic_rate()?;
         let _ = self.rate.set(rate);
-        let mut listener = Listener::new(&engine, rate)?;
-        let (mut words, mut last_check) = (None, Instant::now() - Duration::from_secs(2));
+        loop {
+            self.hear(&Engine::load(&models_dir())?, rate)?;
+        }
+    }
+
+    /// The microphone loop. It returns when the voice model on the disk is another one than in `engine`.
+    fn hear(&'static self, engine: &Engine, rate: i32) -> Result<()> {
+        let mut listener = Listener::new(engine, rate)?;
+        let (mut known, mut last_check) = (None, Instant::now() - Duration::from_secs(2));
         let (mut talk, mut answer) = (Conversation::default(), None::<Talk>);
         self.show(STATUS, idle_status(self.listening()));
         loop {
@@ -1359,10 +1387,14 @@ impl Crewdy {
                 }
                 if !listener.is_listening() && last_check.elapsed() >= Duration::from_secs(1) {
                     last_check = Instant::now();
+                    if voice_model(&models_dir()) != engine.voice_model {
+                        return Ok(());
+                    }
                     let state = State::load(&state_path())?;
-                    if words.as_ref() != Some(&state.words) {
-                        listener.set_profile(&state.words, state.voice)?;
-                        words = Some(state.words);
+                    let profile = (state.voice_print(engine.voice_model), state.words);
+                    if known.as_ref() != Some(&profile) {
+                        listener.set_profile(&profile.1, profile.0.clone())?;
+                        known = Some(profile);
                     }
                 }
                 if let Some(id) = self.dictate.lock().unwrap().take() {
@@ -1396,39 +1428,56 @@ impl Crewdy {
         }
     }
 
-    /// Records the name 5 times from the live microphone, then makes it the name and the wake word of the bot or the chat.
+    /// Records from the live microphone, with a tone before each take. `stop_teaching` ends it.
+    fn record(&self, takes: usize, seconds: usize, rate: i32) -> Result<Vec<Vec<f32>>> {
+        let (sender, mic) = channel();
+        *self.training.lock().unwrap() = Some(sender);
+        let audio = (1..=takes).map(|take| {
+            self.host.emit(TRAINING, json!(take));
+            self.host.play(Sound::Take);
+            while mic.try_recv().is_ok() {}
+            let mut audio = Vec::new();
+            while audio.len() < rate as usize * seconds {
+                audio.extend(mic.recv().map_err(|_| "Cancelled")?);
+            }
+            Ok(audio)
+        });
+        let audio = audio.collect::<Result<Vec<_>>>();
+        *self.training.lock().unwrap() = None;
+        let audio = audio?;
+        self.host.emit(TRAINING, json!(takes + 1));
+        Ok(audio)
+    }
+
+    /// Records one sentence for the voice print. It is about the person, so one is enough for all bots.
+    fn record_sentence(&self) -> Result<()> {
+        let rate = *self.rate.get().ok_or("The microphone is not ready")?;
+        let engine = Engine::load(&models_dir())?;
+        let print = engine.read_sentence(rate, &self.record(1, SENTENCE_SECONDS, rate)?.concat())?;
+        self.change_state(|state| {
+            state.set_sentence(print, engine.voice_model);
+            Ok(())
+        })
+    }
+
+    /// Records the name 5 times, then makes it the name and the wake word of the bot or the chat.
     fn teach(&self, id: &str, name: &str) -> Result<String> {
         let state = State::load(&state_path())?;
         let name = state.check_name(id, name)?;
         chats::check_free(&self.db, id, &name)?;
         let rate = *self.rate.get().ok_or("The microphone is not ready")?;
         let engine = Engine::load(&models_dir())?;
-        let (sender, mic) = channel();
-        *self.training.lock().unwrap() = Some(sender);
-        let takes = (1..=TAKES).map(|take| {
-            self.host.emit(TRAINING, json!(take));
-            self.host.play(Sound::Take);
-            while mic.try_recv().is_ok() {}
-            let mut audio = Vec::new();
-            while audio.len() < rate as usize * TAKE_SECONDS {
-                audio.extend(mic.recv().map_err(|_| "Cancelled")?);
-            }
-            Ok(audio)
-        });
-        let takes = takes.collect::<Result<Vec<_>>>();
-        *self.training.lock().unwrap() = None;
-        let takes = takes?;
-        self.host.emit(TRAINING, json!(TAKES + 1));
+        let takes = self.record(TAKES, TAKE_SECONDS, rate)?;
         let word = engine.enroll(&name, &takes, rate)?;
         let voice = engine.embedding(rate, &takes.concat())?;
         let chat = chats::get(&self.db, id)?;
         self.change_state(|state| {
             let Some(chat) = &chat else {
-                return state.rename(id, &name, word, voice);
+                return state.rename(id, &name, word, voice, engine.voice_model);
             };
             chats::rename(&self.db, id, &name)?;
             state.forget_word(&chat.name);
-            state.add_word(word, voice);
+            state.add_word(word, voice, engine.voice_model);
             Ok(())
         })?;
         Ok(name)

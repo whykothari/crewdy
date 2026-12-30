@@ -388,6 +388,42 @@ await test("Teach wake name hears the name 5 times and marks it taught", async (
   assert.match(await page.textContent(".card.wake"), /Taught/);
 });
 
+await test("after the first name the window asks for one sentence, and Skip keeps the name", async (page) => {
+  await page.evaluate(() => { mockState().sentence = "The quick brown fox jumps over the lazy dog, and then the team reviews the plan for next week."; mockEmit("changed"); });
+  await page.click('[data-bot="GROK"]');
+  await page.click("text=Teach wake name…");
+  await page.click("#teach-start");
+  await page.waitForSelector("#teach-sentence:not([hidden])");
+  assert.equal(await page.textContent("#teach-title"), "Read one sentence");
+  assert.match(await page.textContent("#teach-text"), /Crewdy now wakes Grok.*once for all bots/);
+  assert.equal(await page.$$eval(".takes li", (nodes) => nodes.length), 1);
+  await shot(page, "teach-sentence");
+  await page.evaluate(() => { window.mockSentenceError = "Crewdy did not hear the sentence. Read it again after the tone."; });
+  await page.click("#teach-start");
+  await page.waitForFunction(() => document.getElementById("teach-start").textContent === "Try again");
+  assert.match(await status(page), /did not hear the sentence/);
+  await page.click("#teach-cancel");
+  assert.equal(await sheetOpen(page), false);
+  assert.ok(await page.evaluate(() => mockState().bots.find((bot) => bot.id === "GROK").has_word && mockState().sentence), "the name stays, and the sentence can come later");
+});
+
+await test("one sentence is enough for all bots", async (page) => {
+  await page.evaluate(() => { mockState().sentence = "The quick brown fox."; mockEmit("changed"); });
+  await page.click('[data-bot="GROK"]');
+  await page.click("text=Teach wake name…");
+  await page.click("#teach-start");
+  await page.waitForSelector("#teach-sentence:not([hidden])");
+  await page.click("#teach-start");
+  await page.waitForFunction(() => document.getElementById("teach-start").textContent === "Done");
+  await page.click("#teach-start");
+  await page.click('[data-group="wake"] summary');
+  await page.click("text=Teach wake name…");
+  assert.equal(await page.isVisible("#teach-sentence"), false);
+  await page.click("#teach-start");
+  await page.waitForFunction(() => document.getElementById("teach-start").textContent === "Done");
+  assert.equal(await page.$$eval(".takes li.done", (nodes) => nodes.length), 5);
+});
+
 async function teachTo(page, name) {
   await page.click("#teach-start");
   await page.waitForFunction(() => document.getElementById("teach-start").textContent === "Done");
@@ -848,6 +884,20 @@ await test("the top bar pill pauses and resumes wake-name listening", async (pag
   assert.ok(await page.evaluate(() => calls.some(([cmd, a]) => cmd === "set_settings" && a.settings.listening === false)));
   assert.equal(await page.getAttribute("#listen-toggle", "aria-pressed"), "false");
   await page.click("#listen-toggle");
+  await page.waitForFunction(() => document.querySelector("#listen-toggle .label").textContent === "Listening");
+});
+
+await test("with no speech models the pill says so, and a click opens the Setup Checklist", async (page) => {
+  await page.evaluate(() => { mockState().models = false; mockEmit("changed"); });
+  await page.waitForFunction(() => document.querySelector("#listen-toggle .label").textContent === "No speech models");
+  assert.equal(await page.getAttribute("#listen-toggle", "aria-pressed"), "false");
+  assert.equal(await page.getAttribute("#voice", "aria-pressed"), "false");
+  await shot(page, "no-models");
+  await page.click("#listen-toggle");
+  await page.waitForSelector("#setup[open] .check");
+  assert.deepEqual(await invoked(page, "set_settings"), []);
+  await page.click("#setup >> text=Done");
+  await page.evaluate(() => { mockState().models = true; mockEmit("changed"); });
   await page.waitForFunction(() => document.querySelector("#listen-toggle .label").textContent === "Listening");
 });
 

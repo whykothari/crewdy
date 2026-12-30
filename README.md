@@ -148,7 +148,7 @@ Install and sign in to at least one agent first: [Claude Code](https://claude.co
 
 Click Add Bot, then give a name and choose the agent. A name has 2 to 20 English letters or spaces, and two bots cannot have the same name.
 
-Crewdy then asks you to teach the wake name. Say the name after each tone, 5 times. These takes also update your voice print. Crewdy saves the name only when it hears it in at least 4 of the 5 takes.
+Crewdy then asks you to teach the wake name. Say the name after each tone, 5 times. These takes also update your voice print. The first time, Crewdy also asks you to read one sentence aloud, which makes voice match much better. You can skip it, and do it later from the Setup Checklist. Crewdy saves the name only when it hears it in at least 4 of the 5 takes.
 
 To teach a wake word from the command line:
 
@@ -156,11 +156,13 @@ To teach a wake word from the command line:
 cargo run -p crewdy -- add Nova
 ```
 
+If the Setup Checklist says that the voice model is old, click Get the new model. Crewdy then forgets your voice and the wake names, so record them again.
+
 ### Talk to a bot
 
 Say the name of the bot, then your prompt. Stop talking to send it. To stop a prompt, end it with "cancel". You can also type a prompt in the chat of the bot.
 
-After a bot speaks, a soft tone says that it listens. Answer it with no name. Say "thanks" or "stop" to end the talk. Change the time to answer in Settings, or turn it off. Crewdy sends an answer only when the voice matches yours. More names make the match better, because each name that you record adds to your voice print.
+After a bot speaks, a soft tone says that it listens. Answer it with no name. Say "thanks" or "stop" to end the talk. Change the time to answer in Settings, or turn it off. Crewdy sends an answer only when the voice matches yours.
 
 ### Put bots in a group
 

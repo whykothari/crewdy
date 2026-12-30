@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Downloads the speech models. Usage: ./scripts/fetch-models.sh [folder]
+# Downloads the speech models. Usage: ./scripts/fetch-models.sh [folder [file to get again]]
 set -euo pipefail
 
 base=https://github.com/k2-fsa/sherpa-onnx/releases/download
@@ -9,6 +9,7 @@ else
   dir="${XDG_DATA_HOME:-$HOME/.local/share}/crewdy/models"
 fi
 dir="${1:-$dir}"
+again="${2:-}"
 mkdir -p "$dir"
 cd "$dir"
 
@@ -37,7 +38,7 @@ if [ ! -d "$speech" ]; then
 fi
 
 one_file() {
-  [ -f "$2" ] && return
+  [ -f "$2" ] && [ "$2" != "$again" ] && return
   download "$1" "$2" "$3"
   mv "$new/$2" .
 }

@@ -35,6 +35,8 @@ type Slot = Arc<Mutex<Option<(Client, Instant)>>>;
 pub struct Connections {
     open: Mutex<HashMap<String, Slot>>,
     pending: Mutex<Vec<Pending>>,
+    /// The app and the state of each sign-in whose answer from the browser is in work.
+    finishing: Mutex<Vec<(String, String)>>,
     /// What each app said when it asked for a sign-in.
     asked: Mutex<HashMap<String, String>>,
 }
@@ -47,6 +49,29 @@ fn hold(slot: &Slot) -> MutexGuard<'_, Option<(Client, Instant)>> {
 impl Connections {
     fn slot(&self, app: &str) -> Slot {
         self.open.lock().unwrap().entry(app.into()).or_default().clone()
+    }
+
+    /// The sign-in that an answer from the browser belongs to. It is in work from here on.
+    fn take_sign_in(&self, state: &str) -> Option<Pending> {
+        let mut all = self.pending.lock().unwrap();
+        let pending = all.iter().position(|pending| pending.is_for(state)).map(|at| all.remove(at))?;
+        self.finishing.lock().unwrap().push((pending.app.clone(), pending.state.clone()));
+        Some(pending)
+    }
+
+    fn stop_sign_in(&self, app: &str) {
+        self.pending.lock().unwrap().retain(|pending| pending.app != app);
+        self.finishing.lock().unwrap().retain(|(known, _)| known != app);
+    }
+
+    /// Ends the work on a sign-in, and saves only when nobody stopped it. A stop waits for a save that runs.
+    fn finish_sign_in(&self, state: &str, save: impl FnOnce() -> Result<()>) -> Result<bool> {
+        let mut all = self.finishing.lock().unwrap();
+        let Some(at) = all.iter().position(|(_, known)| known == state) else {
+            return Ok(false);
+        };
+        all.remove(at);
+        save().map(|()| true)
     }
 
     /// Closes an app. A call that runs now ends first.
@@ -352,39 +377,39 @@ impl Crewdy {
             self.changed();
         })?;
         let url = pending.url.clone();
+        self.connections.stop_sign_in(id);
         {
             let mut all = self.connections.pending.lock().unwrap();
-            all.retain(|old| old.is_open() && old.app != id);
+            all.retain(Pending::is_open);
             all.push(pending);
         }
         self.host.open(&url)?;
         Ok(())
     }
 
-    /// The person does not go on with a sign-in, so an answer of the browser comes too late.
+    /// The person does not go on with a sign-in, so an answer of the browser comes too late, also one that is in work.
     pub(crate) fn stop_sign_in(&self, id: &str) {
-        self.connections.pending.lock().unwrap().retain(|pending| pending.app != id);
+        self.connections.stop_sign_in(id);
     }
 
     /// The browser came back from a sign-in page with this query. Returns the line that the person sees there.
     pub fn signed_in(&self, query: &str) -> String {
         let answer = web::read_query(query);
         let state = answer.iter().find(|(name, _)| name == "state").map_or("", |(_, value)| value);
-        let pending = {
-            let mut all = self.connections.pending.lock().unwrap();
-            all.iter().position(|pending| pending.is_for(state)).map(|at| all.remove(at))
-        };
-        let Some(pending) = pending else {
+        let Some(pending) = self.connections.take_sign_in(state) else {
             return "This sign-in is too old. Start it again in Crewdy.".into();
         };
         let id = pending.app.clone();
-        let done = signin::finish(pending, &answer).and_then(|tokens| {
+        let tokens = signin::finish(pending, &answer);
+        let saved = self.connections.finish_sign_in(state, || {
             let mut secrets = secrets::load(&id)?;
-            secrets.tokens = Some(tokens);
-            secrets::save(&id, &secrets)?;
-            self.connect(&id)
+            secrets.tokens = Some(tokens?);
+            secrets::save(&id, &secrets)
         });
-        match done {
+        if matches!(saved, Ok(false)) {
+            return "You stopped this sign-in in Crewdy. Nothing was saved.".into();
+        }
+        match saved.and_then(|_| self.connect(&id)) {
             Ok(app) if app.state == CONNECTED => format!("{} is connected. You can close this page.", app.name),
             Ok(app) => format!("{} did not connect: {}", app.name, app.problem),
             Err(error) => {
@@ -399,6 +424,28 @@ impl Crewdy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stopped_sign_in_saves_nothing_also_when_its_answer_is_in_work() {
+        let connections = Connections::default();
+        let waits = |app: &str, state: &str| connections.pending.lock().unwrap().push(Pending::for_test(app, state));
+        let saves = std::cell::Cell::new(0);
+        let save = || {
+            saves.set(saves.get() + 1);
+            Ok(())
+        };
+        waits("a", "s1");
+        connections.stop_sign_in("a");
+        assert!(connections.take_sign_in("s1").is_none());
+        for (app, state) in [("a", "s2"), ("b", "s3")] {
+            waits(app, state);
+            assert_eq!(connections.take_sign_in(state).unwrap().app, app);
+        }
+        connections.stop_sign_in("a");
+        assert!(!connections.finish_sign_in("s2", save).unwrap() && saves.get() == 0);
+        assert!(connections.finish_sign_in("s3", save).unwrap() && saves.get() == 1);
+        assert!(!connections.finish_sign_in("s3", save).unwrap());
+    }
 
     #[test]
     fn a_typed_app_is_an_address_or_a_command() {

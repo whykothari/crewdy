@@ -1,6 +1,6 @@
 // What bots can reach, the Setup Checklist, and the voice extras against the real core.
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, rmdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, rmdirSync, truncateSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test, shot, mod, open, call, crew, openCrew, until, say } from "./server-kit.mjs";
 
@@ -102,6 +102,33 @@ await test("the Setup Checklist shows the real state of this computer", async ({
   await page.click("#support-menu >> text=Setup Checklist");
   await page.waitForSelector(".check >> text=It answers typed prompts, and has no wake name yet");
   assert.equal(await page.isVisible("text=Your first bot"), false);
+});
+
+await test("the checklist finds an old voice model, and a voice print with no sentence", async ({ page, server }) => {
+  await crew(server, "Nova");
+  const models = path.join(server.data, "models");
+  mkdirSync(path.join(models, "sherpa-onnx-streaming-zipformer-en-2023-06-26"), { recursive: true });
+  writeFileSync(path.join(models, "silero_vad.onnx"), "");
+  const model = (size) => { writeFileSync(path.join(models, "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"), ""); truncateSync(path.join(models, "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"), size); };
+  const file = path.join(server.data, "state.json");
+  const state = () => JSON.parse(readFileSync(file, "utf8"));
+  model(29596978);
+  writeFileSync(file, JSON.stringify({ ...state(), words: [{ name: "NOVA", threshold: 0.3 }], voice: [1, 0] }));
+  assert.equal((await call(server, "view")).sentence, null, "an old model goes first");
+  await page.goto(server.page);
+  await page.waitForSelector("nav .row");
+  await page.click("#corner");
+  await page.hover("#support-item");
+  await page.click("#support-menu >> text=Setup Checklist");
+  await page.click("[aria-label='Get the new model…: Voice match']");
+  await page.click("#confirm-ok");
+  await page.waitForSelector(".toast >> text=Test mode gets no speech models");
+  assert.deepEqual([state().voice, state().words.length], [[1, 0], 1], "a download that did not come changes nothing");
+  model(29596979);
+  await page.click("#setup-again");
+  await page.waitForSelector("[aria-label='Record one sentence…: Voice match']");
+  await page.waitForSelector(`.check.is-ready >> text=Nova`);
+  assert.match((await call(server, "view")).sentence, /quick brown fox/);
 });
 
 await test("Usage shows the plan of the agent that a bot uses, and asks no other agent", async ({ page, server }) => {

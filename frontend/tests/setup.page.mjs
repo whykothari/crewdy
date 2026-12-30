@@ -34,6 +34,25 @@ await test("a bot gets its own access, and each thing that opens needs a yes", a
   await shot(page, "access-bot");
 });
 
+await test("a second change of the access waits for the first save, and nothing is lost", async (page) => {
+  await page.evaluate(async () => { const { all } = await window.__TAURI__.core.invoke("sandbox", {}); await window.__TAURI__.core.invoke("set_sandbox", { bot: "NOVA", sandbox: { ...all, preset: "standard" }, yes: true }); mockEmit("changed"); });
+  await openGroup(page);
+  await page.waitForSelector("#profile .chip");
+  // Both clicks come before the first answer of the core, and the person types on.
+  await page.evaluate(() => {
+    for (const site of ["github.com", "pypi.org"]) document.querySelector(`#profile [data-key="remove-${site}"]`).click();
+  });
+  await page.fill("#profile [data-key=access-site]", "docs.rs");
+  await page.waitForFunction(() => !access.saving);
+  const { own } = await page.evaluate(() => window.__TAURI__.core.invoke("sandbox", { bot: "NOVA" }));
+  assert.deepEqual([own.preset, own.sites], ["standard", []]);
+  assert.equal(await page.$$eval("#profile .chip", (nodes) => nodes.length), 0);
+  assert.equal(await page.inputValue("#profile [data-key=access-site]"), "docs.rs");
+  await page.evaluate(() => { document.querySelector("#profile [data-key=access-strict]").click(); document.querySelector("#profile [data-key=access-same]").click(); });
+  await page.waitForFunction(() => !access.saving);
+  assert.equal((await page.evaluate(() => window.__TAURI__.core.invoke("sandbox", { bot: "NOVA" }))).own, null, "the last choice holds");
+});
+
 await test("web sites and folders save, show the error of the core, and keep typed text", async (page) => {
   await page.evaluate(async () => { const { all } = await window.__TAURI__.core.invoke("sandbox", {}); await window.__TAURI__.core.invoke("set_sandbox", { bot: "NOVA", sandbox: { ...all, preset: "standard" }, yes: true }); mockEmit("changed"); });
   await openGroup(page);
@@ -198,6 +217,49 @@ await test("the checklist gets the speech models and shows how far it is", async
   await page.evaluate(() => { mockChecks[4].status = "ready"; });
   await come(null);
   await page.waitForSelector(".check.is-ready >> text=Speech models");
+});
+
+await test("an old voice model goes only after a second click, and then each name needs teaching", async (page) => {
+  await page.evaluate(() => { mockChecks.splice(5, 0, { id: "voice-model", name: "Voice match", status: "needs", detail: "The voice model on this computer is old. With it, voice match is weak: other people can talk to your bots.", fix: "" }); });
+  await page.click("#corner");
+  await page.hover("#support-item");
+  await page.click("#support-menu >> text=Setup Checklist");
+  const replace = "[aria-label='Get the new model…: Voice match']";
+  await page.click(replace);
+  assert.match(await page.textContent("#confirm-text"), /forgets your voice and all wake names.*Record each wake name again.*bots, chats, and avatars stay/);
+  await shot(page, "voice-model");
+  await page.keyboard.press("Escape");
+  assert.deepEqual(await invoked(page, "replace_voice_model"), [], "nothing happens before the second click");
+  await page.click(replace);
+  await page.click("#confirm-ok");
+  await page.waitForSelector(".check >> text=Starting…");
+  assert.equal((await invoked(page, "replace_voice_model")).length, 1);
+  const come = (fetch) => page.evaluate((next) => { mockState().models_fetch = next; mockEmit("changed"); }, fetch);
+  await come({ done: 15000000, total: 30000000, problem: "" });
+  await page.waitForSelector(".check >> text=15 of 30 MB");
+  await come({ done: 0, total: 0, problem: "The download stopped" });
+  await page.waitForSelector(".check >> text=The download stopped");
+  assert.ok(await page.isVisible(replace));
+});
+
+await test("the checklist offers one sentence, and its line goes after the reading", async (page) => {
+  await page.evaluate(() => {
+    mockState().sentence = "The quick brown fox jumps over the lazy dog.";
+    mockChecks.splice(5, 0, { id: "sentence", name: "Voice match", status: "optional", detail: "Crewdy knows your voice only from the wake names. Read one sentence aloud, and it knows you better.", fix: "" });
+    mockEmit("changed");
+  });
+  await page.click("#corner");
+  await page.hover("#support-item");
+  await page.click("#support-menu >> text=Setup Checklist");
+  await page.click("[aria-label='Record one sentence…: Voice match']");
+  assert.equal(await page.textContent("#teach-sentence"), "The quick brown fox jumps over the lazy dog.");
+  assert.equal(await page.textContent("#teach-cancel"), "Cancel");
+  await page.click("#teach-start");
+  await page.waitForFunction(() => document.getElementById("teach-start").textContent === "Done");
+  assert.match(await page.textContent("#teach-status"), /knows your voice better/);
+  await page.evaluate(() => { Object.assign(mockChecks[5], { id: "voice", status: "ready", detail: "Crewdy knows your voice from the wake names and one sentence" }); });
+  await page.click("#teach-start");
+  await page.waitForSelector(".check.is-ready >> text=one sentence");
 });
 
 await test("the welcome page leads to the checklist, which starts with the first bot", async (page) => {

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 /// The backend sends this event after any change. The frontend then asks for a new `View`.
 pub const CHANGED: &str = "changed";
-/// The backend sends this event with the number of the take while it records a wake name.
+/// The backend sends this event with the number of the take while it records a wake name or the sentence.
 pub const TRAINING: &str = "training";
 /// The backend sends this event with a menu command ID, such as "back".
 pub const MENU: &str = "menu";
@@ -615,6 +615,8 @@ pub struct View {
     pub models_fetch: Option<ModelsFetch>,
     /// A voice print exists.
     pub voice: bool,
+    /// The sentence to read aloud once, so voice match works better. None when the voice print has it, or has no name yet.
+    pub sentence: Option<String>,
     /// Status, last prompt, last reply, and prompts this week.
     pub lines: [String; LINES],
     /// The exchanges of each chat by its ID, oldest first. The open chat has its newest ones, up to `PAGE_SIZE`.
