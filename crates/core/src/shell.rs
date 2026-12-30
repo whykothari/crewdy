@@ -476,32 +476,54 @@ pub fn is_plain(text: &str, folder: &Path) -> bool {
         })
 }
 
-/// The real place of a path in a command that runs in `folder`.
-fn place(word: &str, folder: &Path) -> PathBuf {
+/// The real places that a path in a command can mean, when it runs in `folder`. The system follows a link before `..`, and
+/// many programs take `..` out of the text first.
+fn places(word: &str, folder: &Path) -> [PathBuf; 2] {
     let home = std::env::home_dir().unwrap_or_default();
     let path = match word.strip_prefix('~').or_else(|| word.strip_prefix("$HOME")) {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
         _ => folder.join(word.strip_prefix("$PWD/").unwrap_or(word)),
     };
-    // A new file has no real path yet, so the nearest folder above it that is there shows where it goes.
-    let Some((real, above)) = path.ancestors().find_map(|above| Some((above.canonicalize().ok()?, above))) else {
-        return path;
-    };
-    let mut place = real;
-    for part in path.strip_prefix(above).unwrap_or(&path).components() {
-        match part {
-            Component::ParentDir => drop(place.pop()),
-            Component::CurDir => {}
-            part => place.push(part),
-        }
-    }
-    place
+    [real_place(&path), real_place(&walk(PathBuf::new(), &path))]
 }
 
+/// Goes along `way` from `start`, by text only.
+fn walk(mut start: PathBuf, way: &Path) -> PathBuf {
+    for part in way.components() {
+        match part {
+            Component::ParentDir => drop(start.pop()),
+            Component::CurDir => {}
+            part => start.push(part),
+        }
+    }
+    start
+}
+
+/// A new file has no real path yet, so the nearest folder above it that is there shows where it goes.
+fn real_place(path: &Path) -> PathBuf {
+    let found = path.ancestors().find_map(|above| Some((above.canonicalize().ok()?, above)));
+    found.map_or_else(|| path.into(), |(real, above)| walk(real, path.strip_prefix(above).unwrap_or(path)))
+}
+
+/// True only when each reading of the path is in the folder.
 pub fn is_inside(word: &str, folder: &Path) -> bool {
     // `~name` is the home folder of another user.
     let other_home = word.starts_with('~') && !word.starts_with("~/") && word != "~";
-    !other_home && place(word, folder).starts_with(folder.canonicalize().unwrap_or_else(|_| folder.into()))
+    let folder_real = folder.canonicalize().unwrap_or_else(|_| folder.into());
+    !other_home && places(word, folder).iter().all(|place| place.starts_with(&folder_real))
+}
+
+/// True when one reading of the path is in `closed`.
+pub fn can_reach(word: &str, folder: &Path, closed: &Path) -> bool {
+    let closed = closed.canonicalize().unwrap_or_else(|_| closed.into());
+    places(word, folder).iter().any(|place| place.starts_with(&closed))
+}
+
+/// True when a path goes into the folder that Git keeps for a project. Its hooks and settings run programs. macOS takes
+/// `.GIT` for the same folder.
+pub fn is_in_git(word: &str, folder: &Path) -> bool {
+    let names_git = |path: &Path| path.iter().any(|part| part.eq_ignore_ascii_case(".git"));
+    names_git(Path::new(word)) || places(word, folder).iter().any(|place| names_git(place))
 }
 
 /// Folders and files that hold keys, passwords, and tokens.
@@ -537,7 +559,7 @@ pub fn is_secret_path(text: &str) -> bool {
 
 /// True when a path is in Crewdy's data folder, and not in the bot's own folder.
 pub fn is_private(path: &str, data: &Path, folder: &Path) -> bool {
-    place(path, folder).starts_with(data.canonicalize().unwrap_or_else(|_| data.into())) && !is_inside(path, folder)
+    can_reach(path, folder, data) && !is_inside(path, folder)
 }
 
 /// True when a word of the line names a private place.

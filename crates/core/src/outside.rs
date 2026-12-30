@@ -8,7 +8,7 @@ use crate::delegate::request;
 use crate::gateway::tool;
 use crate::state::{State, now};
 use crate::turns::{Job, Lane};
-use crate::{Result, audit, gateway, hash, history, new_token, state_path};
+use crate::{Result, audit, gateway, hash, history, new_token, platform, state_path};
 use crewdy_protocol::OutsideAgent;
 use rusqlite::{OptionalExtension, Row, params};
 use serde_json::{Value, json};
@@ -156,7 +156,7 @@ impl Crewdy {
     /// The commands that add Crewdy to Claude Code and to Codex, with the token of a new agent.
     pub(crate) fn add_outside_agent(&self, name: &str, level: &str, bots: &[String]) -> Result<Value> {
         let token = add(&self.db, name, level, bots)?;
-        let program = std::env::current_exe()?.display().to_string().replace('\'', "'\\''");
+        let program = platform::own_program()?.display().to_string().replace('\'', "'\\''");
         self.changed();
         Ok(json!({
             "token": token,

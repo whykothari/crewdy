@@ -2,6 +2,7 @@
 //! that the agent started too.
 
 use super::Halt;
+use crate::platform;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -28,13 +29,18 @@ const QUEUE_LIMIT: usize = 32_000_000;
 const LINE_COST: usize = 64;
 /// A status command that takes longer than this counts as failed.
 const CHECK_LIMIT: Duration = Duration::from_secs(15);
-/// Keys and session marks in Crewdy's own environment. An agent that sees one could bill the key and not the plan,
-/// or think that it runs inside another agent.
-const HIDDEN: [&str; 6] =
-    ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY", "CLAUDECODE"];
 
-/// What the program of an app gets from Crewdy's own environment.
+/// What a program of an app, or an agent, gets from Crewdy's own environment.
 const KEPT: [&str; 7] = ["HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR", "XDG_RUNTIME_DIR"];
+/// What only an agent gets: its own settings folder, the way to the network, and on Linux the way to the key store and
+/// to a browser for a sign-in. The commands of an agent can read all of this, so a key must not be in it. An agent
+/// that sees a provider key would also bill the key and not the plan.
+const KEPT_BY_AGENTS: [&str; 22] = [
+    "TERM", "TZ", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy",
+    "https_proxy", "all_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+    "DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "BROWSER", "KDE_SESSION_VERSION",
+    "__CF_USER_TEXT_ENCODING",
+];
 
 const RUN: u8 = 0;
 const PAUSE: u8 = 1;
@@ -73,6 +79,7 @@ impl Stop {
 fn folders() -> Vec<PathBuf> {
     let mut folders: Vec<PathBuf> =
         std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
+    folders.retain(|folder| !platform::in_mount(folder));
     if let Some(home) = std::env::home_dir() {
         folders.extend([".local/bin", ".bun/bin", ".volta/bin", ".npm-global/bin", ".cargo/bin"].map(|f| home.join(f)));
         // Node versions from nvm, newest first.
@@ -98,15 +105,21 @@ pub fn find(program: &str) -> Option<PathBuf> {
     folders().into_iter().map(|folder| folder.join(program)).find(|path| path.is_file())
 }
 
+fn is_kept_by_agents(name: &str) -> bool {
+    KEPT.contains(&name) || KEPT_BY_AGENTS.contains(&name) || name.starts_with("LC_") || name.starts_with("XDG_")
+}
+
 /// A command for an agent. Its folder goes on the PATH, because an agent from npm needs the `node` next to it.
 pub fn command(program: &Path) -> Command {
-    let mut command = Command::new(program);
+    let mut command = platform::command(program);
+    for (name, _) in std::env::vars_os() {
+        if !name.to_str().is_some_and(is_kept_by_agents) {
+            command.env_remove(name);
+        }
+    }
     let own = program.parent().map(Path::to_path_buf);
     if let Ok(path) = std::env::join_paths(own.into_iter().chain(folders())) {
         command.env("PATH", path);
-    }
-    for name in HIDDEN {
-        command.env_remove(name);
     }
     command
 }
@@ -265,8 +278,24 @@ impl Agent {
     }
 }
 
-fn signal(group: u32, name: &str) {
-    let _ = Command::new("/bin/kill").args([name, "--", &format!("-{group}")]).stderr(Stdio::null()).status();
+/// Sends some messages to an agent, and returns what `find` takes from its answers. It runs no turn.
+pub fn ask_once(command: Command, messages: &[Value], find: impl Fn(&Value) -> Option<Value>) -> Result<Value, Halt> {
+    let mut agent = Agent::start(command, &std::env::temp_dir())?;
+    for message in messages {
+        agent.send(message)?;
+    }
+    let start = Instant::now();
+    while start.elapsed() < CHECK_LIMIT {
+        if let Some(found) = agent.poll(TICK)?.as_ref().and_then(&find) {
+            return Ok(found);
+        }
+    }
+    Err("The agent did not answer in time".into())
+}
+
+/// Sends a signal to a process and to all that it started.
+pub fn signal(group: u32, name: &str) {
+    let _ = platform::command("/bin/kill").args([name, "--", &format!("-{group}")]).stderr(Stdio::null()).status();
 }
 
 impl Drop for Agent {
@@ -299,6 +328,20 @@ mod tests {
         let mut agent = shell("echo update available; read line; echo \"$line\"");
         agent.send(&json!({"a": 1})).unwrap();
         assert_eq!(agent.next(&Stop::default()).unwrap(), json!({"a": 1}));
+    }
+
+    #[test]
+    fn an_agent_gets_no_key_from_the_environment() {
+        for name in ["HOME", "LC_ALL", "XDG_DATA_DIRS", "CODEX_HOME", "HTTPS_PROXY"] {
+            assert!(is_kept_by_agents(name), "{name}");
+        }
+        for name in ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK", "CLAUDECODE"] {
+            assert!(!is_kept_by_agents(name), "{name}");
+        }
+        // Cargo gives this name to each test, and no agent needs it.
+        assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
+        let mut agent = shell("printf '\"%s%s\"\\n' \"$CARGO_PKG_NAME\" \"${HOME:+home}\"");
+        assert_eq!(agent.next(&Stop::default()).unwrap(), json!("home"));
     }
 
     #[test]

@@ -632,7 +632,8 @@ function approvalCard(assistant, approval, after) {
       button("refuse", "Refuse", ""),
       ...(approval.rule ? [button("always", alwaysLabel(approval), "", `Allow ${appRule(approval.rule) || approval.rule}. You can change it in Rules.`)] : []),
       // A step with a high price gets no button that stands out.
-      button("once", "Allow once", approval.sensitive ? "" : "default")));
+      button("once", "Allow once", approval.sensitive ? "" : "default")),
+    spokenHint(approval));
   return card;
 }
 
@@ -903,6 +904,8 @@ function renderWelcome() {
   icon.innerHTML = PLUS;
   const add = element("button", { type: "button", className: "push default" }, first ? "Add Your First Bot" : "Add a Bot");
   add.addEventListener("click", () => openAddBot());
+  const setup = element("button", { type: "button", className: "push" }, "Check Your Setup");
+  setup.addEventListener("click", openSetup);
   const steps = [
     ["Give your bot a name and an agent", "Use a short name that is easy to say."],
     ["Teach the name", "Say the name 5 times, so Crewdy knows it."],
@@ -914,7 +917,8 @@ function renderWelcome() {
         element("p", {}, "Talk to your AI bots by name. Each bot runs on Claude Code, Codex, or Antigravity, with the plan that you already have."),
         element("ol", { className: "welcome-steps" }, ...steps.map(([title, text]) =>
           element("li", {}, element("span", { className: "step-title" }, title), element("span", { className: "muted" }, text)))),
-        add)
+        element("div", { className: "welcome-acts" }, add, setup),
+        linkButton("Import a bot from another app", openImport))
     : element("div", { className: "empty welcome" }, icon,
         element("p", { className: "empty-name" }, "Choose a bot"),
         element("p", {}, "Open a bot in the sidebar, or add a new one."),
@@ -1413,7 +1417,7 @@ document.getElementById("dictate").addEventListener("click", async () => {
 document.getElementById("share").addEventListener("click", async () => {
   const assistant = currentChat();
   if (!assistant) return;
-  try { await invoke("copy_chat", { bot: assistant.id }); toast("Chat copied as text"); } catch (error) { toast(String(error)); }
+  await openShare(assistant);
 });
 // With the focus outside a text field, the letter keys choose on the newest choice card.
 document.addEventListener("keydown", (event) => {
@@ -1778,6 +1782,7 @@ function moreParts(assistant) {
     harnessCard(assistant),
     appsGroup(assistant),
     rulesGroup(assistant),
+    accessGroup(assistant),
     group("voice", "Configure voice", true, `${assistant.voice ?? "System voice"}, ${assistant.speed.toFixed(1)}x`, voiceCard(assistant)),
     noticesGroup(assistant),
     wakeGroup(assistant, assistant.name_problem, "Rename the bot")];
@@ -2714,6 +2719,7 @@ const MENU_ICONS = {
   show: "M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
   swap: "M7 7h13l-3-3M17 17H4l3 3",
   export: "M12 4v11m0 0-4-4m4 4 4-4M5 19h14",
+  import: "M14 5h4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-4M4 12h10m0 0-4-4m4 4-4 4",
   trash: "M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12",
   archive: "M4 5h16v4H4zM6 9v10h12V9M10 13h4",
   bot: "M6 9h12v10H6zM12 5v4M9.5 14h.01M14.5 14h.01",
@@ -2750,7 +2756,7 @@ function groupMenu(event, chat) {
 function addMenu(button) {
   if (!view?.bots.length) return openAddBot();
   const box = button.getBoundingClientRect();
-  showMenu(box.left, box.bottom + 6, [[["bot", "New Bot…", () => openAddBot()], ["group", "New Group…", newChat("group")], ["channel", "New Channel…", newChat("channel")]]]);
+  showMenu(box.left, box.bottom + 6, [[["bot", "New Bot…", () => openAddBot()], ["group", "New Group…", newChat("group")], ["channel", "New Channel…", newChat("channel")]], [["import", "Import a Bot…", openImport]]]);
 }
 
 function closeBotMenu() {
@@ -2796,9 +2802,13 @@ function chatMenu(button, assistant) {
   const box = button.getBoundingClientRect();
   const empty = !historyOf(assistant).length;
   showMenu(box.right, box.bottom + 6, [
-    [["export", "Export Chat", () => exportChat(assistant), "", empty], isChat(assistant) ? ["name", "Edit…", () => openChatSheet(assistant)] : null],
+    [["copy", "Copy as Text", () => copyChat(assistant), "", empty], ["export", "Export Chat", () => exportChat(assistant), "", empty], isChat(assistant) ? ["name", "Edit…", () => openChatSheet(assistant)] : null],
     [["trash", isChat(assistant) ? "Delete Messages…" : "Delete Chat…", () => confirmDeleteChat(assistant), "danger", empty]],
   ], true);
+}
+
+async function copyChat(assistant) {
+  try { await invoke("copy_chat", { bot: assistant.id }); toast("Chat copied as text"); } catch (error) { toast(String(error)); }
 }
 
 async function exportChat(assistant) {
@@ -2922,11 +2932,13 @@ function renderListenPill() {
 
 function redraw() {
   renderListenPill();
-  if (setupSheet.open) renderSetup();
+  renderTalk();
+  renderFetch();
   renderApps();
   const assistant = currentChat();
   renderSidebar();
   renderNeedsBar();
+  renderCrash();
   // With no bot open, the page shows the welcome, and the details panel has nothing to show.
   document.body.classList.toggle("no-bot", !assistant || screen !== "");
   document.body.classList.toggle("on-screen", screen !== "");
@@ -3114,6 +3126,8 @@ const COMMANDS = {
   "toggle-sidebar": () => setCollapsed("sidebar", !isCollapsed("sidebar")),
   "toggle-details": () => setCollapsed("details", !isCollapsed("details")),
   setup: openSetup,
+  usage: () => openSettings("Usage"),
+  hush: () => invoke("stop_speaking").then(refresh).catch((error) => toast(String(error))),
   quit: () => invoke("quit_app"),
   "add-bot": () => openAddBot(),
   "new-group": () => newChat("group")(),
@@ -3123,7 +3137,8 @@ const COMMANDS = {
   apps: () => openApps(),
   settings: () => openSettings(),
   help: () => invoke("open_link", { name: "help" }).catch((error) => toast(String(error))),
-  feedback: () => invoke("open_link", { name: "feedback" }).catch((error) => toast(String(error))),
+  import: () => openImport(),
+  feedback: () => openReport(),
   shortcuts: openShortcuts,
   about: openAbout,
   "prev-bot": () => stepBot(-1),
@@ -3292,25 +3307,6 @@ document.getElementById("add-form").addEventListener("submit", (event) => { even
 document.getElementById("add-cancel").addEventListener("click", () => add.dialog.close());
 add.name.addEventListener("input", () => addError(""));
 
-// Setup Checklist: what Crewdy needs before a wake name works.
-const setupSheet = document.getElementById("setup");
-
-function renderSetup() {
-  const taught = view.bots.filter((a) => a.has_word && !a.name_problem).length;
-  const words = view.bots.length > 0 && taught === view.bots.length;
-  document.getElementById("setup-list").replaceChildren(
-    row("Agents", readyAgents().length > 0, `${readyAgents().map((harness) => harness.name).join(", ")} ready`, "None ready", "Install an agent, or sign in to it. Add Bot shows how."),
-    row("Speech models", view.models, "Installed", "Not installed", "Run ./scripts/fetch-models.sh, then open Crewdy again."),
-    row("Voice print", view.voice, "Ready", "Not made", "Teach a wake name. Crewdy makes the voice print from the takes."),
-    row("Wake names", words, "Taught", view.bots.length ? `${taught} of ${view.bots.length} taught` : "No bots yet", "Teach the wake name of each bot."));
-}
-
-function openSetup() {
-  if (!view) return;
-  renderSetup();
-  if (!setupSheet.open) setupSheet.showModal();
-}
-
 // Settings, in the sections that the Claude, Codex, and Grok desktop apps use and that apply to Crewdy.
 // Each other file adds its panes as { name: { body, load } }. load is optional, and runs when the pane opens.
 const PANES = { ...APPS_PANES, ...SETUP_PANES };
@@ -3371,6 +3367,7 @@ const SECTION_BODY = {
   Listening: () => [
     toggle("Listen for wake names", "listening", "Off: Crewdy does not use the microphone."),
     toggle("Play the wake sound", "wake_sound", "A short tone when Crewdy hears a wake name."),
+    ...talkSettings(),
   ],
   Notices: () => noticesSection(),
   Skills: () => skillsSection(),
@@ -3381,6 +3378,7 @@ const SECTION_BODY = {
     toggle("Learn about you", "learn_memories", "Crewdy saves facts from your own messages only, and shows them in Memories. This uses a little of your agent's plan."),
     setting("Keep chats", daysPopup("Keep chats", "history_days", [0, 30, 90, 365]), "Crewdy deletes older messages by itself."),
     setting("Chats", clearButton(), "All messages with all bots. The activity log stays."),
+    toggle("Ask to report an error", "bug_reports", "When Crewdy stops with an error, it asks you the next time. You see the whole report before it goes anywhere."),
     setting("Privacy policy", action("Open", () => invoke("open_link", { name: "privacy" }))),
   ],
 };
@@ -3782,9 +3780,9 @@ document.addEventListener("contextmenu", (event) => {
 // The palette: one box to open any bot or run any command, as ⌘K does in Claude, Codex, and T3 Code.
 const palette = { dialog: document.getElementById("palette"), input: document.getElementById("palette-input"), list: document.getElementById("palette-list"), items: [], hits: [], active: 0 };
 const PALETTE_COMMANDS = [
-  ["Add a bot", "add-bot"], ["New group", "new-group"], ["New channel", "new-channel"], ["Tasks", "tasks"], ["Pages", "pages"], ["Connect apps", "apps"], ["Settings", "settings"], ["Keyboard shortcuts", "shortcuts"],
-  ["Pause or resume listening", "toggle-listening"], ["Copy last reply", "copy-reply"], ["Share this chat", "share"],
-  ["Show or hide the sidebar", "toggle-sidebar"], ["Show or hide the details", "toggle-details"], ["Help Center", "help"], ["Send feedback", "feedback"], ["About Crewdy", "about"],
+  ["Add a bot", "add-bot"], ["Import a bot", "import"], ["New group", "new-group"], ["New channel", "new-channel"], ["Tasks", "tasks"], ["Pages", "pages"], ["Connect apps", "apps"], ["Settings", "settings"], ["Setup Checklist", "setup"], ["Usage of your plans", "usage"], ["Keyboard shortcuts", "shortcuts"],
+  ["Pause or resume listening", "toggle-listening"], ["Stop speaking", "hush"], ["Copy last reply", "copy-reply"], ["Share this chat", "share"],
+  ["Show or hide the sidebar", "toggle-sidebar"], ["Show or hide the details", "toggle-details"], ["Help Center", "help"], ["Report a problem", "feedback"], ["About Crewdy", "about"],
 ];
 
 // Letters in order, not side by side, so "ks" finds "Keyboard shortcuts". A match at a word start ranks first.
@@ -3916,6 +3914,8 @@ promptBox().addEventListener("keydown", (event) => {
 
 document.getElementById("side-search").addEventListener("click", () => openPalette());
 document.getElementById("side-add").addEventListener("click", (event) => addMenu(event.currentTarget));
+document.getElementById("hush").addEventListener("click", COMMANDS.hush);
+document.getElementById("setup-again").addEventListener("click", runChecks);
 document.getElementById("open-tasks").addEventListener("click", COMMANDS.tasks);
 document.getElementById("open-pages").addEventListener("click", COMMANDS.pages);
 

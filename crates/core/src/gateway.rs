@@ -494,7 +494,7 @@ impl Crewdy {
         }
     }
 
-    fn add_routine(&self, job: &Job, tool: &str, routine: &Routine) -> Result<String> {
+    fn add_routine(&'static self, job: &Job, tool: &str, routine: &Routine) -> Result<String> {
         routines::check(&self.db, routine)?;
         self.ask_first(job, tool, &routine_card(routine))?;
         let id = routines::save(&self.db, routine)?;
@@ -513,7 +513,7 @@ impl Crewdy {
     }
 
     /// Asks the person before a tool of Crewdy does something that stays.
-    fn ask_first(&self, job: &Job, tool: &str, detail: &str) -> Result<()> {
+    fn ask_first(&'static self, job: &Job, tool: &str, detail: &str) -> Result<()> {
         let ask = Ask { tool: tool.into(), input: detail.into(), own: true, ..Ask::default() };
         self.ask_person_first(job, &ask, None, WAIT)
     }

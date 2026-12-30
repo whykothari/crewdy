@@ -7,6 +7,7 @@ use crate::gateway::{self, Access};
 use crate::harness::{self, Decision, Halt, Harness, Listen, Stop, Turn, Update};
 use crate::history::{self, Ending, Session, cut};
 use crate::platform::Sound;
+use crate::sandbox::{self, Walls};
 use crate::state::{Bot, State};
 use crate::delegate::{self, Thread};
 use crate::{Result, audit, bot_dir, chats, data_dir, memory, only_mine, profile, routines, settings, setup, skills, state_path, tasks};
@@ -445,7 +446,7 @@ impl Listen for Live<'_> {
             return self.decided(&ask, "Crewdy", true);
         }
         let folder = bot_dir(&self.job.bot).join(FILES);
-        match approvals::judge(&self.crewdy.db, &self.job.bot, &ask, &data_dir(), &folder) {
+        match approvals::judge(&self.crewdy.db, &self.job.bot, &ask, &data_dir(), &folder, &Walls::new(&sandbox::of(self.bot))) {
             Ok(Verdict::Allow) => self.decided(&ask, "rule", true),
             Ok(Verdict::Pass) => Decision::Pass,
             Ok(Verdict::Refuse) => self.decided(&ask, "rule", false),
@@ -571,6 +572,7 @@ impl Crewdy {
     fn run_agent(&self, live: &Live, gateway: Option<&Access>) -> std::result::Result<(), Halt> {
         let (job, bot, harness) = (live.job, live.bot, live.harness);
         let folder = work_folder(&bot.id)?;
+        let walls = Walls::new(&sandbox::of(bot));
         let today: String =
             self.db.conn().query_row("SELECT strftime('%Y-%m-%d', 'now', 'localtime')", [], |row| row.get(0))?;
         let instructions = format!("{}\n\nToday is {today}.", live.profile);
@@ -603,6 +605,7 @@ impl Crewdy {
                 prompt: &prompt,
                 session: session.as_ref().map(|session| session.id.as_str()),
                 gateway,
+                walls: &walls,
             };
             match harness.run(&turn, live, live.stop) {
                 Err(Halt::NoSession) if session.is_some() => {
@@ -616,7 +619,7 @@ impl Crewdy {
     }
 
     /// Saves how a turn ended, shows it, and reads the reply aloud.
-    fn finish_turn(&self, job: &Job, bot: &Bot, harness: &dyn Harness, draft: &Draft, halt: Option<Halt>) {
+    fn finish_turn(&'static self, job: &Job, bot: &Bot, harness: &dyn Harness, draft: &Draft, halt: Option<Halt>) {
         let quiet = job.lane == Lane::Background && halt.is_none() && draft.text.contains(NOTHING) && !draft.told;
         let (answer, choices) = split_choices(&draft.text.replace(NOTHING, ""));
         let (status, error) = match halt {
@@ -656,14 +659,14 @@ impl Crewdy {
                     Lane::Person => {
                         self.notify(&job.chat, &bot.name, &answer, "info");
                         // The last part is the answer. The parts before a tool are only what the bot did.
-                        self.say(Some(bot), answer.rsplit("\n\n").next().filter(|_| draft.used_tools).unwrap_or(&answer));
+                        self.say(bot, &job.chat, answer.rsplit("\n\n").next().filter(|_| draft.used_tools).unwrap_or(&answer), None);
                     }
                     // The bot that asked reads the answer.
                     Lane::Bot => {}
                     Lane::Background if routine.is_some_and(|routine| routine.kind == routines::BRIEF) => {
                         // Someone else can read a locked screen, so the notification has no content.
                         self.notify(&job.chat, &format!("Your brief from {} is ready", bot.name), "", "notice");
-                        self.speak_first(bot, routines::spoken_part(&answer));
+                        self.speak_first(bot, &job.chat, routines::spoken_part(&answer));
                     }
                     Lane::Background if draft.told => {}
                     Lane::Background => self.notify(&job.chat, &bot.name, &answer, "info"),
@@ -682,13 +685,17 @@ impl Crewdy {
 
     /// Shows an approval, with a sound and the bot's voice. Background work asks without them, because the person can be
     /// asleep.
-    pub(crate) fn announce(&self, job: &Job, bot: &Bot, approval: &Approval) {
+    pub(crate) fn announce(&'static self, job: &Job, bot: &Bot, approval: &Approval) {
         let line = format!("{} asks: {}", bot.name, approval.title.to_lowercase());
         self.show(STATUS, line.clone());
         self.notify(&job.chat, &line, &approval.detail, "urgent");
         if job.lane != Lane::Background {
             self.host.play(Sound::Wake);
-            self.say(Some(bot), &line);
+            let answer = match approval.sensitive {
+                Some(_) => "Click to decide.".into(),
+                None => format!("Say {}, allow it. Or say refuse.", self.name_of(&job.chat)),
+            };
+            self.say(bot, &job.chat, &format!("{line}. {answer}"), Some(&approval.id));
         }
     }
 
@@ -709,21 +716,21 @@ impl Crewdy {
     }
 
     /// A message that a bot starts. "info" only marks the chat, "notice" also shows it with a tone, and "urgent" says it.
-    pub(crate) fn tell(&self, chat: &str, bot: &Bot, text: &str, level: &str) {
+    pub(crate) fn tell(&'static self, chat: &str, bot: &Bot, text: &str, level: &str) {
         self.mark_message(chat, true);
         let quiet = self.is_quiet();
         if level == "urgent" || (level == "notice" && !quiet) {
             self.notify(chat, &bot.name, text, level);
         }
         match level {
-            "urgent" => self.speak_first(bot, text),
+            "urgent" => self.speak_first(bot, chat, text),
             "notice" if !quiet => self.host.play(Sound::Wake),
             _ => {}
         }
     }
 
     /// Says something that the person did not ask for now. Quiet hours and the limit for an hour can keep it silent.
-    fn speak_first(&self, bot: &Bot, text: &str) {
+    fn speak_first(&'static self, bot: &Bot, chat: &str, text: &str) {
         if self.is_quiet() && !bot.breaks_quiet {
             return;
         }
@@ -739,12 +746,15 @@ impl Crewdy {
         };
         self.host.play(Sound::Wake);
         if free {
-            self.say(Some(bot), text);
+            self.say(bot, chat, text, None);
         }
     }
 
     /// The person's Stop: ends the running turn of a chat, and drops the prompts that wait. A routine that waits stays.
     pub(crate) fn stop_turn(&self, chat: &str) {
+        if self.speaks_in().is_some_and(|speaking| speaking == chat) {
+            crate::platform::hush();
+        }
         let dropped = self.queue.stop(|job| job.chat == chat, |job| job.chat == chat && job.lane != Lane::Background);
         self.drop_all(dropped, "You stopped this turn before it started");
     }
@@ -816,7 +826,7 @@ impl Crewdy {
         self.quiet.stop();
         self.drop_jobs(|_| true, "Crewdy closed before this turn");
         let start = Instant::now();
-        while !self.queue.is_empty() && start.elapsed() < QUIT_WAIT {
+        while (!self.queue.is_empty() || self.fetches_models()) && start.elapsed() < QUIT_WAIT {
             thread::sleep(STREAM_EVERY);
         }
         self.connections.close_all();

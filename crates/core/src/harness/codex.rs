@@ -6,11 +6,12 @@
 //! the person.
 
 use super::process::{self, Agent, Stop};
-use super::{Decision, Halt, Harness, Listen, MISSING, READY, SIGNED_OUT, Turn, Update, detail, info};
+use super::{Decision, Halt, Harness, Listen, MISSING, READY, Turn, Update, detail, info, signed_out};
 use crate::approvals::{Ask, EDIT, SHELL};
 use crate::gateway::{Access, NAME};
+use crate::sandbox::Walls;
 use crate::shell::{self, is_inside};
-use crewdy_protocol::{Harness as HarnessInfo, Tokens};
+use crewdy_protocol::{Harness as HarnessInfo, Limit, Tokens, Usage};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::path::Path;
@@ -32,12 +33,6 @@ const TURN: u64 = 4;
 
 /// The name of the sandbox settings that Crewdy gives to Codex.
 const PROFILE: &str = "crewdy";
-/// Places in the home folder that hold keys, passwords, and tokens.
-const SECRET_PLACES: [&str; 20] = [
-    ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker", ".config/gcloud", ".config/gh", ".netrc", ".npmrc", ".pypirc",
-    ".pgpass", ".git-credentials", ".codex/auth.json", ".zsh_history", ".bash_history", "Library/Keychains",
-    ".claude/.credentials.json", ".claude.json", ".gemini/oauth_creds.json",
-];
 
 pub struct Codex;
 
@@ -146,7 +141,7 @@ impl Reader {
     }
 
     /// The answer to a request from Codex. Crewdy grants no lasting permission and answers no form.
-    fn answer(&self, method: &str, params: &Value, folder: &Path, listen: &dyn Listen) -> Value {
+    fn answer(&self, method: &str, params: &Value, folder: &Path, walls: &Walls, listen: &dyn Listen) -> Value {
         let call = params["itemId"].as_str().unwrap_or_default();
         let known = self.tools.get(call).cloned();
         let unknown = |tool: &str| Ask { call: call.into(), tool: tool.into(), input: "Unknown".into(), kind: Some("delete"), ..Ask::default() };
@@ -167,7 +162,7 @@ impl Reader {
         };
         // A reason, a second request for the same command, or a network request means that it leaves the sandbox.
         ask.flagged = ["reason", "approvalId", "networkApprovalContext", "grantRoot"].iter().any(|field| !params[*field].is_null())
-            || !ask.paths.iter().all(|path| is_inside(path, folder));
+            || ask.paths.iter().any(|path| walls.blocks(path, folder, true));
         if let Some(host) = params["networkApprovalContext"]["host"].as_str() {
             ask.input += &format!("\n(connects to {host})");
         }
@@ -179,24 +174,30 @@ impl Reader {
     }
 }
 
-/// The sandbox of a bot. It hides the places that hold keys also from a script that the person allowed. The `sandbox`
-/// field of a session must stay out, because Codex then drops these settings and takes the person's own.
-fn permissions(data: &Path) -> Value {
-    let mut files: Map<String, Value> = SECRET_PLACES.iter().map(|place| (format!("~/{place}"), json!("deny"))).collect();
-    for file in ["state.json", "crewdy.db", "crewdy.db-wal", "settings.json"] {
-        files.insert(data.join(file).display().to_string(), json!("deny"));
-    }
-    files.insert(":workspace_roots".into(), json!({".": "write"}));
-    json!({"extends": ":workspace", "filesystem": files, "network": {"enabled": false}})
+/// The limits in the answer to `account/rateLimits/read`.
+fn read_usage(answer: &Value) -> Usage {
+    let limits = &answer["rateLimits"];
+    let windows = ["primary", "secondary"].iter().filter_map(|window| {
+        let window = &limits[*window];
+        let name = match window["windowDurationMins"].as_u64() {
+            Some(10_080) => "Week".into(),
+            Some(minutes) if minutes % 1_440 == 0 => format!("{} days", minutes / 1_440),
+            Some(minutes) => format!("{} hours", minutes / 60),
+            None => "Limit".into(),
+        };
+        Some(Limit { name, used: window["usedPercent"].as_f64()?, resets: window["resetsAt"].as_u64().unwrap_or(0) })
+    });
+    Usage { plan: limits["planType"].as_str().unwrap_or_default().into(), limits: windows.collect(), ..Usage::default() }
 }
 
-/// The settings of a bot's session: the person's own servers, skills, and project files stay out.
-fn thread_config(config: &Value, data: &Path, gateway: Option<&Access>) -> Value {
+/// The settings of a bot's session: the person's own servers, skills, and project files stay out. The `sandbox` field of
+/// a session must stay out, because Codex then drops the permission profile and takes the person's own settings.
+fn thread_config(config: &Value, walls: &Walls, folder: &Path, gateway: Option<&Access>) -> Value {
     let mut settings = Map::new();
     settings.insert("project_doc_max_bytes".into(), json!(0));
     settings.insert("skills".into(), json!({"include_instructions": false}));
     settings.insert("default_permissions".into(), json!(PROFILE));
-    settings.insert("permissions".into(), json!({PROFILE: permissions(data)}));
+    settings.insert("permissions".into(), json!({PROFILE: walls.for_codex(folder)}));
     for name in config["mcp_servers"].as_object().into_iter().flatten().map(|(name, _)| name) {
         settings.insert(format!("mcp_servers.{name}.enabled"), json!(false));
     }
@@ -208,6 +209,13 @@ fn thread_config(config: &Value, data: &Path, gateway: Option<&Access>) -> Value
         }));
     }
     Value::Object(settings)
+}
+
+fn initialize() -> Value {
+    json!({"id": START, "method": "initialize", "params": {
+        "clientInfo": {"name": "crewdy", "title": "Crewdy", "version": env!("CARGO_PKG_VERSION")},
+        "capabilities": {"experimentalApi": true}
+    }})
 }
 
 impl Harness for Codex {
@@ -235,8 +243,26 @@ impl Harness for Codex {
         let version = run(&["--version"]).map(|(_, text)| text.trim().to_string()).unwrap_or_default();
         match run(&["login", "status"]) {
             Some((true, _)) => info(self, READY, "", &version),
-            _ => info(self, SIGNED_OUT, "Run codex login in a terminal, then check again.", &version),
+            other => {
+                let words = other.map(|(_, text)| text).unwrap_or_default();
+                signed_out(self, "Run codex login in a terminal, then check again.", &version, &words)
+            }
         }
+    }
+
+    fn usage(&self) -> Result<Option<Usage>, Halt> {
+        let program = process::find(PROGRAM).ok_or("Codex is not on this computer")?;
+        let mut command = process::command(&program);
+        command.arg("app-server");
+        let answer = process::ask_once(command, &[
+            initialize(),
+            json!({"method": "initialized"}),
+            json!({"id": CONFIG, "method": "account/rateLimits/read", "params": {"excludeResetCreditDetails": true}}),
+        ], |message| (message["id"] == CONFIG).then(|| message.clone()))?;
+        if let Some(error) = answer["error"]["message"].as_str() {
+            return Err(halt(error));
+        }
+        Ok(Some(read_usage(&answer["result"])))
     }
 
     fn run(&self, turn: &Turn, listen: &dyn Listen, stop: &Stop) -> Result<(), Halt> {
@@ -246,18 +272,21 @@ impl Harness for Codex {
         for feature in OFF {
             command.args(["--disable", feature]);
         }
+        command.envs(turn.walls.names(turn.folder));
+        let online = !turn.walls.sites.is_empty();
+        if online {
+            // Without its proxy Codex would open every site.
+            command.args(["--enable", "network_proxy"]);
+        }
         let mut agent = Agent::start(command, turn.folder)?;
-        agent.send(&json!({"id": START, "method": "initialize", "params": {
-            "clientInfo": {"name": "crewdy", "title": "Crewdy", "version": env!("CARGO_PKG_VERSION")},
-            "capabilities": {"experimentalApi": true}
-        }}))?;
+        agent.send(&initialize())?;
         let mut reader = Reader::default();
         loop {
             let message = agent.next(stop)?;
             let params = &message["params"];
             if let Some(method) = message["method"].as_str() {
                 if message.get("id").is_some() {
-                    agent.send(&json!({"id": message["id"], "result": reader.answer(method, params, turn.folder, listen)}))?;
+                    agent.send(&json!({"id": message["id"], "result": reader.answer(method, params, turn.folder, turn.walls, listen)}))?;
                 } else if reader.read(method, params, listen)? {
                     agent.finish();
                     return Ok(());
@@ -278,7 +307,7 @@ impl Harness for Codex {
                 Some(CONFIG) => {
                     let mut params = json!({
                         "cwd": turn.folder, "approvalPolicy": "untrusted", "approvalsReviewer": "user",
-                        "config": thread_config(&result["config"], &crate::data_dir(), turn.gateway),
+                        "config": thread_config(&result["config"], turn.walls, turn.folder, turn.gateway),
                         "developerInstructions": format!("{}{OWN_RULES}", turn.instructions),
                     });
                     let method = match turn.session {
@@ -291,7 +320,7 @@ impl Harness for Codex {
                     agent.send(&json!({"id": THREAD, "method": method, "params": params}))?;
                 }
                 Some(THREAD) => {
-                    if result["activePermissionProfile"]["id"] != PROFILE || result["sandbox"]["networkAccess"] != false {
+                    if result["activePermissionProfile"]["id"] != PROFILE || result["sandbox"]["networkAccess"] != online {
                         return Err(Halt::Failed("This version of Codex does not take the sandbox settings of Crewdy. Update Codex.".into()));
                     }
                     let id = result["thread"]["id"].as_str().ok_or("Codex started no session")?;
@@ -318,12 +347,12 @@ mod tests {
         let item = json!({"type": "commandExecution", "id": "c1", "command": "/bin/zsh -lc 'ls'", "status": "inProgress"});
         reader.read("item/started", &json!({"item": item}), &log).unwrap();
         let ask = json!({"itemId": "c1", "command": "/bin/zsh -lc 'ls'", "reason": null});
-        assert_eq!(reader.answer("item/commandExecution/requestApproval", &ask, Path::new("/tmp"), &log), json!({"decision": "accept"}));
+        assert_eq!(reader.answer("item/commandExecution/requestApproval", &ask, Path::new("/tmp"), &Walls::default(), &log), json!({"decision": "accept"}));
         let leave = json!({"itemId": "c1", "command": "/bin/zsh -lc 'ls'", "reason": "needs network"});
-        reader.answer("item/commandExecution/requestApproval", &leave, Path::new("/tmp"), &log);
+        reader.answer("item/commandExecution/requestApproval", &leave, Path::new("/tmp"), &Walls::default(), &log);
         let asks = log.asks();
         let empty = json!({"itemId": "none", "command": null});
-        reader.answer("item/commandExecution/requestApproval", &empty, Path::new("/tmp"), &log);
+        reader.answer("item/commandExecution/requestApproval", &empty, Path::new("/tmp"), &Walls::default(), &log);
         assert_eq!(log.asks()[2].kind, Some("delete"));
         assert_eq!((asks[0].tool.as_str(), asks[0].input.as_str(), asks[0].flagged, asks[1].flagged), (SHELL, "ls", false, true));
         let done = json!({"type": "commandExecution", "id": "c1", "command": "ls", "status": "failed", "aggregatedOutput": "no"});
@@ -338,20 +367,33 @@ mod tests {
         let mut reader = Reader::default();
         let item = json!({"type": "fileChange", "id": "f1", "changes": [{"path": "a.md", "kind": {"type": "delete"}, "diff": "-a"}]});
         reader.read("item/started", &json!({"item": item}), &log).unwrap();
-        assert_eq!(reader.answer("item/fileChange/requestApproval", &json!({"itemId": "f1"}), Path::new("/tmp"), &log), json!({"decision": "decline"}));
+        assert_eq!(reader.answer("item/fileChange/requestApproval", &json!({"itemId": "f1"}), Path::new("/tmp"), &Walls::default(), &log), json!({"decision": "decline"}));
         assert_eq!(log.asks()[0].kind, Some("delete"));
-        assert_eq!(reader.answer("other", &json!({}), Path::new("/tmp"), &log), json!({"decision": "decline"}));
-        assert_eq!(reader.answer("item/permissions/requestApproval", &json!({}), Path::new("/tmp"), &log)["permissions"], json!({}));
+        assert_eq!(reader.answer("other", &json!({}), Path::new("/tmp"), &Walls::default(), &log), json!({"decision": "decline"}));
+        assert_eq!(reader.answer("item/permissions/requestApproval", &json!({}), Path::new("/tmp"), &Walls::default(), &log)["permissions"], json!({}));
     }
 
     #[test]
     fn the_session_turns_off_each_server_of_the_person() {
-        let config = thread_config(&json!({"mcp_servers": {"blender": {}, "pencil": {}}}), Path::new("/data"), None);
+        let config = thread_config(&json!({"mcp_servers": {"blender": {}, "pencil": {}}}), &Walls::default(), Path::new("/elsewhere"), None);
         assert_eq!(config["mcp_servers.blender.enabled"], false);
         assert_eq!(config["mcp_servers.pencil.enabled"], false);
         let profile = &config["permissions"][PROFILE];
-        assert_eq!((&profile["network"]["enabled"], &profile["filesystem"]["~/.ssh"]), (&json!(false), &json!("deny")));
-        assert_eq!(profile["filesystem"]["/data/crewdy.db"], "deny");
+        let ssh = std::env::home_dir().unwrap().join(".ssh");
+        assert_eq!((&profile["network"]["enabled"], &profile["filesystem"][ssh.display().to_string()]), (&json!(false), &json!("deny")));
+        assert_eq!(profile["filesystem"][crate::state_path().display().to_string()], "deny");
+    }
+
+    #[test]
+    fn the_plan_shows_its_two_limits() {
+        let answer = json!({"rateLimits": {"planType": "plus", "primary": {"usedPercent": 0, "windowDurationMins": 300, "resetsAt": 5},
+            "secondary": {"usedPercent": 20, "windowDurationMins": 10080, "resetsAt": null}}});
+        let usage = read_usage(&answer);
+        assert_eq!(usage.limits, [
+            Limit { name: "5 hours".into(), used: 0.0, resets: 5 },
+            Limit { name: "Week".into(), used: 20.0, resets: 0 },
+        ]);
+        assert!(read_usage(&json!({"rateLimits": {"primary": null}})).limits.is_empty());
     }
 
     #[test]

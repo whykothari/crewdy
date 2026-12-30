@@ -1,6 +1,6 @@
 // The apps, the outside agents, and Your setup, with the fake bridge of mock-apps.js.
 import assert from "node:assert/strict";
-import { ask, focused, invoked, openPane, shot, tab, test } from "./page-kit.mjs";
+import { ask, focused, invoked, mod, openPane, shot, tab, test } from "./page-kit.mjs";
 
 const CARDS = [
   { name: "Linear", description: "Find, make, and change issues", categories: ["Project management"], keywords: ["tickets"], prompts: ["What must I finish this week?", "Make an issue for the login bug"], requirements: ["A Linear account"], limitations: ["It cannot delete a project"] },
@@ -14,7 +14,7 @@ const CARDS = [
   { name: "Files", description: "Search the files of one folder", categories: ["Productivity"], places: ["npx -y files-app /Users/me/Work"] },
 ];
 const openApps = async (page) => {
-  await page.keyboard.press(process.platform === "darwin" ? "Meta+KeyK" : "Control+KeyK");
+  await page.keyboard.press(`${mod}+KeyK`);
   await page.fill("#palette-input", "connect apps");
   await page.keyboard.press("Enter");
   await page.waitForSelector("#apps[open]");

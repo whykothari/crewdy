@@ -4,10 +4,11 @@
 //! sees every tool call and can stop a sensitive one. An action that the review flags comes as `can_use_tool`.
 
 use super::process::{self, Agent, Stop};
-use super::{Decision, Halt, Harness, Listen, MISSING, READY, SIGNED_OUT, Turn, Update, detail, info};
+use super::{Decision, Halt, Harness, Listen, MISSING, READY, Turn, Update, detail, info, signed_out, unix};
 use crate::approvals::{Ask, EDIT, SHELL};
 use crate::gateway::{Access, NAME};
-use crewdy_protocol::{Harness as HarnessInfo, Tokens};
+use crate::sandbox::Walls;
+use crewdy_protocol::{Harness as HarnessInfo, Limit, Tokens, Usage};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -169,7 +170,7 @@ impl Reader {
 }
 
 /// The answer to a request from Claude Code, or none for a request that Crewdy does not know.
-fn answer(request: &Value, listen: &dyn Listen) -> Option<Value> {
+fn answer(request: &Value, walls: &Walls, listen: &dyn Listen) -> Option<Value> {
     let hook = match request["subtype"].as_str()? {
         "hook_callback" => true,
         "can_use_tool" => false,
@@ -181,14 +182,21 @@ fn answer(request: &Value, listen: &dyn Listen) -> Option<Value> {
     } else {
         (&request["tool_name"], &request["input"], &request["tool_use_id"])
     };
+    // The pattern of a text search is not a path.
+    let places: &[&str] = if tool == "Glob" { &["path", "pattern"] } else { &["file_path", "path"] };
+    // A command can ask for sites that its sandbox closes.
+    let sites: Vec<&str> = input["allowed_domains"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|site| !walls.reaches(site)).collect();
+    let connects = if sites.is_empty() { String::new() } else { format!("\n(connects to {})", sites.join(", ")) };
+    // Some commands do not work in the sandbox. Claude Code can ask for one to run outside it, and only the person allows it.
+    let outside = input["dangerouslyDisableSandbox"] == true;
     let decision = listen.ask(Ask {
         call: call.as_str().unwrap_or_default().into(),
         tool: tool_name(tool.as_str()?).into(),
-        input: detail(input),
-        paths: ["file_path", "path", "pattern"].iter().filter_map(|field| input[*field].as_str().map(Into::into)).collect(),
-        flagged: !hook,
+        input: detail(input) + &connects,
+        paths: places.iter().filter_map(|field| input[*field].as_str().map(Into::into)).collect(),
+        flagged: !hook || !sites.is_empty() || outside,
         own: tool.as_str()?.starts_with(GATEWAY_TOOL),
-        reviewed: true,
+        reviewed: !outside,
         ..Ask::default()
     });
     let hook_says = |decision: &str, reason: &str| {
@@ -203,6 +211,24 @@ fn answer(request: &Value, listen: &dyn Listen) -> Option<Value> {
         (false, Decision::Refuse) => json!({"behavior": "deny", "message": REFUSED}),
         (false, _) => json!({"behavior": "allow", "updatedInput": input}),
     })
+}
+
+/// The limits in the answer to `get_usage`. A plan without one of the limits has none there.
+fn read_usage(answer: &Value) -> Usage {
+    let limits = answer["rate_limits"]["limits"].as_array().into_iter().flatten().filter_map(|limit| {
+        let model = limit["scope"]["model"]["display_name"].as_str();
+        let name = match limit["group"].as_str()? {
+            "session" => "5 hours",
+            "weekly" => "Week",
+            other => other,
+        };
+        Some(Limit {
+            name: model.map_or_else(|| name.into(), |model| format!("{name}, {model}")),
+            used: limit["percent"].as_f64()?,
+            resets: limit["resets_at"].as_str().map_or(0, unix),
+        })
+    });
+    Usage { plan: answer["subscription_type"].as_str().unwrap_or_default().into(), limits: limits.collect(), ..Usage::default() }
 }
 
 impl Harness for Claude {
@@ -224,14 +250,30 @@ impl Harness for Claude {
             process::output(command)
         };
         let version = run(&["--version"]).map(|(_, text)| text.trim().to_string()).unwrap_or_default();
-        let signed_in = run(&["auth", "status"]).is_some_and(|(ok, text)| {
-            ok && serde_json::from_str::<Value>(text.trim()).map_or(true, |status| status["loggedIn"] != false)
-        });
-        if signed_in {
-            info(self, READY, "", &version)
-        } else {
-            info(self, SIGNED_OUT, "Run claude in a terminal and sign in, then check again.", &version)
+        let (ok, text) = run(&["auth", "status"]).unwrap_or_default();
+        let status = serde_json::from_str::<Value>(text.trim());
+        if ok && status.as_ref().map_or(true, |status| status["loggedIn"] != false) {
+            return info(self, READY, "", &version);
         }
+        let words = if status.is_ok() { "claude auth status says: loggedIn is false" } else { &text };
+        signed_out(self, "Run claude in a terminal and sign in, then check again.", &version, words)
+    }
+
+    /// Asks for the limits of the plan, with no prompt, so it uses nothing of the plan.
+    fn usage(&self) -> Result<Option<Usage>, Halt> {
+        let program = process::find(PROGRAM).ok_or("Claude Code is not on this computer")?;
+        let mut command = process::command(&program);
+        command
+            .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence"])
+            .args(["--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands", "--tools", ""]);
+        let result = process::ask_once(command, &[
+            json!({"type": "control_request", "request_id": "start", "request": {"subtype": "initialize"}}),
+            json!({"type": "control_request", "request_id": "usage", "request": {"subtype": "get_usage", "skip_behaviors": true}}),
+        ], |message| (message["response"]["request_id"] == "usage").then(|| message["response"].clone()))?;
+        if let Some(error) = result["error"].as_str() {
+            return Err(halt(error));
+        }
+        Ok(Some(read_usage(&result["response"])))
     }
 
     fn run(&self, turn: &Turn, listen: &dyn Listen, stop: &Stop) -> Result<(), Halt> {
@@ -242,7 +284,8 @@ impl Harness for Claude {
             .args(["--include-partial-messages", "--permission-prompt-tool", "stdio", "--permission-mode", "auto"])
             // The bot does not load the person's own settings, hooks, rules, servers, or commands.
             .args(["--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands", "--tools", TOOLS])
-            .args(["--append-system-prompt", turn.instructions]);
+            .args(["--append-system-prompt", turn.instructions, "--settings", &turn.walls.for_claude(turn.folder).to_string()]);
+        command.envs(turn.walls.names(turn.folder));
         if let Some(session) = turn.session {
             command.args(["--resume", session]);
         }
@@ -267,7 +310,7 @@ impl Harness for Claude {
             };
             if message["type"] == "control_request" {
                 let id = &message["request_id"];
-                let response = match answer(&message["request"], listen) {
+                let response = match answer(&message["request"], turn.walls, listen) {
                     Some(answer) => json!({"subtype": "success", "request_id": id, "response": answer}),
                     None => json!({"subtype": "error", "request_id": id, "error": "Crewdy does not support this"}),
                 };
@@ -332,15 +375,49 @@ mod tests {
     }
 
     #[test]
+    fn the_plan_shows_only_what_the_provider_reports() {
+        let answer = json!({"subscription_type": "max", "rate_limits": {"limits": [
+            {"group": "weekly", "percent": 59, "resets_at": "2027-01-02T11:00:00+00:00", "scope": null},
+            {"group": "weekly", "percent": 65, "resets_at": null, "scope": {"model": {"display_name": "Fable"}}},
+            {"group": "session", "percent": null}
+        ]}});
+        let usage = read_usage(&answer);
+        assert_eq!(usage.plan, "max");
+        assert_eq!(usage.limits, [
+            Limit { name: "Week".into(), used: 59.0, resets: 1_798_887_600 },
+            Limit { name: "Week, Fable".into(), used: 65.0, resets: 0 },
+        ]);
+        assert!(read_usage(&json!({"rate_limits": null})).limits.is_empty());
+    }
+
+    #[test]
+    fn a_command_that_wants_a_closed_site_asks() {
+        let hook = |sites: Value| json!({"subtype": "hook_callback", "input": {"tool_name": "Bash", "tool_input": {"command": "curl x", "allowed_domains": sites}}});
+        let walls = Walls { sites: vec!["docs.rs".into()], ..Walls::default() };
+        let log = Log::new(Decision::Pass);
+        answer(&hook(json!(["docs.rs"])), &walls, &log);
+        answer(&hook(json!(["docs.rs", "evil.example"])), &walls, &log);
+        let asks = log.asks();
+        assert_eq!((asks[0].flagged, asks[0].input.as_str()), (false, "curl x"));
+        assert_eq!((asks[1].flagged, asks[1].input.as_str()), (true, "curl x\n(connects to evil.example)"));
+        let git = json!({"subtype": "hook_callback", "input": {"tool_name": "Bash", "tool_input": {"command": "git init", "dangerouslyDisableSandbox": true}}});
+        answer(&git, &walls, &log);
+        assert_eq!((log.asks()[2].flagged, log.asks()[2].reviewed), (true, false));
+        let search = json!({"subtype": "hook_callback", "input": {"tool_name": "Grep", "tool_input": {"pattern": "/api/v1", "path": "src"}}});
+        answer(&search, &walls, &log);
+        assert_eq!(log.asks()[3].paths, ["src"]);
+    }
+
+    #[test]
     fn a_hook_passes_a_routine_action_and_stops_a_refused_one() {
         let hook = json!({"subtype": "hook_callback", "input": {"tool_name": "Bash", "tool_input": {"command": "rm a"}, "tool_use_id": "t1"}});
-        assert_eq!(answer(&hook, &Log::new(Decision::Pass)).unwrap(), json!({}));
-        let refused = answer(&hook, &Log::new(Decision::Refuse)).unwrap();
+        assert_eq!(answer(&hook, &Walls::default(), &Log::new(Decision::Pass)).unwrap(), json!({}));
+        let refused = answer(&hook, &Walls::default(), &Log::new(Decision::Refuse)).unwrap();
         assert_eq!(refused["hookSpecificOutput"]["permissionDecision"], "deny");
         let flagged = json!({"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "ls"}, "tool_use_id": "t1"});
         let log = Log::new(Decision::Allow);
-        assert_eq!(answer(&flagged, &log).unwrap()["updatedInput"], json!({"command": "ls"}));
+        assert_eq!(answer(&flagged, &Walls::default(), &log).unwrap()["updatedInput"], json!({"command": "ls"}));
         assert!(log.asks()[0].flagged);
-        assert_eq!(answer(&json!({"subtype": "other"}), &log), None);
+        assert_eq!(answer(&json!({"subtype": "other"}), &Walls::default(), &log), None);
     }
 }

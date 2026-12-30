@@ -6,9 +6,11 @@ mod apps;
 mod approvals;
 mod audit;
 pub mod bpe;
+mod bugs;
 mod calls;
 mod catalog;
 mod chats;
+mod checks;
 mod connect;
 mod db;
 mod delegate;
@@ -17,29 +19,37 @@ pub mod gateway;
 mod harness;
 mod hash;
 mod history;
+mod import;
 mod learn;
 mod mascot;
 mod mcp;
 mod memory;
+pub mod models;
 mod outgoing;
 pub mod outside;
 mod pages;
+mod personal;
 pub mod platform;
 mod profile;
 mod redact;
 mod routines;
+mod sandbox;
 mod schedule;
 mod secrets;
 pub mod settings;
 mod setup;
+mod share;
 mod shell;
 mod signin;
 mod skills;
 pub mod speech;
 pub mod state;
+mod talk;
 mod tasks;
 mod turns;
 mod web;
+
+pub use bugs::watch_crashes;
 
 use std::path::PathBuf;
 
@@ -51,6 +61,13 @@ pub fn new_token() -> Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
     Ok(base64::prelude::BASE64_URL_SAFE_NO_PAD.encode(bytes))
+}
+
+/// Makes a folder with a name that nothing else has, and returns its real path.
+fn new_folder(above: &std::path::Path, name: &str) -> Result<std::path::PathBuf> {
+    let folder = above.join(format!("{name}-{}", new_token()?));
+    std::fs::create_dir_all(&folder)?;
+    Ok(folder.canonicalize()?)
 }
 
 /// Makes a file or folder that only this user can open, because chats and instructions are private.

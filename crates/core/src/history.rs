@@ -106,6 +106,12 @@ pub fn author(origin: &str, name_of: impl Fn(&str) -> String) -> Option<String> 
     bot.or_else(|| origin.strip_prefix(outside::ORIGIN).map(|name| format!("{name} (outside Crewdy)")))
 }
 
+/// The name over a prompt when a person reads the chat. `person` is the name of the person.
+pub fn sender(origin: &str, person: &str, name_of: impl Fn(&str) -> String) -> String {
+    let own = if origin.starts_with("routine:") { "Routine" } else { person };
+    author(origin, name_of).unwrap_or_else(|| own.into())
+}
+
 /// Who asked for a turn, as the database has it.
 pub fn origin(db: &Db, turn: i64) -> Result<String> {
     Ok(db.conn().query_row("SELECT origin FROM turns WHERE id = ?", [turn], |row| row.get(0))?)
@@ -337,16 +343,10 @@ pub fn search(db: &Db, text: &str) -> Result<Vec<Hit>> {
 
 /// The whole chat as Markdown, or none when it is empty. `name` gives the name of a bot by its ID.
 pub fn transcript(db: &Db, chat: &str, name: impl Fn(&str) -> String) -> Result<Option<String>> {
-    let turns = {
-        let conn = db.conn();
-        let mut query = conn.prepare(&format!("SELECT {COLUMNS} FROM turns WHERE chat = ? AND status NOT IN {SILENT} ORDER BY id"))?;
-        let turns = query.query_map([chat], exchange)?.collect::<rusqlite::Result<_>>()?;
-        with_calls(&conn, turns)?
-    };
     let mut parts = Vec::new();
-    for turn in turns {
+    for turn in all(db, chat)? {
         if !turn.prompt.is_empty() {
-            let author = author(&turn.origin, &name).unwrap_or_else(|| "You".into());
+            let author = sender(&turn.origin, "You", &name);
             parts.push(format!("**{author}:** {}", turn.prompt));
         }
         for call in &turn.calls {
@@ -360,6 +360,14 @@ pub fn transcript(db: &Db, chat: &str, name: impl Fn(&str) -> String) -> Result<
         }
     }
     Ok((!parts.is_empty()).then(|| parts.join("\n\n") + "\n"))
+}
+
+/// Every turn of a chat with something to read, oldest first.
+pub fn all(db: &Db, chat: &str) -> Result<Vec<Exchange>> {
+    let conn = db.conn();
+    let mut query = conn.prepare(&format!("SELECT {COLUMNS} FROM turns WHERE chat = ? AND status NOT IN {SILENT} ORDER BY id"))?;
+    let turns = query.query_map([chat], exchange)?.collect::<rusqlite::Result<_>>()?;
+    with_calls(&conn, turns)
 }
 
 /// Moves the chats of an older Crewdy from history.json into the database, once. The file goes only after every

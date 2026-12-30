@@ -1,14 +1,19 @@
 //! The jobs that macOS and Linux each do in their own way.
 
+use crate::harness::find_program;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rodio::DeviceSinkBuilder;
 use rodio::buffer::SamplesBuffer;
+use std::collections::VecDeque;
 use std::num::NonZero;
-use std::path::PathBuf;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
+use std::time::{Duration, Instant};
 
 const RATE: u32 = 48_000;
 const VOLUME: f32 = 0.25;
@@ -20,6 +25,8 @@ pub enum Sound {
     Take,
     Sent,
     Refused,
+    /// Crewdy does not listen for an answer any more.
+    Closed,
 }
 
 /// Our own tones, because the macOS system sounds cannot ship on Linux.
@@ -29,6 +36,7 @@ fn samples(sound: Sound) -> Vec<f32> {
         Sound::Take => &[(1760.0, 0.06)],
         Sound::Sent => &[(880.0, 0.08), (1320.0, 0.14)],
         Sound::Refused => &[(196.0, 0.3)],
+        Sound::Closed => &[(660.0, 0.1), (440.0, 0.16)],
     };
     let rate = RATE as f32;
     notes
@@ -69,42 +77,137 @@ pub fn play(sound: Sound) {
     let _ = player.send(sound);
 }
 
+/// True for a path in the mount of an AppImage. The mount goes when Crewdy quits.
+pub fn in_mount(path: &Path) -> bool {
+    std::env::var_os("APPDIR").is_some_and(|mount| !mount.is_empty() && path.starts_with(mount))
+}
+
+/// The variables that point into the mount, each with the parts that do not, or none when nothing is left.
+fn without_mount(mount: &Path, vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsString, Option<OsString>)> {
+    vars.filter_map(|(name, value)| {
+        let parts: Vec<PathBuf> = std::env::split_paths(&value).collect();
+        let kept: Vec<&PathBuf> = parts.iter().filter(|part| !part.starts_with(mount) && !part.as_os_str().is_empty()).collect();
+        let points = parts.iter().any(|part| part.starts_with(mount));
+        points.then(|| (name, std::env::join_paths(kept).ok().filter(|kept| !kept.is_empty())))
+    })
+    .collect()
+}
+
+/// A command for a program of the system. An AppImage sets names such as LD_LIBRARY_PATH and PYTHONHOME to its own files,
+/// and a program of the system does not start with those.
+pub fn command(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    if let Some(mount) = std::env::var_os("APPDIR").filter(|mount| !mount.is_empty()) {
+        for (name, value) in without_mount(Path::new(&mount), std::env::vars_os()) {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+    }
+    command
+}
+
+/// The file that starts this Crewdy again, also after it quits.
+pub fn own_program() -> std::io::Result<PathBuf> {
+    let program = std::env::current_exe()?;
+    // Another AppImage, such as a terminal, can leave its own APPIMAGE here.
+    let image = std::env::var_os("APPIMAGE").filter(|_| in_mount(&program));
+    Ok(image.map_or(program, PathBuf::from))
+}
+
 /// The words a minute of the macOS voice at speed 1.0.
 const WORDS_A_MINUTE: f32 = 175.0;
 
-/// The read-aloud processes that may still run, so the listener can ignore Crewdy's own voice.
-static SPEAKING: Mutex<Vec<Child>> = Mutex::new(Vec::new());
-
-/// True while Crewdy reads text aloud.
-pub fn is_speaking() -> bool {
-    let mut speaking = SPEAKING.lock().unwrap();
-    speaking.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
-    !speaking.is_empty()
+/// A line that Crewdy reads aloud, or will read after the ones before it.
+struct Spoken {
+    text: String,
+    command: Command,
 }
 
-/// Reads text aloud. No voice means the system voice. Speed 1.0 is the normal speed.
-pub fn speak(text: &str, voice: Option<&str>, speed: f32) -> std::io::Result<()> {
-    let mut command = if cfg!(target_os = "macos") {
-        let mut say = Command::new("/usr/bin/say");
-        say.arg("-r").arg(format!("{:.0}", WORDS_A_MINUTE * speed));
-        if let Some(voice) = voice {
-            say.arg("-v").arg(voice);
+/// The lines that wait, and the text and the process of the line that sounds now.
+#[derive(Default)]
+struct Speaker {
+    waiting: VecDeque<Spoken>,
+    now: Option<(String, Child)>,
+}
+
+static SPEAKER: Mutex<Speaker> = Mutex::new(Speaker { waiting: VecDeque::new(), now: None });
+const MIC_CHECK: Duration = Duration::from_secs(2);
+const SPEECH_TICK: Duration = Duration::from_millis(20);
+
+/// The text that Crewdy reads aloud now. The listener ignores Crewdy's own voice.
+pub fn now_speaking() -> Option<String> {
+    let speaker = SPEAKER.lock().unwrap();
+    let text = speaker.now.as_ref().map(|(text, _)| text.clone());
+    text.or_else(|| speaker.waiting.front().map(|line| line.text.clone()))
+}
+
+/// Ends the line that sounds now, and drops the ones that wait.
+pub fn hush() {
+    let mut speaker = SPEAKER.lock().unwrap();
+    speaker.waiting.clear();
+    if let Some((_, child)) = &mut speaker.now {
+        let _ = child.kill();
+        // On Linux a service speaks, and it goes on after its command ends.
+        if !cfg!(target_os = "macos") {
+            let _ = command("spd-say").arg("--cancel").spawn();
         }
-        say
+    }
+}
+
+/// Reads the lines one after another, so two bots do not talk at the same time.
+fn read_lines(changed: impl Fn()) {
+    loop {
+        {
+            let mut speaker = SPEAKER.lock().unwrap();
+            let sounds = speaker.now.as_mut().is_some_and(|(_, child)| matches!(child.try_wait(), Ok(None)));
+            if !sounds {
+                speaker.now = None;
+                let Some(mut line) = speaker.waiting.pop_front() else { break };
+                match line.command.spawn() {
+                    Ok(child) => speaker.now = Some((line.text, child)),
+                    Err(error) => eprintln!("speech: {error}"),
+                }
+                drop(speaker);
+                changed();
+                continue;
+            }
+        }
+        thread::sleep(SPEECH_TICK);
+    }
+    changed();
+}
+
+/// Reads text aloud. No voice means the system voice. Speed 1.0 is the normal speed. It calls `changed` when a line
+/// starts and when the last one ends.
+pub fn speak(text: &str, voice: Option<&str>, speed: f32, changed: impl Fn() + Send + 'static) -> std::io::Result<()> {
+    let program = if cfg!(target_os = "macos") { "say" } else { "spd-say" };
+    let program = find_program(program).ok_or_else(|| std::io::Error::other(format!("{program} is not on this computer")))?;
+    let mut command = command(program);
+    if cfg!(target_os = "macos") {
+        command.arg("-r").arg(format!("{:.0}", WORDS_A_MINUTE * speed));
+        if let Some(voice) = voice {
+            command.arg("-v").arg(voice);
+        }
     } else {
-        let mut say = Command::new("spd-say");
-        // Speech Dispatcher takes a rate from -100 to 100, with 0 as the normal speed.
-        say.arg("-r").arg(format!(
-            "{:.0}",
-            ((speed - 1.0) * 100.0).clamp(-100.0, 100.0)
-        ));
+        // Speech Dispatcher takes a rate from -100 to 100, with 0 as the normal speed. It must wait for the end of the
+        // line, because Crewdy listens for the answer then.
+        command.arg("--wait").arg("-r").arg(format!("{:.0}", ((speed - 1.0) * 100.0).clamp(-100.0, 100.0)));
         if let Some(voice) = voice {
-            say.arg("-y").arg(voice);
+            command.arg("-y").arg(voice);
         }
-        say
+    }
+    command.arg("--").arg(text);
+    let idle = {
+        let mut speaker = SPEAKER.lock().unwrap();
+        let idle = speaker.now.is_none() && speaker.waiting.is_empty();
+        speaker.waiting.push_back(Spoken { text: text.into(), command });
+        idle
     };
-    let child = command.arg("--").arg(text).spawn()?;
-    SPEAKING.lock().unwrap().push(child);
+    if idle {
+        thread::spawn(move || read_lines(changed));
+    }
     Ok(())
 }
 
@@ -115,7 +218,7 @@ pub fn voices() -> Vec<String> {
     } else {
         ("spd-say", "-L")
     };
-    let Ok(output) = Command::new(program).arg(flag).output() else {
+    let Ok(output) = command(program).arg(flag).output() else {
         return Vec::new();
     };
     parse_voices(&String::from_utf8_lossy(&output.stdout))
@@ -151,7 +254,7 @@ pub fn notify(title: &str, text: &str) {
         command.args(["-e", "on run {title, body}", "-e", "display notification body with title title", "-e", "end run"]);
         command
     } else {
-        let mut command = Command::new("notify-send");
+        let mut command = command("notify-send");
         command.arg("--");
         command
     };
@@ -166,9 +269,9 @@ pub fn screen_locked() -> bool {
     let (program, args, locked) = if cfg!(target_os = "macos") {
         ("/usr/sbin/ioreg", ["-n", "Root", "-d1", "-a"].as_slice(), "<key>IOConsoleLocked</key><true/>")
     } else {
-        ("loginctl", ["show-session", "self", "-p", "LockedHint"].as_slice(), "LockedHint=yes")
+        ("loginctl", ["show-session", "auto", "-p", "LockedHint"].as_slice(), "LockedHint=yes")
     };
-    let Ok(output) = Command::new(program).args(args).stderr(Stdio::null()).output() else {
+    let Ok(output) = command(program).args(args).stderr(Stdio::null()).output() else {
         return false;
     };
     String::from_utf8_lossy(&output.stdout).split_whitespace().collect::<String>().contains(locked)
@@ -185,13 +288,52 @@ pub fn open(url: &str) -> std::io::Result<()> {
     } else {
         "xdg-open"
     };
-    Command::new(program).arg(url).spawn().map(drop)
+    command(program).arg(url).spawn().map(drop)
+}
+
+/// The page of the system settings where the person allows the microphone. Linux has none.
+pub const MICROPHONE_PAGE: Option<&str> =
+    if cfg!(target_os = "macos") { Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") } else { None };
+
+/// Shows the folder window of the system, and waits for the person. None when they cancel it.
+pub fn pick_folder() -> crate::Result<Option<String>> {
+    let output = if cfg!(target_os = "macos") {
+        let script = r#"POSIX path of (choose folder with prompt "Pick a folder for your bots")"#;
+        // Without `activate` the window can open behind Crewdy.
+        Command::new("/usr/bin/osascript").args(["-e", "activate", "-e", script]).output()?
+    } else {
+        let zenity = find_program("zenity").ok_or("Crewdy needs zenity to show folders. Install it, or type the folder.")?;
+        command(zenity).args(["--file-selection", "--directory", "--title=Pick a folder for your bots"]).output()?
+    };
+    let error = String::from_utf8_lossy(&output.stderr);
+    picked(output.status.success(), &String::from_utf8_lossy(&output.stdout), &error)
+}
+
+fn picked(ok: bool, path: &str, error: &str) -> crate::Result<Option<String>> {
+    let path = path.trim_end_matches('\n');
+    // osascript ends with error -128 after Cancel, and zenity ends with no path. zenity can print warnings that do not count.
+    match (ok, path) {
+        (true, path) if !path.is_empty() => Ok(Some(if path == "/" { path } else { path.trim_end_matches('/') }.into())),
+        _ if cfg!(target_os = "macos") && !error.contains("(-128)") => Err(format!("The folder window did not open. {}", error.trim()).into()),
+        _ => Ok(None),
+    }
+}
+
+/// Makes this Crewdy the only one on its data folder. None when another one runs: it hears this and shows its window.
+/// Each start after this one connects to the listener.
+pub fn claim(socket: &Path) -> std::io::Result<Option<UnixListener>> {
+    if UnixStream::connect(socket).is_ok() {
+        return Ok(None);
+    }
+    // A Crewdy that ended leaves its file, and no one answers there.
+    let _ = std::fs::remove_file(socket);
+    UnixListener::bind(socket).map(Some)
 }
 
 /// Starts Crewdy when the person logs in: a LaunchAgent on macOS, an autostart entry on Linux.
 pub fn set_launch_at_login(on: bool) -> std::io::Result<()> {
     let home = std::env::home_dir().ok_or_else(|| std::io::Error::other("no home folder"))?;
-    let exe = std::env::current_exe()?;
+    let exe = own_program()?;
     let (path, text) = if cfg!(target_os = "macos") {
         (
             home.join("Library/LaunchAgents/com.whykothari.crewdy.plist"),
@@ -247,6 +389,24 @@ pub fn open_mic() -> crate::Result<(cpal::Stream, Receiver<Vec<f32>>, i32)> {
     Ok((stream, receiver, rate))
 }
 
+/// Listens until the first sound. A microphone is never fully silent, so only zeros mean that the system gives Crewdy no
+/// sound.
+pub fn check_mic() -> crate::Result<()> {
+    let (_stream, audio, _) = open_mic()?;
+    let start = Instant::now();
+    while let Some(left) = MIC_CHECK.checked_sub(start.elapsed()) {
+        if audio.recv_timeout(left)?.iter().any(|sample| *sample != 0.0) {
+            return Ok(());
+        }
+    }
+    Err("The system gives Crewdy no sound. Allow Crewdy to use the microphone.".into())
+}
+
+/// GNOME shows tray icons only with an extension.
+pub fn is_gnome() -> bool {
+    cfg!(target_os = "linux") && std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| desktop.to_uppercase().contains("GNOME"))
+}
+
 /// The input rate, read from the device settings without opening the microphone.
 pub fn mic_rate() -> crate::Result<i32> {
     let device = cpal::default_host()
@@ -271,8 +431,38 @@ mod tests {
     }
 
     #[test]
+    fn a_picked_folder_has_no_slash_at_its_end_and_cancel_is_no_error() {
+        assert_eq!(picked(true, "/Users/sam/My notes/\n", "").unwrap().as_deref(), Some("/Users/sam/My notes"));
+        assert_eq!(picked(true, "/\n", "").unwrap().as_deref(), Some("/"));
+        assert_eq!(picked(false, "", "50:60: execution error: User canceled. (-128)").unwrap(), None);
+        assert_eq!(picked(false, "", "execution error: not allowed (-1743)").is_err(), cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn a_program_of_the_system_gets_nothing_from_the_mount() {
+        let vars = [
+            ("PATH", "/tmp/.mount_a/usr/bin:/usr/bin:/bin"), ("LD_LIBRARY_PATH", "/tmp/.mount_a/usr/lib:"), ("PYTHONHOME", "/tmp/.mount_a/usr/"),
+            ("HOME", "/home/sam"), ("OTHER", "/tmp/.mount_ab::/x"), ("APPDIR", "/tmp/.mount_a"),
+        ];
+        let found = without_mount(Path::new("/tmp/.mount_a"), vars.iter().map(|(name, value)| (name.into(), value.into())));
+        let wanted = [("PATH", Some("/usr/bin:/bin")), ("LD_LIBRARY_PATH", None), ("PYTHONHOME", None), ("APPDIR", None)];
+        assert_eq!(found, wanted.map(|(name, value)| (name.into(), value.map(OsString::from))));
+    }
+
+    #[test]
+    fn a_second_start_reaches_the_first_one() {
+        let socket = std::env::temp_dir().join(format!("crewdy-{}.sock", std::process::id()));
+        let first = claim(&socket).unwrap().unwrap();
+        assert!(claim(&socket).unwrap().is_none());
+        assert!(first.accept().is_ok());
+        drop(first);
+        assert!(claim(&socket).unwrap().is_some());
+        std::fs::remove_file(&socket).unwrap();
+    }
+
+    #[test]
     fn every_tone_is_short_and_never_clips() {
-        for sound in [Sound::Wake, Sound::Take, Sound::Sent, Sound::Refused] {
+        for sound in [Sound::Wake, Sound::Take, Sound::Sent, Sound::Refused, Sound::Closed] {
             let tone = samples(sound);
             assert!(tone.len() < RATE as usize / 2, "{sound:?} is too long");
             assert!(tone.iter().all(|s| s.abs() <= VOLUME), "{sound:?} clips");

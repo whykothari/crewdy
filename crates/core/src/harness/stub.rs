@@ -5,7 +5,7 @@ use super::process::Stop;
 use super::{Decision, Halt, Harness, Listen, READY, Turn, Update, info};
 use crate::{DATA_DIR_VAR, gateway};
 use crate::approvals::{Ask, SHELL};
-use crewdy_protocol::{Harness as HarnessInfo, Tokens};
+use crewdy_protocol::{Harness as HarnessInfo, Limit, Tokens, Usage};
 use serde_json::{Value, json};
 use std::thread;
 use std::time::Duration;
@@ -46,6 +46,11 @@ impl Harness for Stub {
 
     fn check(&self) -> HarnessInfo {
         info(self, READY, "", "")
+    }
+
+    fn usage(&self) -> Result<Option<Usage>, Halt> {
+        let limits = vec![Limit { name: "Week".into(), used: 62.0, resets: 1_893_456_000 }];
+        Ok(testing().then(|| Usage { plan: "test".into(), limits, ..Usage::default() }))
     }
 
     fn run(&self, turn: &Turn, listen: &dyn Listen, stop: &Stop) -> Result<(), Halt> {

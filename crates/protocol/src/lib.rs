@@ -109,6 +109,128 @@ pub struct Harness {
     /// What to do when the status is not ready.
     pub fix: String,
     pub version: String,
+    /// What the agent itself said when it is not ready.
+    pub problem: String,
+}
+
+/// One limit of a plan, as the provider reports it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Limit {
+    /// Such as "5 hours" or "Week".
+    pub name: String,
+    /// The part of the limit that is used, from 0 to 100.
+    pub used: f64,
+    /// When the limit starts again, or 0 when the provider does not say.
+    pub resets: u64,
+}
+
+/// The plan of one agent. Every number comes from the provider.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Usage {
+    pub id: String,
+    pub name: String,
+    pub plan: String,
+    /// Empty when the agent reports nothing.
+    pub limits: Vec<Limit>,
+    /// Why the last check failed, or empty.
+    pub problem: String,
+    pub checked: u64,
+}
+
+/// One thing that Crewdy needs, from a real check.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Check {
+    pub id: String,
+    pub name: String,
+    /// "ready", "needs" (the person must do something), "optional" (Crewdy works without it), or "unchecked" (the sandbox
+    /// test did not run it).
+    pub status: String,
+    pub detail: String,
+    pub fix: String,
+}
+
+/// A folder of the person that a bot can use.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Folder {
+    pub path: String,
+    /// False lets the bot only read.
+    pub write: bool,
+}
+
+/// What the commands of a bot can reach.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sandbox {
+    /// "strict", "standard", or "open".
+    pub preset: String,
+    /// The sites that commands can reach in the standard preset, such as "docs.rs" or "*.github.com".
+    pub sites: Vec<String>,
+    pub folders: Vec<Folder>,
+}
+
+impl Default for Sandbox {
+    fn default() -> Self {
+        let sites = [
+            "github.com", "*.github.com", "*.githubusercontent.com", "registry.npmjs.org", "pypi.org", "files.pythonhosted.org",
+            "crates.io", "*.crates.io",
+        ];
+        Self { preset: "strict".into(), sites: sites.map(String::from).into(), folders: Vec::new() }
+    }
+}
+
+/// A bot that the person can bring from another app. Crewdy shows it first, and the person picks what comes in.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImportBot {
+    pub name: String,
+    pub role: String,
+    pub instructions: String,
+    pub memories: Vec<String>,
+    /// Imported routines start off.
+    pub routines: Vec<ImportRoutine>,
+    /// Apps that the bot used. The person connects each one again.
+    pub apps: Vec<String>,
+    /// What Crewdy changed or left out, in plain sentences.
+    pub notes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImportRoutine {
+    pub name: String,
+    pub instruction: String,
+    /// A cron line with 5 fields.
+    pub schedule: String,
+    /// Crewdy could not read the time in the export, so the schedule is once a day.
+    pub guessed: bool,
+}
+
+/// What `share_preview` gives.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SharePreview {
+    /// The messages as they go in the file. Keys and passwords are hidden already.
+    pub turns: Vec<Exchange>,
+    /// What names a person in the chat. `share_chat` hides the ones that the person picks.
+    pub details: Vec<ShareDetail>,
+}
+
+/// A text in a chat that names a person.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ShareDetail {
+    /// "folder" (the home folder), "email", "phone", or "name" (the user name on this computer).
+    pub kind: String,
+    /// The exact text. `hide` of `share_chat` takes it.
+    pub text: String,
+    /// What stands in its place in the file, such as "[email]".
+    pub mark: String,
+}
+
+/// A bug report. The person sees exactly this text before it goes anywhere.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Report {
+    pub title: String,
+    pub body: String,
 }
 
 /// An action that waits for the person.
@@ -471,6 +593,8 @@ pub struct BotView {
     pub needs: usize,
     /// An urgent message of this bot is spoken in quiet hours too.
     pub breaks_quiet: bool,
+    /// The preset of the limits that hold for this bot: "strict", "standard", or "open".
+    pub sandbox: String,
 }
 
 /// Everything that the window shows.
@@ -487,6 +611,8 @@ pub struct View {
     pub harnesses: Vec<Harness>,
     /// The speech models are installed.
     pub models: bool,
+    /// The download of the speech models, or none when it does not run and did not fail.
+    pub models_fetch: Option<ModelsFetch>,
     /// A voice print exists.
     pub voice: bool,
     /// Status, last prompt, last reply, and prompts this week.
@@ -495,11 +621,27 @@ pub struct View {
     /// Each other chat has only its last one. `history_page` reads older ones.
     pub history: HashMap<String, Vec<Exchange>>,
     pub listening: bool,
+    /// The bot or chat that Crewdy reads aloud now.
+    pub speaking: Option<String>,
+    /// The chat that can be answered now with no wake name, after its bot spoke.
+    pub answering: Option<String>,
+    /// Crewdy stopped with an error the last time, and the person can report it.
+    pub crashed: bool,
     pub approvals: Vec<Approval>,
     /// Memories that a bot proposed and that wait for the person's yes.
     pub proposals: Vec<Memory>,
     /// Approvals and tasks that wait for the person, in all chats.
     pub needs: usize,
+}
+
+/// How far the download of the speech models is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModelsFetch {
+    /// Bytes.
+    pub done: u64,
+    pub total: u64,
+    /// Why it stopped. Empty while it runs.
+    pub problem: String,
 }
 
 /// The newest exchanges of the open chat in a `View`, and the size of one `history_page`.
@@ -519,6 +661,10 @@ pub struct Settings {
     pub speak_replies: bool,
     pub listening: bool,
     pub wake_sound: bool,
+    /// How long the person can answer a spoken line with no wake name. 0 is off.
+    pub follow_up_seconds: u32,
+    /// The person can speak over a bot, which stops the bot and listens.
+    pub cut_in: bool,
     pub audit_days: u32,
     /// 0 keeps the history until the person deletes it.
     pub history_days: u32,
@@ -533,6 +679,10 @@ pub struct Settings {
     pub setup_skills: bool,
     pub setup_memory: bool,
     pub setup_servers: bool,
+    /// The limits of every bot that has none of its own.
+    pub sandbox: Sandbox,
+    /// Crewdy offers to send a report after an error.
+    pub bug_reports: bool,
 }
 
 impl Default for Settings {
@@ -546,6 +696,8 @@ impl Default for Settings {
             speak_replies: true,
             listening: true,
             wake_sound: true,
+            follow_up_seconds: 8,
+            cut_in: true,
             audit_days: 90,
             history_days: 0,
             learn_memories: true,
@@ -555,6 +707,8 @@ impl Default for Settings {
             setup_skills: false,
             setup_memory: false,
             setup_servers: false,
+            sandbox: Sandbox::default(),
+            bug_reports: true,
         }
     }
 }

@@ -3,7 +3,7 @@
 
 use crewdy_core::bpe::Bpe;
 use crewdy_core::{data_dir, models_dir};
-use crewdy_core::speech::{Engine, Event, Listener, VOICE_MATCH, cosine};
+use crewdy_core::speech::{ANSWER_MATCH, Engine, Event, Listener, VOICE_MATCH, cosine};
 use crewdy_core::state::{State, Word};
 use sherpa_onnx::{LinearResampler, Wave};
 use std::process::Command;
@@ -158,11 +158,38 @@ fn a_near_miss_gives_the_same_name_a_second_chance() {
 }
 
 #[test]
+fn an_answer_with_no_wake_name_keeps_its_first_words() {
+    let (word, voice) = enrolled("Nova");
+    let mut listener = Listener::new(engine(), RATE).unwrap();
+    listener.set_profile(&[word], voice).unwrap();
+    let mut audio = vec![0.0; RATE as usize];
+    audio.extend(say("Samantha", "175", "Please check the launch list for today."));
+    audio.extend(vec![0.0; RATE as usize * 3]);
+    // As in the talk module: speech for 0.25 seconds counts as an answer, which started up to 0.7 seconds before.
+    let (mut speech, mut events) = (0, Vec::new());
+    for chunk in audio.chunks(RATE as usize / 50) {
+        if !listener.is_listening() && events.is_empty() {
+            speech = if listener.hears_speech(chunk) { speech + 1 } else { 0 };
+            if speech == 13 {
+                listener.start("NOVA", 0.7);
+            }
+            continue;
+        }
+        events.extend(listener.push(chunk).unwrap());
+    }
+    let [Event::Prompt { bot, text, .. }] = events.as_slice() else {
+        panic!("unexpected events: {events:?}");
+    };
+    assert_eq!(bot, "NOVA");
+    assert!(text.starts_with("PLEASE CHECK THE"), "prompt: {text}");
+}
+
+#[test]
 fn crewdy_knows_while_it_reads_aloud() {
-    crewdy_core::platform::speak("Nova, this is a reply.", None, 1.0).unwrap();
-    assert!(crewdy_core::platform::is_speaking());
+    crewdy_core::platform::speak("Nova, this is a reply.", None, 1.0, || {}).unwrap();
+    assert_eq!(crewdy_core::platform::now_speaking().as_deref(), Some("Nova, this is a reply."));
     let start = std::time::Instant::now();
-    while crewdy_core::platform::is_speaking() {
+    while crewdy_core::platform::now_speaking().is_some() {
         assert!(start.elapsed().as_secs() < 10, "reading aloud never ended");
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
@@ -246,5 +273,46 @@ fn wake_listening_cost() {
             "{label}: {took:.2} s of work for 30 s of audio ({:.1}% of one core)",
             took / 30.0 * 100.0
         );
+    }
+}
+
+/// The numbers behind `ANSWER_MATCH`: how many answers of the same voice and of other voices each voice print lets in.
+#[test]
+#[ignore]
+fn answers_need_the_own_voice() {
+    const VOICES: [&str; 8] = ["Samantha", "Daniel", "Karen", "Moira", "Tessa", "Rishi", "Kathy", "Fred"];
+    const ANSWERS: [&str; 2] = [
+        "Move the meeting to Thursday morning and ask Sam if he can bring the numbers from last week",
+        "No wait send the summary to my sister first and book the table for seven people on Friday",
+    ];
+    let print_of = |voice: &str, names: &[&str], sentence: bool| {
+        let mut state = State::default();
+        for name in names {
+            let mut takes = SPEEDS.map(|speed| say(voice, speed, name)).concat();
+            if sentence {
+                takes.extend(say(voice, "175", SENTENCE));
+            }
+            let word = Word { name: name.to_string(), threshold: 0.0 };
+            state.add_word(word, engine().embedding(RATE, &takes).unwrap());
+        }
+        state.voice
+    };
+    for (label, names, sentence) in [("1 name", &["Nova"][..], false), ("3 names", &["Nova", "Domino", "Miss Piper"], false), ("1 name and a sentence", &["Nova"], true)] {
+        let prints = VOICES.map(|voice| print_of(voice, names, sentence));
+        for seconds in [1, 2, 4] {
+            let (mut same, mut other) = ((0, 0), (0, 0));
+            for (speaker, voice) in VOICES.iter().enumerate() {
+                for answer in ANSWERS {
+                    let audio = say(voice, "175", answer);
+                    let heard = engine().embedding(RATE, &audio[..audio.len().min(RATE as usize * seconds)]).unwrap();
+                    for (owner, print) in prints.iter().enumerate() {
+                        let count = if owner == speaker { &mut same } else { &mut other };
+                        *count = (count.0 + usize::from(cosine(&heard, print) >= ANSWER_MATCH), count.1 + 1);
+                    }
+                }
+            }
+            println!("print of {label}, {seconds} s: same voice {} of {}, other voices {} of {}", same.0, same.1, other.0, other.1);
+            assert!(other.0 * 20 <= other.1, "other voices get in");
+        }
     }
 }

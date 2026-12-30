@@ -5,11 +5,11 @@
 //! bot's folder. The rest goes to the person.
 
 use super::process::{self, Agent, Stop};
-use super::{Decision, Halt, Harness, Listen, MISSING, READY, SIGNED_OUT, Turn, Update, detail, info};
+use super::{Decision, Halt, Harness, Listen, MISSING, READY, Turn, Update, detail, info, signed_out, unix};
 use crate::approvals::{Ask, EDIT, SHELL};
 use crate::gateway::{self, Access, NAME};
 use crate::shell::is_inside;
-use crewdy_protocol::{Harness as HarnessInfo, Tokens};
+use crewdy_protocol::{Harness as HarnessInfo, Limit, Tokens, Usage};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::Path;
@@ -163,6 +163,23 @@ fn request(id: u64, method: &str, params: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 }
 
+/// The limits in the answer to `agy usage --json`. It gives the part that is left.
+fn read_usage(answer: &Value) -> Usage {
+    let groups = answer["command"]["data"]["groups"].as_array().into_iter().flatten();
+    let limits = groups.flat_map(|group| {
+        group["buckets"].as_array().into_iter().flatten().filter_map(|bucket| {
+            let window = if bucket["window"] == "weekly" { "Week" } else { bucket["window"].as_str().unwrap_or("Limit") };
+            let left = bucket["remaining_fraction"].as_f64()?;
+            Some(Limit {
+                name: format!("{window}, {}", group["name"].as_str().unwrap_or("all models")),
+                used: ((1.0 - left) * 1_000.0).round() / 10.0,
+                resets: bucket["reset_time"].as_str().map_or(0, unix),
+            })
+        })
+    });
+    Usage { limits: limits.collect(), ..Usage::default() }
+}
+
 impl Harness for Antigravity {
     fn id(&self) -> &'static str {
         "antigravity"
@@ -189,7 +206,21 @@ impl Harness for Antigravity {
         // It has no status command. The usage command works only after a sign-in.
         match run(&["usage", "--json"]) {
             Some((true, _)) => info(self, READY, "", &version),
-            _ => info(self, SIGNED_OUT, "Run agy login in a terminal, then check again.", &version),
+            other => {
+                let words = other.map(|(_, text)| text).unwrap_or_default();
+                signed_out(self, "Run agy login in a terminal, then check again.", &version, &words)
+            }
+        }
+    }
+
+    fn usage(&self) -> Result<Option<Usage>, Halt> {
+        let program = process::find(PROGRAM).ok_or("Antigravity is not on this computer")?;
+        let mut command = process::command(&program);
+        command.args(["usage", "--json"]);
+        let (ok, text) = process::output(command).ok_or("Antigravity did not answer in time")?;
+        match serde_json::from_str(text.trim()) {
+            Ok(answer) if ok => Ok(Some(read_usage(&answer))),
+            _ => Err(halt(text.trim())),
         }
     }
 
@@ -310,6 +341,14 @@ mod tests {
                 Update::ToolEnd { id: "t1".into(), output: "a".into(), ok: true },
             ]
         );
+    }
+
+    #[test]
+    fn the_plan_shows_the_used_part() {
+        let answer = json!({"command": {"data": {"groups": [{"name": "Gemini Models", "buckets": [
+            {"window": "weekly", "remaining_fraction": 0.490152, "reset_time": "2027-01-06T07:59:24Z"}, {"window": "weekly"}
+        ]}]}}});
+        assert_eq!(read_usage(&answer).limits, [Limit { name: "Week, Gemini Models".into(), used: 51.0, resets: 1_799_222_364 }]);
     }
 
     #[test]

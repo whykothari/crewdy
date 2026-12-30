@@ -5,8 +5,8 @@ use crate::state::Bot;
 use crate::{Result, bot_dir, only_mine};
 use std::path::PathBuf;
 
-const ROLE_LIMIT: usize = 120;
-const INSTRUCTIONS_LIMIT: usize = 20_000;
+pub const ROLE_LIMIT: usize = 120;
+pub const INSTRUCTIONS_LIMIT: usize = 20_000;
 
 /// How each bot works in Crewdy.
 const HOUSE_RULES: &str = "\
@@ -41,10 +41,15 @@ pub fn check_role(role: &str) -> Result<String> {
     Ok(role)
 }
 
-pub fn save_instructions(bot: &str, text: &str) -> Result<()> {
+pub fn check_instructions(text: &str) -> Result<()> {
     if text.chars().count() > INSTRUCTIONS_LIMIT {
         return Err(format!("Use {INSTRUCTIONS_LIMIT} characters or fewer for the instructions").into());
     }
+    Ok(())
+}
+
+pub fn save_instructions(bot: &str, text: &str) -> Result<()> {
+    check_instructions(text)?;
     std::fs::create_dir_all(bot_dir(bot))?;
     let path = instructions_path(bot);
     std::fs::write(&path, text.trim())?;

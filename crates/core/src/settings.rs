@@ -7,6 +7,8 @@ use std::path::PathBuf;
 pub const APPEARANCES: [&str; 3] = ["system", "light", "dark"];
 pub const SPEEDS: std::ops::RangeInclusive<f32> = 0.5..=2.0;
 
+const FOLLOW_UP_LIMIT: u32 = 60;
+
 fn path() -> PathBuf {
     data_dir().join("settings.json")
 }
@@ -38,6 +40,9 @@ pub fn check(settings: &Settings) -> Result<()> {
     if !SPEEDS.contains(&settings.speed) {
         return Err("Use a speed from 0.5x to 2x".into());
     }
+    if settings.follow_up_seconds > FOLLOW_UP_LIMIT {
+        return Err(format!("Use {FOLLOW_UP_LIMIT} seconds or fewer for an answer").into());
+    }
     if settings.audit_days == 0 {
         return Err("Keep the activity log for 1 day or more".into());
     }
@@ -46,6 +51,12 @@ pub fn check(settings: &Settings) -> Result<()> {
         return Err("Use a start and an end such as 22:00 and 07:00 for quiet hours".into());
     }
     Ok(())
+}
+
+/// The settings that the window sends. The limits of the bots stay as they are on disk, because only `set_sandbox` checks
+/// them and asks before it opens something. The window can also send older ones back with another switch.
+pub fn from_window(wanted: Settings, old: &Settings) -> Settings {
+    Settings { sandbox: old.sandbox.clone(), ..wanted }
 }
 
 pub fn save(settings: &Settings) -> Result<()> {
@@ -72,6 +83,14 @@ mod tests {
         };
         assert!(check(&fast).is_err());
         assert!(check(&Settings::default()).is_ok());
+    }
+
+    #[test]
+    fn a_switch_in_the_window_never_changes_the_limits() {
+        let limits = |preset: &str| crewdy_protocol::Sandbox { preset: preset.into(), ..crewdy_protocol::Sandbox::default() };
+        let old = Settings { sandbox: limits("strict"), ..Settings::default() };
+        let wanted = Settings { sandbox: limits("open"), wake_sound: false, ..Settings::default() };
+        assert_eq!(from_window(wanted.clone(), &old), Settings { sandbox: limits("strict"), ..wanted });
     }
 
     #[test]

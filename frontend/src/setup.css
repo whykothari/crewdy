@@ -1,0 +1,69 @@
+/* What bots can reach, in the details and in Settings. */
+.access { display: flex; flex-direction: column; gap: 8px; padding: 6px 4px 4px; }
+.access.in-settings { padding: 12px 14px; border-bottom: 1px solid var(--line); }
+.access strong { font-weight: 600; }
+.access .muted, .access-notes { font-size: 12px; line-height: 1.45; }
+.access-note { padding: 8px 10px; border-left: 3px solid var(--wait); border-radius: var(--r-xs); background: color-mix(in srgb, var(--wait) 12%, var(--card)); font-size: 12px; line-height: 1.45; }
+.access-level { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 2px 9px; padding: 8px 0; font-weight: 500; }
+.access-level + .access-level { border-top: 1px solid var(--line); }
+.access-level input { margin: 0; accent-color: var(--accent); }
+.access-level .muted { grid-column: 2; font-weight: 400; }
+.access-head { margin-top: 6px; font-weight: 600; }
+.access-top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: -4px; }
+.access-sites { display: flex; flex-wrap: wrap; gap: 6px; }
+.access-add { display: flex; gap: 8px; }
+.access-add input { flex: 1; min-width: 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg); color: var(--text); font: 13px var(--font); user-select: text; -webkit-user-select: text; }
+.access-add input:focus { border-color: var(--focus); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 25%, transparent); }
+.access-folder { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
+.access-folder + .access-folder { border-top: 1px solid var(--line); }
+/* A long path keeps its end in view, because the end names the folder. */
+.access-path { flex: 1; min-width: 0; overflow: hidden; direction: rtl; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.access-act { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--line); }
+.access-act .push { flex: none; }
+.access-results { display: flex; flex-direction: column; }
+.access-result { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 10px; padding: 7px 0; }
+.access-result + .access-result { border-top: 1px solid var(--line); }
+.access-result .muted:last-child { grid-column: 1 / -1; }
+.access-result .ok { color: var(--ok); }
+.access-result .no { color: var(--wait); }
+#access-lines { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 12px; padding: 10px 12px 10px 28px; border-radius: var(--r-md); background: var(--hover); line-height: 1.45; overflow-wrap: anywhere; }
+
+/* The plan of each agent. */
+.usage-card { display: flex; flex-direction: column; gap: 9px; padding: 14px; border-bottom: 1px solid var(--line); }
+.usage-card:last-child { border-bottom: 0; }
+.usage-head { display: flex; align-items: baseline; gap: 8px; }
+.usage-card .muted { font-size: 12px; }
+.usage-time { margin-left: auto; }
+.usage-limit > p:first-child { display: flex; justify-content: space-between; gap: 12px; }
+.usage-used { font-variant-numeric: tabular-nums; }
+.usage-bar { height: 6px; margin: 5px 0 4px; overflow: hidden; border-radius: 999px; background: var(--selected); }
+.usage-bar span { display: block; height: 100%; border-radius: inherit; background: var(--text); }
+.usage-limit.is-high .usage-bar span { background: var(--wait); }
+.usage-limit.is-high .usage-used { color: var(--wait); }
+.usage-bots { display: flex; align-items: center; gap: 6px; }
+
+/* The Setup Checklist. */
+.sheet.setup { width: 560px; }
+.setup-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.check-head { display: flex; gap: 6px; margin: 14px 2px 6px; font-weight: 600; }
+.check-head .muted { font-weight: 400; }
+.card.checks { margin: 0; list-style: none; }
+.check { display: flex; align-items: flex-start; gap: 10px; padding: 9px 0; }
+.check + .check { border-top: 1px solid var(--line); }
+.check svg { width: 16px; height: 16px; flex: none; margin-top: 1px; fill: none; stroke: var(--muted); stroke-width: var(--stroke); stroke-linecap: round; stroke-linejoin: round; }
+.check.is-needs svg { stroke: var(--wait); }
+.check.is-ready svg { stroke: var(--ok); }
+.check .text { flex: 1; min-width: 0; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.check-name { font-weight: 500; }
+.check .muted, .check-fix { font-size: 12px; }
+.check .push { flex: none; align-self: center; padding: 4px 12px; }
+.welcome .welcome-acts { display: flex; gap: 8px; }
+
+/* The voice of a bot, and the time for an answer. */
+.hush svg { width: 12px; height: 12px; fill: currentColor; }
+.listen-pill.answers { border-color: color-mix(in srgb, var(--ok) 55%, var(--line)); color: var(--text); }
+.approval-say { margin-top: 10px; font-size: 12px; }
+.topbar .listen-pill .label { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (prefers-reduced-motion: no-preference) {
+  .listen-pill.answers .dot { animation: pulse 1s ease-in-out infinite; }
+}
