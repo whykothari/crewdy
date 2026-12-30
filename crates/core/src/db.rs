@@ -188,6 +188,7 @@ const STEPS: &[&str] = &["
         token TEXT NOT NULL,
         level TEXT NOT NULL,
         bots TEXT NOT NULL,
+        is_on INTEGER NOT NULL DEFAULT 1,
         created INTEGER NOT NULL,
         used INTEGER NOT NULL DEFAULT 0
     );

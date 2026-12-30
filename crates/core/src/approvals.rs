@@ -187,6 +187,12 @@ pub fn remove_rule(db: &Db, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Removes the rules for the tools of an app, so another app that gets its ID starts with none.
+pub fn remove_rules_of_app(db: &Db, app: &str) -> Result<()> {
+    db.conn().execute("DELETE FROM rules WHERE substr(tool, 1, length(?1)) = ?1", [format!("{app}__")])?;
+    Ok(())
+}
+
 pub fn remove_rules_of(db: &Db, bot: &str) -> Result<()> {
     db.conn().execute("DELETE FROM rules WHERE bot = ?", [bot])?;
     Ok(())
@@ -375,6 +381,11 @@ mod tests {
         for wide in ["Shell: rm", "Shell", "Read", "Edit files"] {
             assert!(set_rule(&db, "b1", wide, "allow").is_err(), "{wide}");
         }
+        for tool in ["notes__add: text: Tea", "notesx_add: a"] {
+            set_rule(&db, "b1", tool, "ask").unwrap();
+        }
+        remove_rules_of_app(&db, "notes").unwrap();
+        assert_eq!(rules(&db, None).unwrap().len(), 3);
     }
 
     #[test]

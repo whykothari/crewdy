@@ -61,10 +61,11 @@ fn agent(row: &Row) -> rusqlite::Result<OutsideAgent> {
         bots: serde_json::from_str(&bots).unwrap_or_default(),
         created: row.get(4)?,
         used: row.get(5)?,
+        on: row.get(6)?,
     })
 }
 
-const COLUMNS: &str = "id, name, level, bots, created, used";
+const COLUMNS: &str = "id, name, level, bots, created, used, is_on";
 
 pub fn list(db: &Db) -> Result<Vec<OutsideAgent>> {
     let conn = db.conn();
@@ -93,11 +94,11 @@ pub fn add(db: &Db, name: &str, level: &str, bots: &[String]) -> Result<String> 
     Ok(token)
 }
 
-pub fn change(db: &Db, id: i64, level: &str, bots: &[String]) -> Result<()> {
+pub fn change(db: &Db, id: i64, level: &str, bots: &[String], on: bool) -> Result<()> {
     check_level(level)?;
     let changed = db
         .conn()
-        .execute("UPDATE outside_agents SET level = ?, bots = ? WHERE id = ?", params![level, serde_json::to_string(bots)?, id])?;
+        .execute("UPDATE outside_agents SET level = ?, bots = ?, is_on = ? WHERE id = ?", params![level, serde_json::to_string(bots)?, on, id])?;
     if changed == 1 { Ok(()) } else { Err("Crewdy has no such outside agent".into()) }
 }
 
@@ -107,12 +108,12 @@ pub fn remove(db: &Db, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// The agent of a token. A hash of 256 random bits needs no slow compare.
+/// The agent of a token, when it is on. A hash of 256 random bits needs no slow compare.
 pub fn by_token(db: &Db, token: &str) -> Result<Option<OutsideAgent>> {
     let conn = db.conn();
     let hash = hash::hex(token.as_bytes());
-    conn.execute("UPDATE outside_agents SET used = ? WHERE token = ?", params![now(), hash])?;
-    let found = conn.query_row(&format!("SELECT {COLUMNS} FROM outside_agents WHERE token = ?"), [&hash], agent);
+    conn.execute("UPDATE outside_agents SET used = ? WHERE token = ? AND is_on", params![now(), hash])?;
+    let found = conn.query_row(&format!("SELECT {COLUMNS} FROM outside_agents WHERE token = ? AND is_on"), [&hash], agent);
     Ok(found.optional()?)
 }
 
@@ -279,14 +280,16 @@ mod tests {
         assert!(add(&db, "Claude Code", ASK, &[]).is_err() && add(&db, "x", "all", &[]).is_err());
         let found = by_token(&db, &token).unwrap().unwrap();
         assert_eq!((found.name.as_str(), found.bots.len(), tools(&found).len()), ("Claude Code", 1, 2));
-        change(&db, found.id, ASK, &[]).unwrap();
+        change(&db, found.id, ASK, &[], false).unwrap();
+        assert!(by_token(&db, &token).unwrap().is_none());
+        change(&db, found.id, ASK, &[], true).unwrap();
         let found = by_token(&db, &token).unwrap().unwrap();
         assert!(found.bots.is_empty() && found.used > 0 && tools(&found).len() == 3);
         let held: String = db.conn().query_row("SELECT token FROM outside_agents", [], |row| row.get(0)).unwrap();
         assert_ne!(held, token);
         remove(&db, found.id).unwrap();
         assert!(by_token(&db, &token).unwrap().is_none() && by_token(&db, "").unwrap().is_none());
-        assert!(change(&db, found.id, ASK, &[]).is_err());
+        assert!(change(&db, found.id, ASK, &[], true).is_err());
     }
 
     #[test]

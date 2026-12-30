@@ -531,12 +531,13 @@ await test("a tool that is off, a new tool, and a removed permission stop the ne
     assert.deepEqual(tools.map((item) => [item.name, item.class]), [["list_notes", "write"], ["wipe_all", ""]]);
     assert.match((await act(server, nova, "notes__wipe_all", {})).turn.answer, /cannot use this tool/);
     // The person takes the app away while the bot waits for the approval.
-    await call(server, "send_prompt", { bot: nova, text: tool("notes__list_notes", {}) });
+    await call(server, "send_prompt", { bot: nova, text: tool("notes__list_notes", { all: true }) });
     await until(() => call(server, "view"), (view) => view.approvals.length === 1);
     await call(server, "remove_connection", { app: "notes" });
-    await allow(server);
+    await allow(server, "always");
     const last = (await until(() => turns(server, nova), ended)).at(-1);
     assert.match(last.answer, /Crewdy has no such app/);
+    assert.deepEqual(await call(server, "list_rules", { bot: null }), [], "a rule goes with its app");
   } finally { notes.close(); }
 });
 
@@ -642,8 +643,10 @@ await test("an outside agent reaches only its bots, and never speaks for the per
     const log = await call(server, "audit_page", { bot: null, tool: "ask_bot", before: null });
     assert.deepEqual([log.length, log.every((row) => row.who === "Claude Code")], [4, true]);
     const [{ id }] = await call(server, "list_outside_agents");
-    await call(server, "set_outside_agent", { id, level: "read", bots: [nova] });
+    await call(server, "set_outside_agent", { id, level: "read", bots: [nova], on: true });
     assert.deepEqual(await use("ask_bot", { bot: "Nova", task: "hi" }), ["You cannot use ask_bot", true]);
+    await call(server, "set_outside_agent", { id, level: "read", bots: [nova], on: false });
+    assert.match((await say("tools/call", { name: "list_bots" })).error.message, /does not know this agent/);
     await call(server, "remove_outside_agent", { id });
     assert.match((await say("tools/call", { name: "list_bots" })).error.message, /does not know this agent/);
   } finally { child.kill(); }

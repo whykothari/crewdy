@@ -252,6 +252,8 @@ pub struct App {
     pub local: bool,
     /// The web address, or the whole command.
     pub place: String,
+    /// The folder where a local app starts, or empty when it is the app's own data folder.
+    pub folder: String,
     /// "connected", "approve" (the person must approve the command), "secrets" (values are missing), "sign_in", or
     /// "failed".
     pub state: String,
@@ -277,6 +279,8 @@ pub struct AppTool {
     pub says_read: bool,
     /// The bots that must not use it.
     pub off_for: Vec<String>,
+    /// Why it asks each time, also as "read": "delete", "message", "money", or "password". Empty when it does not.
+    pub always: String,
 }
 
 /// An app that an app source offers.
@@ -296,6 +300,8 @@ pub struct CatalogApp {
     pub limitations: Vec<String>,
     /// It runs a program on this computer.
     pub local: bool,
+    /// The web address or the whole command of each of its servers.
+    pub places: Vec<String>,
     /// The IDs of its connections.
     pub connected: Vec<String>,
     /// What Crewdy could not read in it, or empty.
@@ -332,6 +338,8 @@ pub struct OutsideAgent {
     pub level: String,
     /// The bots that it can reach.
     pub bots: Vec<String>,
+    /// Off keeps its settings, and refuses each of its calls.
+    pub on: bool,
     pub created: u64,
     /// The time of its last call, or 0.
     pub used: u64,
@@ -348,6 +356,8 @@ pub struct SetupItem {
     /// "Claude Code", "Codex", or "Shared".
     pub agent: String,
     pub path: String,
+    /// The web address or the whole command of a server, or empty.
+    pub place: String,
     /// The bots that can use it.
     pub bots: Vec<String>,
     /// Why Crewdy cannot use it, or empty.

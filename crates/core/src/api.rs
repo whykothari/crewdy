@@ -393,7 +393,7 @@ impl Crewdy {
                 self.add_outside_agent(&arg::<String>(args, "name")?, &arg::<String>(args, "level")?, &arg::<Vec<String>>(args, "bots")?)
             }
             "set_outside_agent" => {
-                outside::change(&self.db, arg(args, "id")?, &arg::<String>(args, "level")?, &arg::<Vec<String>>(args, "bots")?)?;
+                outside::change(&self.db, arg(args, "id")?, &arg::<String>(args, "level")?, &arg::<Vec<String>>(args, "bots")?, arg(args, "on")?)?;
                 self.changed();
                 done()
             }
