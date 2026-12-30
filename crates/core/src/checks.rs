@@ -70,7 +70,7 @@ impl Crewdy {
         lines.push(if Engine::models_installed(&models_dir()) {
             line("models", "Speech models", READY, "On this computer", "")
         } else {
-            line("models", "Speech models", NEEDS, "Crewdy cannot hear wake names without them", "Run ./scripts/fetch-models.sh in the Crewdy folder.")
+            line("models", "Speech models", NEEDS, "Crewdy cannot hear wake names without them", "Run crewdy fetch-models in a terminal.")
         });
         lines.push(if self.voices().is_empty() {
             line("speech", "Reply voice", OPTIONAL, "Crewdy found no voice", "Install Speech Dispatcher (spd-say) with your package manager.")

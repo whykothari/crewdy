@@ -606,6 +606,8 @@ pub struct View {
     pub harnesses: Vec<Harness>,
     /// The speech models are installed.
     pub models: bool,
+    /// The download of the speech models, or none when it does not run and did not fail.
+    pub models_fetch: Option<ModelsFetch>,
     /// A voice print exists.
     pub voice: bool,
     /// Status, last prompt, last reply, and prompts this week.
@@ -625,6 +627,16 @@ pub struct View {
     pub proposals: Vec<Memory>,
     /// Approvals and tasks that wait for the person, in all chats.
     pub needs: usize,
+}
+
+/// How far the download of the speech models is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModelsFetch {
+    /// Bytes.
+    pub done: u64,
+    pub total: u64,
+    /// Why it stopped. Empty while it runs.
+    pub problem: String,
 }
 
 /// The newest exchanges of the open chat in a `View`, and the size of one `history_page`.
