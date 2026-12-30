@@ -5,8 +5,8 @@ use crate::api::Crewdy;
 use crate::apps::{self, Entry, Server, TOKEN};
 use crate::fetch::Address;
 use crate::gateway::SIGNED_IN;
-use crate::harness::{find_program, plain_command};
-use crate::mcp::{Client, Error};
+use crate::harness::{Stop, find_program, plain_command};
+use crate::mcp::{Client, Error, STOPPED};
 use crate::redact::redact;
 use crate::secrets::{self, Secrets};
 use crate::signin::{self, Pending};
@@ -194,9 +194,13 @@ impl Crewdy {
     }
 
     /// Runs `work` with an open app. Opens it first when that is needed, and saves the state of the app.
-    pub(crate) fn with_app<T>(&self, id: &str, work: impl Fn(&mut Client) -> std::result::Result<T, Error>) -> Result<T> {
+    pub(crate) fn with_app<T>(&self, id: &str, stop: &Stop, work: impl Fn(&mut Client) -> std::result::Result<T, Error>) -> Result<T> {
         let slot = self.connections.slot(id);
         let mut open = hold(&slot);
+        // Another call can hold the app for minutes, and the turn can end in that time.
+        if stop.is_stopped() {
+            return Err(STOPPED.into());
+        }
         let entry = apps::get(&self.db, id)?;
         let mut refreshed = false;
         for _ in 0..TRIES {
@@ -260,7 +264,7 @@ impl Crewdy {
     /// Opens an app for the first time, or again. What the person must do next is in the state of the app.
     pub(crate) fn connect(&self, id: &str) -> Result<App> {
         self.connections.close(id);
-        let _ = self.with_app(id, |_| Ok(()));
+        let _ = self.with_app(id, &Stop::default(), |_| Ok(()));
         self.changed();
         Ok(apps::get(&self.db, id)?.app)
     }

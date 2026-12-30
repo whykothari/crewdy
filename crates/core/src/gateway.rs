@@ -9,7 +9,7 @@ use crate::memory::{self, New};
 use crate::outside;
 use crate::state::State;
 use crate::turns::{Job, Lane, NOTIFY};
-use crate::{apps, data_dir, history, only_mine, pages, routines, state_path, tasks};
+use crate::{apps, data_dir, hash, history, only_mine, pages, routines, state_path, tasks};
 use crewdy_protocol::{OutsideAgent, Page, Routine};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -23,6 +23,9 @@ use std::time::Duration;
 pub const NAME: &str = "crewdy";
 /// The path on the Crewdy server.
 pub const PATH: &str = "/mcp";
+/// The path where `crewdy mcp` checks that it talks to Crewdy. The question is the query.
+pub const HELLO: &str = "/hello";
+const HELLO_WAIT: Duration = Duration::from_secs(5);
 /// The path of the page where the browser comes back after the sign-in to an app.
 pub const SIGNED_IN: &str = "/signed-in";
 pub(crate) const PROTOCOL: &str = "2025-06-18";
@@ -44,7 +47,8 @@ pub(crate) type Decided = (&'static str, bool);
 
 #[derive(Default)]
 pub struct Gateway {
-    port: OnceLock<u16>,
+    /// The port, and the secret of this start. Only who can read the port file knows it.
+    server: OnceLock<(u16, String)>,
     turns: Mutex<HashMap<String, Job>>,
     /// Who decided about the last call of a tool in a turn, until the turn reads it.
     who: Mutex<HashMap<(i64, String), Decided>>,
@@ -52,18 +56,34 @@ pub struct Gateway {
 
 impl Gateway {
     /// The server calls this once, when it knows its port.
-    pub fn set_port(&self, port: u16) {
-        let _ = self.port.set(port);
+    pub fn set_port(&self, port: u16) -> Result<()> {
+        let secret = crate::new_token()?;
         // `crewdy mcp` is another program, so it finds the server through this file.
         let path = port_path();
-        if let Err(error) = std::fs::write(&path, port.to_string()).and_then(|()| only_mine(&path)) {
+        let empty = std::fs::File::create(&path).and_then(|_| only_mine(&path));
+        if let Err(error) = empty.and_then(|()| std::fs::write(&path, port_text(port, &secret))) {
             eprintln!("Outside agents cannot find Crewdy: {error}");
         }
+        let _ = self.server.set((port, secret));
+        Ok(())
+    }
+
+    /// Removes the port file at the end, so `crewdy mcp` looks for no server. Another Crewdy can have its own there.
+    pub fn leave(&self) {
+        let ours = self.server.get().map(|(port, secret)| port_text(*port, secret));
+        if ours.is_some() && std::fs::read_to_string(port_path()).ok() == ours {
+            let _ = std::fs::remove_file(port_path());
+        }
+    }
+
+    /// The answer to a question of `crewdy mcp`, which shows that this is the server of the port file.
+    pub fn proof(&self, question: &str) -> Option<String> {
+        self.server.get().map(|(_, secret)| proof(question, secret))
     }
 
     /// A page of the Crewdy server.
     pub(crate) fn address(&self, path: &str) -> Result<String> {
-        Ok(format!("http://127.0.0.1:{}{path}", self.port.get().ok_or("The server of Crewdy does not run")?))
+        Ok(format!("http://127.0.0.1:{}{path}", self.server.get().ok_or("The server of Crewdy does not run")?.0))
     }
 
     /// Lets the agent of a turn in. None before the server runs.
@@ -97,20 +117,42 @@ impl Gateway {
     }
 }
 
-/// The file with the port of the server that runs now.
-pub fn port_path() -> PathBuf {
+/// The file with the port and the secret of the server that runs now.
+fn port_path() -> PathBuf {
     data_dir().join("port")
+}
+
+fn port_text(port: u16, secret: &str) -> String {
+    format!("{port}\n{secret}")
+}
+
+fn proof(question: &str, secret: &str) -> String {
+    hash::hex(format!("{question}\n{secret}").as_bytes())
+}
+
+/// The port of the Crewdy that runs, or none. Another program can listen there after Crewdy ended, so the server must
+/// show that it knows the secret of the port file before it gets a token.
+pub fn find() -> Option<u16> {
+    known(&std::fs::read_to_string(port_path()).ok()?)
+}
+
+fn known(file: &str) -> Option<u16> {
+    let (port, secret) = file.split_once('\n')?;
+    let (port, question) = (port.parse().ok()?, crate::new_token().ok()?);
+    let (status, answer) = send(port, &format!("GET {HELLO}?{question}"), "", "", Some(HELLO_WAIT)).ok()?;
+    (status == 200 && answer == proof(&question, secret)).then_some(port)
 }
 
 /// Sends one message to the gateway of a Crewdy that runs. Returns the status and the answer, which can be empty.
 pub fn post(port: u16, token: &str, message: &str) -> Result<(u16, String)> {
+    let headers = format!("Authorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n", message.len());
+    send(port, &format!("POST {PATH}"), &headers, message, None)
+}
+
+fn send(port: u16, what: &str, headers: &str, body: &str, limit: Option<Duration>) -> Result<(u16, String)> {
     let mut stream = TcpStream::connect(("127.0.0.1", port))?;
-    write!(
-        stream,
-        "POST {PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\n\
-         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{message}",
-        message.len()
-    )?;
+    stream.set_read_timeout(limit)?;
+    write!(stream, "{what} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{headers}Connection: close\r\n\r\n{body}")?;
     let mut answer = String::new();
     stream.read_to_string(&mut answer)?;
     let (head, body) = answer.split_once("\r\n\r\n").ok_or("Crewdy gave no answer")?;
@@ -485,13 +527,14 @@ impl Crewdy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::web::tests::{answer, serve};
 
     #[test]
     fn a_token_works_for_one_turn() {
         let gateway = Gateway::default();
         let job = Job::new(1, "b1", "b1", "hi".into(), Lane::Person);
         assert!(gateway.open(&job).unwrap().is_none());
-        gateway.set_port(4000);
+        gateway.server.set((4000, "s".into())).unwrap();
         let (one, two) = (gateway.open(&job).unwrap().unwrap(), gateway.open(&job).unwrap().unwrap());
         assert_eq!(one.url, "http://127.0.0.1:4000/mcp");
         assert_ne!(one.token, two.token);
@@ -499,6 +542,21 @@ mod tests {
         gateway.close(&one);
         assert!(gateway.turn(&one.token).is_none() && gateway.turn("").is_none());
         assert!(gateway.turn(&two.token).is_some());
+    }
+
+    #[test]
+    fn only_the_server_of_the_port_file_gets_a_token() {
+        // Another program on the port can give any answer, but it does not know the secret.
+        let (url, server) = serve(vec![answer("200 OK", "", "Crewdy")]);
+        let port: u16 = url.rsplit(':').next().unwrap().parse().unwrap();
+        assert_eq!(known(&port_text(port, "s")), None);
+        assert!(!server.join().unwrap()[0].contains("Authorization"));
+        assert!(known("4000").is_none() && known("").is_none());
+        let gateway = Gateway::default();
+        assert_eq!(gateway.proof("q"), None);
+        gateway.server.set((1, "s".into())).unwrap();
+        assert_eq!(gateway.proof("q").unwrap(), proof("q", "s"));
+        assert_ne!(proof("q", "s"), proof("q", "t"));
     }
 
     #[test]

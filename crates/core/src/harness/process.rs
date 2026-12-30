@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -20,6 +20,12 @@ const GRACE: Duration = Duration::from_millis(250);
 const GOODBYE: Duration = Duration::from_secs(2);
 /// The longest error text that Crewdy keeps from an agent.
 const ERROR_LIMIT: u64 = 4_000;
+/// The longest message of an agent or an app. One with a picture in it can be some megabytes long.
+const LINE_LIMIT: u64 = 16_000_000;
+/// A program that writes more than this before Crewdy reads it must wait.
+const QUEUE_LIMIT: usize = 32_000_000;
+/// What a line costs in the queue besides its text.
+const LINE_COST: usize = 64;
 /// A status command that takes longer than this counts as failed.
 const CHECK_LIMIT: Duration = Duration::from_secs(15);
 /// Keys and session marks in Crewdy's own environment. An agent that sees one could bill the key and not the plan,
@@ -150,6 +156,8 @@ pub struct Agent {
     child: Child,
     input: Option<ChildStdin>,
     lines: Receiver<String>,
+    /// The size of the lines that wait.
+    held: Arc<AtomicUsize>,
     errors: Arc<Mutex<String>>,
 }
 
@@ -164,16 +172,35 @@ impl Agent {
             .stderr(Stdio::piped())
             .spawn()?;
         let (out, err) = (child.stdout.take().ok_or("no output")?, child.stderr.take().ok_or("no error output")?);
+        let errors = Arc::new(Mutex::new(String::new()));
+        let held = Arc::new(AtomicUsize::new(0));
         let (sender, lines) = channel();
+        let (size, problem) = (held.clone(), errors.clone());
         thread::spawn(move || {
-            for line in BufReader::new(out).lines() {
-                let Ok(line) = line else { break };
+            let mut out = BufReader::new(out);
+            loop {
+                let mut line = Vec::new();
+                if !out.by_ref().take(LINE_LIMIT).read_until(b'\n', &mut line).is_ok_and(|length| length > 0) {
+                    break;
+                }
+                if line.len() as u64 == LINE_LIMIT && !line.ends_with(b"\n") {
+                    *problem.lock().unwrap() = "it sent a message that is too long".into();
+                    break;
+                }
+                while size.load(Ordering::Relaxed) > QUEUE_LIMIT {
+                    // Only this thread still has the size, so nobody reads the lines any more.
+                    if Arc::strong_count(&size) == 1 {
+                        return;
+                    }
+                    thread::sleep(TICK);
+                }
+                let line = String::from_utf8_lossy(&line).into_owned();
+                size.fetch_add(line.len() + LINE_COST, Ordering::Relaxed);
                 if sender.send(line).is_err() {
                     break;
                 }
             }
         });
-        let errors = Arc::new(Mutex::new(String::new()));
         let kept = errors.clone();
         thread::spawn(move || {
             let mut err = BufReader::new(err);
@@ -183,7 +210,7 @@ impl Agent {
             // An agent that writes to a closed pipe can stop, so read the rest too.
             let _ = std::io::copy(&mut err, &mut std::io::sink());
         });
-        Ok(Self { input: child.stdin.take(), child, lines, errors })
+        Ok(Self { input: child.stdin.take(), child, lines, held, errors })
     }
 
     pub fn send(&mut self, message: &Value) -> Result<(), Halt> {
@@ -211,7 +238,10 @@ impl Agent {
     pub fn poll(&mut self, limit: Duration) -> Result<Option<Value>, Halt> {
         match self.lines.recv_timeout(limit) {
             // An agent can print a line that is not JSON, such as an update notice.
-            Ok(line) => Ok(serde_json::from_str(&line).ok()),
+            Ok(line) => {
+                self.held.fetch_sub(line.len() + LINE_COST, Ordering::Relaxed);
+                Ok(serde_json::from_str(&line).ok())
+            }
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => Err(self.ended()),
         }
@@ -269,6 +299,23 @@ mod tests {
         let mut agent = shell("echo update available; read line; echo \"$line\"");
         agent.send(&json!({"a": 1})).unwrap();
         assert_eq!(agent.next(&Stop::default()).unwrap(), json!({"a": 1}));
+    }
+
+    #[test]
+    fn a_program_that_writes_too_much_waits_or_ends() {
+        let mut agent = shell("head -c 17000000 /dev/zero | tr '\\0' x; sleep 60");
+        let error = agent.next(&Stop::default()).unwrap_err().reason();
+        assert!(error.contains("too long"), "{error}");
+        // 1,000,000 bytes on each line, with no end.
+        let mut agent = shell("line=$(head -c 1000000 /dev/zero | tr '\\0' 1); while :; do echo $line; done");
+        let start = Instant::now();
+        while agent.held.load(Ordering::Relaxed) <= QUEUE_LIMIT && start.elapsed() < Duration::from_secs(30) {
+            thread::sleep(TICK);
+        }
+        thread::sleep(TICK * 4);
+        let full = agent.held.load(Ordering::Relaxed);
+        assert!(full > QUEUE_LIMIT && full < QUEUE_LIMIT + 2_000_000, "{full}");
+        agent.poll(Duration::from_secs(1)).unwrap();
     }
 
     #[test]

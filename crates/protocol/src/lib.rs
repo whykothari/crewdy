@@ -283,7 +283,8 @@ pub struct AppTool {
     pub says_read: bool,
     /// The bots that must not use it.
     pub off_for: Vec<String>,
-    /// Why it asks each time, also as "read": "delete", "message", "money", or "password". Empty when it does not.
+    /// Why it asks each time, also as "read": "delete", "message", "money", "password", or "change", where a rule can allow
+    /// one exact call. Empty when it does not.
     pub always: String,
 }
 
