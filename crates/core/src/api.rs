@@ -636,7 +636,7 @@ impl Crewdy {
             "test_sandbox" => Ok(serde_json::to_value(self.test_sandbox(&arg::<String>(args, "bot")?)?)?),
             "reset_computer" => self.reset_computer(&arg::<String>(args, "bot")?).and_then(|()| done()),
             "computer" => Ok(serde_json::to_value(self.computer(&arg::<String>(args, "bot")?, arg(args, "picture")?)?)?),
-            "control_computer" => self.control_computer(&arg::<String>(args, "bot")?, arg(args, "on")?).and_then(|()| done()),
+            "control_computer" => self.control_computer(&arg::<String>(args, "bot")?, arg(args, "on")?, "you").and_then(|()| done()),
             "steer_computer" => self.steer_computer(&arg::<String>(args, "bot")?, &args["step"]).and_then(|()| done()),
             "reset_browser" => self.reset_browser(&arg::<String>(args, "bot")?).and_then(|()| done()),
             "answer_login" => self.answer_login(args).and_then(|()| done()),

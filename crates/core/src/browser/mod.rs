@@ -49,6 +49,10 @@ const REACT: Duration = Duration::from_millis(400);
 const TICK: Duration = Duration::from_millis(50);
 /// A browser that nobody used for this long closes.
 const IDLE: Duration = Duration::from_secs(10 * 60);
+/// A bot at work that did not use its browser for this long can lose it to another bot.
+const REST: Duration = Duration::from_secs(60);
+/// A control with no step of the person ends after this long.
+const CONTROL_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// The most browsers that run at one time, because each one takes much memory.
 const OPEN_LIMIT: usize = 3;
 /// The words of a page in an error.
@@ -126,8 +130,36 @@ struct Seen {
     /// What the person typed to sign in. No result has it.
     hidden: Vec<Hidden>,
     used: Instant,
-    /// When the tool that runs on this thread must have its answer. The window has its own calls at the same time.
+    /// When the work of this thread must be over. The window has its own calls at the same time.
     until: Option<(ThreadId, Instant)>,
+}
+
+impl Seen {
+    fn new() -> Self {
+        Self {
+            session: String::new(),
+            frame: String::new(),
+            inner: HashSet::new(),
+            loading: false,
+            sites: HashSet::new(),
+            control: false,
+            blocked: None,
+            said: Vec::new(),
+            popup: None,
+            hidden: Vec::new(),
+            used: Instant::now(),
+            until: None,
+        }
+    }
+}
+
+/// Holds the time limit of a call, and takes it away at each way out of the call.
+struct Limit<'a>(&'a Browser);
+
+impl Drop for Limit<'_> {
+    fn drop(&mut self) {
+        self.0.seen().until = None;
+    }
 }
 
 pub struct Browser {
@@ -174,14 +206,16 @@ impl Browsers {
     }
 
     /// Closes the browser that nobody used for the longest time when no more can open. One that the person controls, that
-    /// works in a call, or that waits for a sign-in stays.
-    fn make_room(&self, signs_in: &[String]) -> Result<()> {
+    /// works in a call, or that waits for a sign-in stays. `works` says whether a bot is in a turn, because a bot also thinks
+    /// between two calls.
+    fn make_room(&self, signs_in: &[String], works: impl Fn(&str) -> bool) -> Result<()> {
         let mut open = self.open.lock().unwrap();
         open.retain(|_, browser| browser.pipe.is_open());
         if open.len() < OPEN_LIMIT {
             return Ok(());
         }
-        let free = |(bot, browser): &(&String, &Arc<Browser>)| !signs_in.contains(bot) && !browser.seen().control && browser.busy.try_lock().is_ok();
+        let rests = |bot: &str, browser: &Browser| !works(bot) || browser.seen().used.elapsed() > REST;
+        let free = |(bot, browser): &(&String, &Arc<Browser>)| !signs_in.contains(bot) && !browser.seen().control && browser.busy.try_lock().is_ok() && rests(bot, browser);
         let oldest = open.iter().filter(free).min_by_key(|(_, browser)| browser.seen().used).map(|(bot, _)| bot.clone());
         let bot = oldest.ok_or_else(|| format!("The browsers of {OPEN_LIMIT} other bots work now, and no more can open. Try again in a minute."))?;
         let browser = open.remove(&bot);
@@ -192,7 +226,14 @@ impl Browsers {
         Ok(())
     }
 
-    pub fn close_idle(&self) {
+    /// The bots whose browser the person took and then left alone.
+    fn left_alone(&self) -> Vec<String> {
+        let open = self.open.lock().unwrap();
+        let alone = |browser: &Browser| { let seen = browser.seen(); seen.control && seen.used.elapsed() > CONTROL_LIMIT };
+        open.iter().filter(|(_, browser)| alone(browser)).map(|(bot, _)| bot.clone()).collect()
+    }
+
+    fn close_idle(&self) {
         let idle: Vec<String> = self.open.lock().unwrap().iter().filter(|(_, browser)| browser.is_idle()).map(|(bot, _)| bot.clone()).collect();
         idle.iter().for_each(|bot| self.close(bot));
     }
@@ -211,6 +252,11 @@ impl Browser {
     fn is_idle(&self) -> bool {
         // A tool that waits for the person holds `busy`.
         !self.pipe.is_open() || (!self.seen().control && self.seen().used.elapsed() > IDLE && self.busy.try_lock().is_ok())
+    }
+
+    fn limit(&self, until: Instant) -> Limit<'_> {
+        self.seen().until = Some((thread::current().id(), until));
+        Limit(self)
     }
 
     fn call(&self, method: &str, params: &Value) -> Result<Value> {
@@ -366,32 +412,18 @@ impl Crewdy {
         self.browsers.close(bot);
         State::load(&state_path())?.bot(bot).ok_or("This bot is not in your crew")?;
         let (_, program) = installed().ok_or_else(|| format!("No browser is on this computer that bots can use. {INSTALL}"))?;
-        self.browsers.make_room(&self.logins.list().into_iter().map(|login| login.bot).collect::<Vec<_>>())?;
+        self.browsers.make_room(&self.logins.list().into_iter().map(|login| login.bot).collect::<Vec<_>>(), |bot| self.queue.is_working(bot))?;
         let proxy = self.browsers.proxy(self.host.opens_local_pages())?;
         let profile = bot_dir(bot).join(FOLDER);
         std::fs::create_dir_all(&profile)?;
         only_mine(&bot_dir(bot))?;
         only_mine(&profile)?;
-        let seen = Arc::new(Mutex::new(Seen {
-            session: String::new(),
-            frame: String::new(),
-            inner: HashSet::new(),
-            loading: false,
-            sites: HashSet::new(),
-            control: false,
-            blocked: None,
-            said: Vec::new(),
-            popup: None,
-            hidden: Vec::new(),
-            used: Instant::now(),
-            until: Some((thread::current().id(), Instant::now() + START_LIMIT)),
-        }));
+        let seen = Arc::new(Mutex::new(Seen::new()));
         let options = options(&profile, proxy.port);
         let ears = Ears { bot: bot.into(), seen: seen.clone(), proxy };
         let pipe = Pipe::start(&program, &options, move |pipe, session, event, params| self.hear(&ears, pipe, session, event, params))?;
         let browser = Arc::new(Browser { pipe, seen, busy: Mutex::default() });
         prepare(&browser).map_err(|error| format!("The browser did not start: {error}"))?;
-        browser.seen().until = None;
         self.browsers.open.lock().unwrap().insert(bot.into(), browser.clone());
         Ok(browser)
     }
@@ -498,10 +530,8 @@ impl Crewdy {
             thread::sleep(TICK);
         }
         self.still_runs(job)?;
-        {
-            let mut seen = browser.seen();
-            (seen.used, seen.until) = (Instant::now(), Some((thread::current().id(), start + CALL_LIMIT)));
-        }
+        browser.seen().used = Instant::now();
+        let _limit = browser.limit(start + CALL_LIMIT);
         let ask_left = || ASK_LIMIT.saturating_sub(start.elapsed());
         let left = |browser: &Browser| {
             browser.seen().used = Instant::now();
@@ -577,11 +607,12 @@ impl Crewdy {
             return self.after(job, browser, "The browser is on another site now.");
         }
         let page = browser.ask_page("read", &Value::Null)?;
-        let all = page["text"].as_str().unwrap_or_default();
+        // Before the cut, so no part of a hidden value stays at the end of a part.
+        let all = browser.hide(page["text"].as_str().unwrap_or_default());
         let part: String = all.chars().skip(from).take(TEXT_LIMIT).collect();
         let end = from + part.chars().count();
         let more = if all.chars().count() > end { format!("\n\n(The page goes on. Call {READ} with from = {end} for the next part.)") } else { String::new() };
-        let text = format!("Address: {}\nTitle: {title}\n{}\n{part}{more}", cut(&url, URL_LIMIT), notes(browser));
+        let text = format!("Address: {}\nTitle: {title}\n{}\n{part}{more}", cut(&browser.hide(&url), URL_LIMIT), notes(browser));
         Ok(self.page_data(job, browser, &the_page(&address), &text))
     }
 
@@ -592,7 +623,7 @@ impl Crewdy {
             return Ok(format!("{done}\n\n{}", self.page_data(job, browser, "a page with no address", &notes(browser))));
         };
         let known = self.is_open_site(&job.bot, &browser.seen, &address);
-        let (url, title) = if known { (cut(&url, URL_LIMIT), title) } else { (address.origin(), String::new()) };
+        let (url, title) = if known { (cut(&browser.hide(&url), URL_LIMIT), title) } else { (address.origin(), String::new()) };
         let text = format!("Address: {url}\nTitle: {title}\n{}", notes(browser));
         Ok(format!("{done} Call {READ} to see the page.\n\n{}", self.page_data(job, browser, &the_page(&address), &text)))
     }
@@ -629,7 +660,7 @@ impl Crewdy {
             serde_json::from_value(found).map_err(|_| "This element is not on the page any more. Call browser_read again.".into())
         };
         let element = find()?;
-        let quoted = |words: &str| self.page_data(job, browser, &the_page(page), &cut(words, QUOTE_LIMIT));
+        let quoted = |words: &str| self.page_data(job, browser, &the_page(page), &cut(&browser.hide(words), QUOTE_LIMIT));
         if action == "select" && !element.options.is_empty() && !element.options.iter().any(|option| option == text) {
             return Err(format!("The list has no such choice. The choices are in the data.\n\n{}", quoted(&element.options.join(", "))).into());
         }
@@ -718,12 +749,13 @@ impl Crewdy {
     }
 
     /// The person takes the control of a browser, or gives it back. The bot can go on with the page that the person left.
-    pub(crate) fn control_computer(&'static self, bot: &str, on: bool) -> Result<()> {
+    pub(crate) fn control_computer(&'static self, bot: &str, on: bool, who: &str) -> Result<()> {
         let browser = if on { Some(self.browser(bot)?) } else { self.browsers.get(bot) };
         let Some(browser) = browser else { return Ok(()) };
         let place = if on { None } else { browser.place().ok().flatten() };
-        // What the person typed must be out of reach before the bot goes on.
-        if !on && browser.pipe.is_open() && browser.ask_page("guard", &Value::Null).is_err() {
+        // What the person typed must be out of reach before the bot goes on, also on the pages before this one.
+        let hidden = || browser.ask_page("guard", &Value::Null).and_then(|_| browser.call("Page.resetNavigationHistory", &json!({})));
+        if !on && browser.pipe.is_open() && hidden().is_err() {
             return Err("The page still loads, so the bot does not get it yet. Give it back again in a moment.".into());
         }
         {
@@ -734,9 +766,19 @@ impl Crewdy {
             }
         }
         let result = if on { "taken" } else { "given back" };
-        audit::write(&self.db, &audit::Event { bot, tool: "browser_control", kind: "decision", input: "", result, who: "you" })?;
+        audit::write(&self.db, &audit::Event { bot, tool: "browser_control", kind: "decision", input: "", result, who })?;
         self.changed();
         Ok(())
+    }
+
+    /// Ends each control that the person forgot, then closes the browsers that nobody uses.
+    pub(crate) fn rest_browsers(&'static self) {
+        for bot in self.browsers.left_alone() {
+            if let Err(error) = self.control_computer(&bot, false, "Crewdy") {
+                eprintln!("browser: {error}");
+            }
+        }
+        self.browsers.close_idle();
     }
 
     /// One click, key, or move of the person. Nothing of it is saved.
@@ -820,6 +862,7 @@ impl Browser {
 /// Sets up the one tab before it opens a page.
 fn prepare(browser: &Browser) -> Result<()> {
     let start = Instant::now();
+    let _limit = browser.limit(start + START_LIMIT);
     // A new tab waits until Crewdy closes it, so it loads nothing.
     let attach = json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true, "filter": [{"type": "page"}]});
     browser.pipe.call("", "Target.setAutoAttach", &attach, COMMAND)?;
@@ -844,4 +887,58 @@ fn prepare(browser: &Browser) -> Result<()> {
         browser.call(method, &params)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A browser that gives each command an empty answer.
+    fn browser(used: Duration) -> Arc<Browser> {
+        let pipe = Pipe::start(std::path::Path::new("/bin/sh"), &["-c".into(), "cat <&3 >&4".into()], |_, _, _, _| {}).unwrap();
+        let mut seen = Seen::new();
+        seen.used = Instant::now().checked_sub(used).unwrap();
+        Arc::new(Browser { pipe, seen: Arc::new(Mutex::new(seen)), busy: Mutex::default() })
+    }
+
+    #[test]
+    fn the_limit_of_a_call_ends_with_the_call() {
+        let browser = browser(Duration::ZERO);
+        let limit = browser.limit(Instant::now());
+        assert!(browser.call("A", &json!({})).is_err());
+        // The window has a thread of its own.
+        thread::scope(|scope| scope.spawn(|| assert!(browser.call("A", &json!({})).is_ok())).join().unwrap());
+        drop(limit);
+        assert!(browser.call("A", &json!({})).is_ok());
+    }
+
+    #[test]
+    fn a_new_browser_takes_the_place_of_one_that_rests() {
+        let browsers = Browsers::default();
+        for (bot, used) in [("b1", 30), ("b2", 20), ("b3", 10)] {
+            browsers.open.lock().unwrap().insert(bot.into(), browser(Duration::from_secs(used)));
+        }
+        let open = || { let mut all: Vec<String> = browsers.open.lock().unwrap().keys().cloned().collect(); all.sort(); all };
+        // Each bot thinks between two calls.
+        assert!(browsers.make_room(&[], |_| true).is_err());
+        assert!(browsers.make_room(&["b3".into()], |bot| bot != "b3").is_err());
+        browsers.get("b2").unwrap().seen().used = Instant::now().checked_sub(REST * 2).unwrap();
+        browsers.make_room(&[], |_| true).unwrap();
+        assert_eq!(open(), ["b1", "b3"]);
+        browsers.make_room(&[], |_| false).unwrap();
+        assert_eq!(open(), ["b1", "b3"]);
+    }
+
+    #[test]
+    fn a_control_ends_only_when_the_person_left_it_alone() {
+        let browsers = Browsers::default();
+        for (bot, used) in [("b1", CONTROL_LIMIT * 2), ("b2", IDLE * 2)] {
+            let browser = browser(used);
+            browser.seen().control = true;
+            browsers.open.lock().unwrap().insert(bot.into(), browser);
+        }
+        assert_eq!(browsers.left_alone(), ["b1"]);
+        browsers.close_idle();
+        assert_eq!(browsers.open.lock().unwrap().len(), 2);
+    }
 }

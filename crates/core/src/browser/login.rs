@@ -97,8 +97,8 @@ impl Logins {
     /// The same question of a turn, or a new one. True for a new one. A bot asks again to wait longer.
     fn add(&self, turn: i64, login: Login) -> (Login, bool) {
         let mut waiting = self.waiting.lock().unwrap();
-        // The page can have gone on to the password, or to another form.
-        let form = |login: &Login| Login { id: String::new(), expires: 0, reason: String::new(), saved: false, ..login.clone() };
+        // The page can have gone on to the password, or to another form. A title can change by itself, such as one that counts.
+        let form = |login: &Login| Login { id: String::new(), expires: 0, title: String::new(), reason: String::new(), saved: false, ..login.clone() };
         if let Some((_, old, _)) = waiting.iter().find(|(known, old, _)| *known == turn && form(old) == form(&login)) {
             return (old.clone(), false);
         }
@@ -340,6 +340,7 @@ mod tests {
         // The same site can show another form, such as one that deletes the account.
         assert!(logins.add(3, Login { button: "Sign in".into(), ..login("https://a.example") }).1);
         assert!(logins.add(3, Login { button: "Delete".into(), ..login("https://a.example") }).1);
+        assert!(!logins.add(3, Login { button: "Delete".into(), title: "(1) Shop".into(), ..login("https://a.example") }).1);
         // Another page of the same turn takes the place of the first question.
         let (third, new) = logins.add(2, Login { user: false, ..login("https://a.example") });
         assert!(new && logins.wait(&second.id, Duration::ZERO) == Some(End::Refused));

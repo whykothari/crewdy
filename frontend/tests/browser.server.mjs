@@ -294,6 +294,11 @@ await chrome("the person takes the control, and the bot waits", async ({ server 
   const list = await until(() => turns(server, bot), (all) => all.at(-1).status === "done");
   assert.match(list.at(-1).calls[0].output, /text box "Email" \(filled, hidden\)/);
   assert.ok(!list.at(-1).calls[0].output.includes("private-name"));
+  // The bot cannot go back to a page that the person filled in and left.
+  await call(server, "control_computer", { bot, on: true });
+  await call(server, "steer_computer", { bot, step: { kind: "go", url: `${base}/list` } });
+  await call(server, "control_computer", { bot, on: false });
+  assert.match((await use(server, bot, "browser_act", { action: "back" })).text, /This is the first page/);
   // The person left the bot on this site, so it can read the page.
   assert.match(list.at(-1).calls[0].output, /Title: Sign in/);
   await call(server, "reset_computer", { bot });
