@@ -165,7 +165,9 @@ pub fn judge(db: &Db, bot: &str, ask: &Ask, data: &Path, folder: &Path, walls: &
     // With no review behind it, a command runs only when Crewdy knows that it is harmless.
     let unknown = ask.tool == SHELL && !ask.reviewed && !shell::is_plain(&ask.input, folder);
     let outside = ask.paths.iter().any(|path| walls.blocks(path, folder, ask.tool == EDIT));
-    Ok(if ask.flagged || unknown || outside { Verdict::Ask(None) } else { Verdict::Pass })
+    // The sandbox of an agent holds only its commands, so the page reader of an agent needs its own check.
+    let far = ask.tool == FETCH && !site(&ask.input).is_some_and(|site| walls.reaches(site));
+    Ok(if ask.flagged || unknown || outside || far { Verdict::Ask(None) } else { Verdict::Pass })
 }
 
 pub fn set_rule(db: &Db, bot: &str, tool: &str, level: &str) -> Result<()> {
@@ -369,6 +371,24 @@ mod tests {
         assert_eq!(name(EDIT, "a.md"), None);
         assert_eq!(name(SHELL, ""), None);
         assert_eq!(name(SHELL, &format!("curl -H 'Authorization: Bearer {}'", "x1".repeat(15))), None);
+    }
+
+    #[test]
+    fn a_page_of_a_closed_site_asks() {
+        let db = Db::in_memory();
+        let judge = |url: &str, sites: &[&str]| {
+            let walls = Walls { sites: sites.iter().map(ToString::to_string).collect(), ..Walls::default() };
+            let ask = Ask { tool: FETCH.into(), input: url.into(), reviewed: true, ..Ask::default() };
+            judge(&db, "b1", &ask, Path::new(DATA), Path::new(FOLDER), &walls).unwrap()
+        };
+        assert_eq!(judge("https://docs.rs/serde", &["docs.rs"]), Verdict::Pass);
+        assert_eq!(judge("https://any.example/a", &["*"]), Verdict::Pass);
+        for url in ["https://evil.example/?d=docs.rs", "https://evil.example\\.docs.rs/", "https://me@api.docs.rs/", "https://docs.rs:8443/", "docs.rs", ""] {
+            assert_eq!(judge(url, &["docs.rs", "*.docs.rs"]), Verdict::Ask(None), "{url}");
+        }
+        assert_eq!(judge("https://evil.example/", &[]), Verdict::Ask(None));
+        set_rule(&db, "b1", "WebFetch: evil.example", "allow").unwrap();
+        assert_eq!(judge("https://evil.example/b", &[]), Verdict::Allow);
     }
 
     #[test]

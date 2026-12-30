@@ -152,9 +152,12 @@ impl Walls {
         !own && !given && (write || !self.home || secret())
     }
 
+    /// True when the limits open a site. A name with other marks, such as a port or a user, matches only "*", because
+    /// programs do not agree on the host in it.
     pub fn reaches(&self, host: &str) -> bool {
+        let plain = host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
         self.sites.iter().any(|site| match site.strip_prefix("*.") {
-            Some(end) => host.strip_suffix(end).is_some_and(|start| start.ends_with('.')),
+            Some(end) => plain && host.strip_suffix(end).is_some_and(|start| start.ends_with('.')),
             None => site == "*" || site == host,
         })
     }

@@ -21,7 +21,7 @@ const FOLDER_CHOICES = [["read", "Can read"], ["write", "Can read and change"]];
 const hasOwnLimits = (assistant) => assistant.harness === "antigravity";
 // The web tools of these agents work outside the limits for commands.
 const WEB_TOOLS = {
-  claude: "Claude Code can open web pages with its own web tools",
+  claude: "Claude Code can search the web with its own tool",
   codex: "Codex can search the web with its own tool",
 };
 
@@ -210,7 +210,7 @@ function accessGroup(assistant) {
   const outside = [WEB_TOOLS[assistant.harness], "connected apps have their own access"].filter(Boolean).join(", and ");
   const note = fixed
     ? `Antigravity has its own limits, and these levels do not change them. Crewdy asks you before each command that it does not know as safe. The levels count when ${name} runs on Claude Code or Codex.`
-    : `When a command needs more, ${name} asks you first. A change counts from the next prompt.`;
+    : `When a command or a web page needs more, ${name} asks you first. A change counts from the next prompt.`;
   const box = element("div", { className: "access", dataset: { access: id } },
     element("p", { className: fixed ? "access-note" : "muted" }, note),
     ...accessEditor(id),
