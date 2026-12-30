@@ -26,6 +26,8 @@ use std::path::Path;
 pub const DEFAULT: &str = stub::Stub::ID;
 
 pub const READY: &str = "ready";
+/// The status before the first check.
+pub const UNKNOWN: &str = "unknown";
 pub const MISSING: &str = "missing";
 pub const SIGNED_OUT: &str = "signed_out";
 const PROBLEM_LIMIT: usize = 300;
@@ -140,7 +142,7 @@ fn offered() -> impl Iterator<Item = &'static dyn Harness> {
 
 /// The agents before the first check.
 pub fn unchecked() -> Vec<HarnessInfo> {
-    offered().map(|harness| info(harness, "unknown", "", "")).collect()
+    offered().map(|harness| info(harness, UNKNOWN, "", "")).collect()
 }
 
 /// Checks each agent, all at the same time.
@@ -262,6 +264,6 @@ mod tests {
             assert_eq!(find(id).unwrap().id(), id);
         }
         assert!(find("nope").is_none());
-        assert!(unchecked().iter().all(|harness| harness.status == "unknown"));
+        assert!(unchecked().iter().all(|harness| harness.status == UNKNOWN));
     }
 }
