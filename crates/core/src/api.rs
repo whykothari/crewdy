@@ -58,14 +58,7 @@ const TASK_PROMPT: &str = "Learn this task. When I ask for it by name later, do 
 const IMAGE_LIMIT: usize = 2 * 1024 * 1024;
 const PNG_START: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// Support links. Replace them when the Crewdy site is live.
-const LINKS: [(&str, &str); 3] = [
-    ("help", "https://crewdy.example/help"),
-    (
-        "feedback",
-        "mailto:feedback@example.com?subject=Crewdy%20feedback",
-    ),
-    ("privacy", "https://crewdy.example/privacy"),
-];
+const LINKS: [(&str, &str); 2] = [("help", "https://crewdy.example/help"), ("privacy", "https://crewdy.example/privacy")];
 
 /// What the place that runs Crewdy does for it. The desktop app is one host. The test server is another, which
 /// plays no sound, says nothing aloud, and keeps the clipboard in memory.
