@@ -7,7 +7,8 @@ cd "$(dirname "$0")/.."
 cargo build -p crewdy
 
 # npx keeps Playwright out of the repo. The tests load it with require, which reads NODE_PATH.
-npx --yes --package=playwright -- bash -c '
+# The version is also in test-all.sh and .github/workflows/checks.yml. Change all three together.
+npx --yes --package=playwright@1.66.1 -- bash -c '
   set -euo pipefail
   export NODE_PATH="$(dirname "$(command -v playwright)")/.."
   playwright install chromium webkit

@@ -4,11 +4,11 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { serveNotes } from "./notes-app.mjs";
-import { call, openCrew, shot, test, tool, typed, until } from "./server-kit.mjs";
+import { call, mod, openCrew, shot, test, tool, typed, until } from "./server-kit.mjs";
 
 const NOTES = fileURLToPath(new URL("./notes-app.mjs", import.meta.url));
 const openPane = async (page, name) => {
-  await page.keyboard.press(process.platform === "darwin" ? "Meta+Comma" : "Control+Comma");
+  await page.keyboard.press(`${mod}+Comma`);
   await page.click(`#settings-nav button:text-is('${name}')`);
 };
 const addApp = async (page, place, keys = "") => {

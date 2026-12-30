@@ -24,8 +24,9 @@ layer unit "Rust unit tests" cargo test --workspace --lib --bins
 layer clippy "Rust lint (clippy)" cargo clippy --all-targets -- -D warnings
 layer build "App build" cargo build -p crewdy
 
+# The version is also in test-ui.sh and .github/workflows/checks.yml. Change all three together.
 playwright() {
-  npx --yes --package=playwright -- bash -c "
+  npx --yes --package=playwright@1.66.1 -- bash -c "
     set -euo pipefail
     export NODE_PATH=\"\$(dirname \"\$(command -v playwright)\")/..\"
     playwright install chromium webkit >/dev/null 2>&1
