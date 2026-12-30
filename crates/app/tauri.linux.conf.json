@@ -1,0 +1,26 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "appimage"],
+    "category": "Utility",
+    "shortDescription": "Build a crew of your own bots, and talk to them by voice",
+    "longDescription": "Say the name of a bot, then a prompt. Crewdy sends it to Claude Code, Codex, or Antigravity, shows the reply, and reads it aloud.\nWake words, speech-to-text, and voice match run on your computer.",
+    "homepage": "https://github.com/whykothari/crewdy",
+    "linux": {
+      "deb": {
+        "section": "utils",
+        "depends": ["libasound2t64 | libasound2", "speech-dispatcher", "curl", "bzip2"],
+        "recommends": ["libsecret-tools", "libnotify-bin", "xdg-utils", "git"],
+        "files": {
+          "/usr/share/doc/crewdy/copyright": "../../LICENSE"
+        }
+      },
+      "appimage": {
+        "files": {
+          "/usr/share/doc/crewdy/copyright": "../../LICENSE"
+        }
+      }
+    }
+  }
+}

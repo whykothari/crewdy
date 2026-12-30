@@ -631,7 +631,8 @@ function approvalCard(assistant, approval, after) {
       button("refuse", "Refuse", ""),
       ...(approval.rule ? [button("always", alwaysLabel(approval), "", `Allow ${approval.rule}. You can change it in Rules.`)] : []),
       // A step with a high price gets no button that stands out.
-      button("once", "Allow once", approval.sensitive ? "" : "default")));
+      button("once", "Allow once", approval.sensitive ? "" : "default")),
+    spokenHint(approval));
   return card;
 }
 
@@ -901,6 +902,8 @@ function renderWelcome() {
   icon.innerHTML = PLUS;
   const add = element("button", { type: "button", className: "push default" }, first ? "Add Your First Bot" : "Add a Bot");
   add.addEventListener("click", () => openAddBot());
+  const setup = element("button", { type: "button", className: "push" }, "Check Your Setup");
+  setup.addEventListener("click", openSetup);
   const steps = [
     ["Give your bot a name and an agent", "Use a short name that is easy to say."],
     ["Teach the name", "Say the name 5 times, so Crewdy knows it."],
@@ -912,7 +915,7 @@ function renderWelcome() {
         element("p", {}, "Talk to your AI bots by name. Each bot runs on Claude Code, Codex, or Antigravity, with the plan that you already have."),
         element("ol", { className: "welcome-steps" }, ...steps.map(([title, text]) =>
           element("li", {}, element("span", { className: "step-title" }, title), element("span", { className: "muted" }, text)))),
-        add)
+        element("div", { className: "welcome-acts" }, add, setup))
     : element("div", { className: "empty welcome" }, icon,
         element("p", { className: "empty-name" }, "Choose a bot"),
         element("p", {}, "Open a bot in the sidebar, or add a new one."),
@@ -1773,6 +1776,7 @@ function moreParts(assistant) {
     element("p", { className: "section" }, "Agent"),
     harnessCard(assistant),
     rulesGroup(assistant),
+    accessGroup(assistant),
     group("voice", "Configure voice", true, `${assistant.voice ?? "System voice"}, ${assistant.speed.toFixed(1)}x`, voiceCard(assistant)),
     noticesGroup(assistant),
     wakeGroup(assistant, assistant.name_problem, "Rename the bot")];
@@ -2916,7 +2920,8 @@ function renderListenPill() {
 
 function redraw() {
   renderListenPill();
-  if (setupSheet.open) renderSetup();
+  renderTalk();
+  renderFetch();
   const assistant = currentChat();
   renderSidebar();
   renderNeedsBar();
@@ -3107,6 +3112,8 @@ const COMMANDS = {
   "toggle-sidebar": () => setCollapsed("sidebar", !isCollapsed("sidebar")),
   "toggle-details": () => setCollapsed("details", !isCollapsed("details")),
   setup: openSetup,
+  usage: () => openSettings("Usage"),
+  hush: () => invoke("stop_speaking").then(refresh).catch((error) => toast(String(error))),
   quit: () => invoke("quit_app"),
   "add-bot": () => openAddBot(),
   "new-group": () => newChat("group")(),
@@ -3284,25 +3291,6 @@ document.getElementById("add-form").addEventListener("submit", (event) => { even
 document.getElementById("add-cancel").addEventListener("click", () => add.dialog.close());
 add.name.addEventListener("input", () => addError(""));
 
-// Setup Checklist: what Crewdy needs before a wake name works.
-const setupSheet = document.getElementById("setup");
-
-function renderSetup() {
-  const taught = view.bots.filter((a) => a.has_word && !a.name_problem).length;
-  const words = view.bots.length > 0 && taught === view.bots.length;
-  document.getElementById("setup-list").replaceChildren(
-    row("Agents", readyAgents().length > 0, `${readyAgents().map((harness) => harness.name).join(", ")} ready`, "None ready", "Install an agent, or sign in to it. Add Bot shows how."),
-    row("Speech models", view.models, "Installed", "Not installed", "Run ./scripts/fetch-models.sh, then open Crewdy again."),
-    row("Voice print", view.voice, "Ready", "Not made", "Teach a wake name. Crewdy makes the voice print from the takes."),
-    row("Wake names", words, "Taught", view.bots.length ? `${taught} of ${view.bots.length} taught` : "No bots yet", "Teach the wake name of each bot."));
-}
-
-function openSetup() {
-  if (!view) return;
-  renderSetup();
-  if (!setupSheet.open) setupSheet.showModal();
-}
-
 // Settings, in the sections that the Claude, Codex, and Grok desktop apps use and that apply to Crewdy.
 // Each other file adds its panes as { name: { body, load } }. load is optional, and runs when the pane opens.
 const PANES = { ...APPS_PANES, ...SETUP_PANES };
@@ -3363,6 +3351,7 @@ const SECTION_BODY = {
   Listening: () => [
     toggle("Listen for wake names", "listening", "Off: Crewdy does not use the microphone."),
     toggle("Play the wake sound", "wake_sound", "A short tone when Crewdy hears a wake name."),
+    ...talkSettings(),
   ],
   Notices: () => noticesSection(),
   Skills: () => skillsSection(),
@@ -3773,8 +3762,8 @@ document.addEventListener("contextmenu", (event) => {
 // The palette: one box to open any bot or run any command, as ⌘K does in Claude, Codex, and T3 Code.
 const palette = { dialog: document.getElementById("palette"), input: document.getElementById("palette-input"), list: document.getElementById("palette-list"), items: [], hits: [], active: 0 };
 const PALETTE_COMMANDS = [
-  ["Add a bot", "add-bot"], ["New group", "new-group"], ["New channel", "new-channel"], ["Tasks", "tasks"], ["Pages", "pages"], ["Settings", "settings"], ["Keyboard shortcuts", "shortcuts"],
-  ["Pause or resume listening", "toggle-listening"], ["Copy last reply", "copy-reply"], ["Share this chat", "share"],
+  ["Add a bot", "add-bot"], ["New group", "new-group"], ["New channel", "new-channel"], ["Tasks", "tasks"], ["Pages", "pages"], ["Settings", "settings"], ["Setup Checklist", "setup"], ["Usage of your plans", "usage"], ["Keyboard shortcuts", "shortcuts"],
+  ["Pause or resume listening", "toggle-listening"], ["Stop speaking", "hush"], ["Copy last reply", "copy-reply"], ["Share this chat", "share"],
   ["Show or hide the sidebar", "toggle-sidebar"], ["Show or hide the details", "toggle-details"], ["Help Center", "help"], ["Send feedback", "feedback"], ["About Crewdy", "about"],
 ];
 
@@ -3907,6 +3896,8 @@ promptBox().addEventListener("keydown", (event) => {
 
 document.getElementById("side-search").addEventListener("click", () => openPalette());
 document.getElementById("side-add").addEventListener("click", (event) => addMenu(event.currentTarget));
+document.getElementById("hush").addEventListener("click", COMMANDS.hush);
+document.getElementById("setup-again").addEventListener("click", runChecks);
 document.getElementById("open-tasks").addEventListener("click", COMMANDS.tasks);
 document.getElementById("open-pages").addEventListener("click", COMMANDS.pages);
 
