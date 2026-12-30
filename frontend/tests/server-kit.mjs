@@ -68,7 +68,8 @@ export async function test(name, body) {
   } finally {
     await context.close();
     server.child.kill();
-    rmSync(server.data, { recursive: true, force: true });
+    // The browser of a bot ends just after the server, and writes until then.
+    rmSync(server.data, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 

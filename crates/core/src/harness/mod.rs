@@ -11,7 +11,7 @@ mod process;
 mod stub;
 
 pub use stub::testing;
-pub use process::{Agent, Stop, find as find_program, plain_command};
+pub use process::{Agent, Stop, end, find as find_program, plain_command};
 
 use crate::approvals::Ask;
 use crate::gateway::Access;

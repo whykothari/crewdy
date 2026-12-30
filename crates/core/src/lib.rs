@@ -6,6 +6,7 @@ mod apps;
 mod approvals;
 mod audit;
 pub mod bpe;
+mod browser;
 mod bugs;
 mod calls;
 mod catalog;

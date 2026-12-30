@@ -1,6 +1,7 @@
 //! Warns before a message leaves with private data in it, such as a card number. It works on known shapes. So it is a
 //! warning for the person on the approval card, and no promise to find every leak.
 
+use crate::redact::redact;
 use std::path::Path;
 
 const DOT: char = '•';
@@ -94,6 +95,11 @@ fn attachments(text: &str, folder: &Path) -> Vec<(String, String)> {
         .collect();
     files.dedup();
     files
+}
+
+/// True for a text with private data or a key in it.
+pub fn is_private(text: &str) -> bool {
+    !check(text).is_empty() || redact(text) != text
 }
 
 /// The warnings for a message and for the files that it names.

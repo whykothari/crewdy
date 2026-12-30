@@ -7,7 +7,7 @@ use crate::db::Db;
 use crate::harness::Stop;
 use crate::redact::redact;
 use crate::sandbox::Walls;
-use crate::{outgoing, shell};
+use crate::{browser, outgoing, shell};
 use crate::state::now;
 use crewdy_protocol::{Approval, Rule};
 use rusqlite::params;
@@ -25,6 +25,8 @@ pub const SHELL: &str = "Shell";
 pub const EDIT: &str = "Edit files";
 const FETCH: &str = "WebFetch";
 const READ: &str = "Read";
+/// The tools that open a web address. A rule for one holds a site.
+const OPENS: [&str; 2] = [FETCH, browser::OPEN];
 /// The longest action that a rule can hold.
 const RULE_LIMIT: usize = 500;
 
@@ -87,14 +89,15 @@ fn site(input: &str) -> Option<&str> {
 }
 
 /// The rule that "Always allow" makes. It covers exactly this action, or one web site, so it cannot cover a worse one.
-/// None when no rule can hold the action: a file change shows other text each time, and a masked key must not be saved.
+/// None when no rule can hold the action: a file change shows other text each time, a page can change behind a button, and
+/// a masked key must not be saved.
 fn rule_name(ask: &Ask) -> Option<String> {
     let input = ask.input.trim();
     // The gateway asks each time, so a rule for its tools would do nothing.
-    if ask.own || ask.tool == EDIT || input.is_empty() || input.len() > RULE_LIMIT || redact(input) != input {
+    if ask.own || [EDIT, browser::ACT].contains(&ask.tool.as_str()) || input.is_empty() || input.len() > RULE_LIMIT || redact(input) != input {
         return None;
     }
-    let what = if ask.tool == FETCH { site(input)? } else { input };
+    let what = if OPENS.contains(&ask.tool.as_str()) { site(input)? } else { input };
     // A yes to a line in the sandbox is no yes to the same line outside it.
     let place = if ask.flagged && !ask.reviewed { OUTSIDE } else { "" };
     Some(format!("{}{place}: {what}", ask.tool))
@@ -115,7 +118,7 @@ fn holds(rule: &str, ask: &Ask) -> bool {
     input == start
         || match ask.tool.as_str() {
             SHELL => shell::runs(input, start),
-            FETCH => site(input) == Some(start),
+            tool if OPENS.contains(&tool) => site(input) == Some(start),
             _ => false,
         }
 }
@@ -366,7 +369,8 @@ mod tests {
         let name = |tool: &str, input: &str| rule_name(&Ask { tool: tool.into(), input: input.into(), reviewed: true, ..Ask::default() });
         assert_eq!(name(SHELL, "bash build.sh").unwrap(), "Shell: bash build.sh");
         assert_eq!(name(FETCH, "https://docs.rs/serde?q=1\nprompt: x").unwrap(), "WebFetch: docs.rs");
-        assert_eq!(name(EDIT, "a.md"), None);
+        assert_eq!(name(browser::OPEN, "https://docs.rs/serde?q=1").unwrap(), "browser_open: docs.rs");
+        assert_eq!((name(EDIT, "a.md"), name(browser::ACT, "Click: \"Next\"")), (None, None));
         assert_eq!(name(SHELL, ""), None);
         assert_eq!(name(SHELL, &format!("curl -H 'Authorization: Bearer {}'", "x1".repeat(15))), None);
     }

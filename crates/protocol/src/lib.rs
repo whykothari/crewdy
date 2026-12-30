@@ -255,6 +255,43 @@ pub struct Approval {
     pub expires: u64,
 }
 
+/// A sign-in that a bot asks for. The person types it in a box of its own, and no bot gets it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Login {
+    pub id: String,
+    pub chat: String,
+    pub bot: String,
+    /// The exact site that gets it, such as "https://example.com".
+    pub site: String,
+    /// The words of the bot.
+    pub reason: String,
+    /// What the page asks for now. Some sites ask for the name first and the password on the next page.
+    pub user: bool,
+    pub password: bool,
+    pub code: bool,
+    /// Crewdy keeps a sign-in for this site that fits the page.
+    pub saved: bool,
+    pub expires: u64,
+}
+
+/// The browser of a bot, as the window shows it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Computer {
+    /// The name of the browser on this computer that bots use, or empty when there is none.
+    pub browser: String,
+    pub open: bool,
+    /// The person has the control, and the bot waits.
+    pub control: bool,
+    pub url: String,
+    pub title: String,
+    /// A JPEG in Base64, or empty when the window asks for none.
+    pub picture: String,
+    pub width: u32,
+    pub height: u32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Rule {
@@ -621,6 +658,8 @@ pub struct View {
     /// Crewdy stopped with an error the last time, and the person can report it.
     pub crashed: bool,
     pub approvals: Vec<Approval>,
+    /// Sign-ins that wait for the person.
+    pub logins: Vec<Login>,
     /// Memories that a bot proposed and that wait for the person's yes.
     pub proposals: Vec<Memory>,
     /// Approvals and tasks that wait for the person, in all chats.

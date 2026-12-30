@@ -9,7 +9,7 @@ use crate::memory::{self, New};
 use crate::outside;
 use crate::state::State;
 use crate::turns::{Job, Lane, NOTIFY};
-use crate::{apps, data_dir, history, only_mine, pages, routines, state_path, tasks};
+use crate::{apps, browser, data_dir, history, only_mine, pages, routines, state_path, tasks};
 use crewdy_protocol::{OutsideAgent, Page, Routine};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -223,6 +223,34 @@ fn tools() -> Vec<Value> {
             &["bot", "task"],
         ),
         tool("wait_for_bot", "Wait again for a bot that still works on your request.", &[("id", "integer", "The number that ask_bot gave.")], &["id"]),
+        tool(
+            browser::OPEN,
+            "Open a web page in your own browser, and read it. Your browser has none of the person's sign-ins. The person says yes first when the site is not on your list.",
+            &[("url", "string", "The full web address.")],
+            &["url"],
+        ),
+        tool(
+            browser::READ,
+            "Read the open page of your browser as text. Each element that you can use has a number, such as [4] button \"Next\".",
+            &[("from", "integer", "Where to start in a long page. Leave it out to start at the top.")],
+            &[],
+        ),
+        tool(
+            browser::ACT,
+            "Do one action on the open page. The person says yes first to an action that can change or send something. Never use it for a password, a code, or a card.",
+            &[
+                ("action", "string", "click, type, select, press, scroll, or back."),
+                ("element", "integer", "The number of the element from the last read. Scroll and back need none."),
+                ("text", "string", "The whole new text to type, the choice to select, the key to press (such as Enter), or up or down to scroll."),
+            ],
+            &["action"],
+        ),
+        tool(
+            browser::LOGIN,
+            "Ask the person to sign in on the open page of your browser. They type it in Crewdy, and you never see it. Open the sign-in page first.",
+            &[("reason", "string", "Why you need it, in one short sentence.")],
+            &["reason"],
+        ),
         tool("pause_routine", "Pause or resume one of your routines when the person asks for it.", &[("id", "integer", "The number of the routine."), ("on", "boolean", "False pauses it. True resumes it.")], &["id", "on"]),
     ]
 }
@@ -447,6 +475,7 @@ impl Crewdy {
                 routines::save(&self.db, &routine)?;
                 Ok(if routine.on { "It runs again." } else { "Paused." }.into())
             }
+            browser::OPEN | browser::READ | browser::ACT | browser::LOGIN => self.use_browser(job, name, input),
             _ if apps::is_app_tool(name) => self.call_app(job, name, input),
             _ => Err(format!("Crewdy has no tool {name}").into()),
         }

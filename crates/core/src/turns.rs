@@ -510,6 +510,7 @@ impl Crewdy {
         }
         self.approvals.drop_turn(job.turn);
         self.calls.drop_turn(job.turn);
+        self.logins.drop_turn(job.turn);
         // A call that a stop or a failure cut off still gets its row in the log.
         let cut_off: Vec<String> = live.draft.lock().unwrap().open.keys().cloned().collect();
         for id in cut_off {
@@ -795,6 +796,7 @@ impl Crewdy {
             thread::sleep(STREAM_EVERY);
         }
         self.connections.close_all();
+        self.browsers.close_all();
     }
 }
 
