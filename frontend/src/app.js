@@ -519,6 +519,7 @@ const OWN_TOOLS = {
 const TASK_STATES = { working: "Working", needs_input: "Needs you", review: "Ready for review", failed: "Failed", resolved: "Done" };
 
 function toolWords({ name, input }) {
+  if (appTool(name)) return appToolWords(name, input);
   if (!Object.hasOwn(OWN_TOOLS, name)) return { name, text: String(input ?? ""), more: [["Input", String(input ?? "")]] };
   let fields = {};
   try { fields = Object(JSON.parse(input)); } catch { /* The name of the tool still says enough. */ }
@@ -540,7 +541,7 @@ function callNode(turn, call) {
   const who = whoText(call);
   const node = element("details", { className: "call", open: openCalls.has(key) }, summary,
     element("div", { className: "call-body" }, ...words.more.map(([label, text]) => block(label, text)),
-      call.output ? block("Output", call.output) : "",
+      call.output ? block("Output", appOutput(call)) : "",
       who ? element("p", { className: "call-who" }, who) : ""));
   // Saved on the click, not on the later toggle event, so a redraw between them keeps the new state.
   summary.addEventListener("click", () => { if (node.open) openCalls.delete(key); else openCalls.add(key); });
@@ -629,7 +630,7 @@ function approvalCard(assistant, approval, after) {
       element("ul", {}, ...approval.warnings.map((text) => element("li", {}, text)))) : "",
     element("div", { className: "buttons" },
       button("refuse", "Refuse", ""),
-      ...(approval.rule ? [button("always", alwaysLabel(approval), "", `Allow ${approval.rule}. You can change it in Rules.`)] : []),
+      ...(approval.rule ? [button("always", alwaysLabel(approval), "", `Allow ${appRule(approval.rule) || approval.rule}. You can change it in Rules.`)] : []),
       // A step with a high price gets no button that stands out.
       button("once", "Allow once", approval.sensitive ? "" : "default")),
     spokenHint(approval));
@@ -693,6 +694,7 @@ function turnParts(assistant, turn, { label, final, approvals, again }) {
   if (isNote(turn)) return [...parts, element("p", { className: "note-line" }, turn.answer)];
   if (isRoutine(turn)) parts.push(routineLine(turn));
   else if (askerId(turn)) parts.push(askedLine(turn, speaker));
+  else if (outsideName(turn)) parts.push(outsideLine(turn, speaker));
   else if (turn.prompt && !again) {
     parts.push(element("div", { className: "message you", dataset: { key: `m${turn.id}-you` } },
       element("p", { className: "bubble you" }, turn.prompt),
@@ -767,7 +769,7 @@ function patchThread(box, assistant) {
     const speaker = speakerOf(assistant, turn);
     const again = isChat(assistant) && above !== null && samePrompt(above, turn);
     const people = isChat(assistant) && [again, speaker.name, speaker.avatar, speaker.mascot?.color, photoOf(speaker) !== null, assistant.bots[0], askerId(turn) && nameOf(askerId(turn))];
-    const context = [before, final, final && sending, today, assistant.name, final && agentFix(speaker), allCalls.has(turn.id), approvals.map((a) => a.id), isRoutine(turn) && routineLabel(turn), people].join("|");
+    const context = [before, final, final && sending, today, assistant.name, final && agentFix(speaker), allCalls.has(turn.id), approvals.map((a) => a.id), isRoutine(turn) && routineLabel(turn), appNamesIn(turn), people].join("|");
     let row = rows.get(turn.id);
     if (!row) rows.set(turn.id, row = { node: element("div", { className: "turn", dataset: { turn: String(turn.id) } }) });
     // An older turn is the same object at each refresh, so most rows end at this test.
@@ -1042,6 +1044,7 @@ function badTurn(assistant) {
 function workOf(turn) {
   if (isRoutine(turn)) return "its routine";
   if (askerId(turn)) return `its part for ${nameOf(askerId(turn))}`;
+  if (outsideName(turn)) return `its work for ${outsideName(turn)}`;
   return turn.origin === "user" ? "your last prompt" : "its first message";
 }
 
@@ -1706,6 +1709,7 @@ const RULE_LEVELS = [["allow", "Always allow"], ["ask", "Ask first"], ["never", 
 
 function ruleText(tool) {
   const [kind, rest] = tool.split(/: (.*)/s);
+  if (appRule(tool)) return appRule(tool);
   if (kind === "Shell" && rest) return `Run this command: ${rest}`;
   return kind === "WebFetch" && rest ? `Open pages of ${rest}` : tool;
 }
@@ -1776,6 +1780,7 @@ function moreParts(assistant) {
   return [
     element("p", { className: "section" }, "Agent"),
     harnessCard(assistant),
+    appsGroup(assistant),
     rulesGroup(assistant),
     accessGroup(assistant),
     group("voice", "Configure voice", true, `${assistant.voice ?? "System voice"}, ${assistant.speed.toFixed(1)}x`, voiceCard(assistant)),
@@ -1899,6 +1904,7 @@ const loadPages = () => loadList("list_pages", "", { bot: null });
 // Loads again what the open screen or the open tab shows. The chat also shows the names of the routines.
 async function loadTab() {
   if (!view) return;
+  followApps();
   if (screen) return SCREENS[screen].load();
   const assistant = currentChat();
   if (!assistant) return;
@@ -2928,6 +2934,7 @@ function redraw() {
   renderListenPill();
   renderTalk();
   renderFetch();
+  renderApps();
   const assistant = currentChat();
   renderSidebar();
   renderNeedsBar();
@@ -3127,6 +3134,7 @@ const COMMANDS = {
   "new-channel": () => newChat("channel")(),
   tasks: () => openTaskList(),
   pages: () => openLibrary(),
+  apps: () => openApps(),
   settings: () => openSettings(),
   help: () => invoke("open_link", { name: "help" }).catch((error) => toast(String(error))),
   import: () => openImport(),
@@ -3409,6 +3417,7 @@ const loadSkills = () => loadList("list_skills", "", {}).then(() => { if (settin
 const botsOf = (skill) => (skill.bots.length ? skill.bots.filter(botOf).map(nameOf).join(", ") || "No bot" : "All bots");
 
 function skillRow(skill) {
+  if (skill.source) return sourcedSkill(skill);
   const on = element("input", { type: "checkbox", role: "switch", className: "switch", checked: skill.on, ariaLabel: `Turn on ${skill.name}`, dataset: { key: "on" } });
   on.addEventListener("change", async () => {
     try { await invoke("save_skill", { skill: { ...skill, on: on.checked } }); settingsStatus(""); } catch (error) { settingsStatus(String(error), "no"); }
@@ -3771,7 +3780,7 @@ document.addEventListener("contextmenu", (event) => {
 // The palette: one box to open any bot or run any command, as ⌘K does in Claude, Codex, and T3 Code.
 const palette = { dialog: document.getElementById("palette"), input: document.getElementById("palette-input"), list: document.getElementById("palette-list"), items: [], hits: [], active: 0 };
 const PALETTE_COMMANDS = [
-  ["Add a bot", "add-bot"], ["Import a bot", "import"], ["New group", "new-group"], ["New channel", "new-channel"], ["Tasks", "tasks"], ["Pages", "pages"], ["Settings", "settings"], ["Setup Checklist", "setup"], ["Usage of your plans", "usage"], ["Keyboard shortcuts", "shortcuts"],
+  ["Add a bot", "add-bot"], ["Import a bot", "import"], ["New group", "new-group"], ["New channel", "new-channel"], ["Tasks", "tasks"], ["Pages", "pages"], ["Connect apps", "apps"], ["Settings", "settings"], ["Setup Checklist", "setup"], ["Usage of your plans", "usage"], ["Keyboard shortcuts", "shortcuts"],
   ["Pause or resume listening", "toggle-listening"], ["Stop speaking", "hush"], ["Copy last reply", "copy-reply"], ["Share this chat", "share"],
   ["Show or hide the sidebar", "toggle-sidebar"], ["Show or hide the details", "toggle-details"], ["Help Center", "help"], ["Report a problem", "feedback"], ["About Crewdy", "about"],
 ];
@@ -3894,7 +3903,7 @@ promptBox().addEventListener("keydown", (event) => {
   const box = promptBox();
   if (event.key !== "ArrowUp" || box.value || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
   const assistant = currentChat();
-  const last = assistant && historyOf(assistant).findLast((exchange) => exchange.prompt && !isRoutine(exchange))?.prompt;
+  const last = assistant && historyOf(assistant).findLast((exchange) => exchange.prompt && !isRoutine(exchange) && !outsideName(exchange))?.prompt;
   if (!last) return;
   event.preventDefault();
   box.value = last;
