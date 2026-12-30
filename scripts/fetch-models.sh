@@ -10,11 +10,20 @@ fi
 mkdir -p "$dir"
 cd "$dir"
 
+# A download that stops must not look like an installed model, so each one moves to its place when it is complete.
+new=$(mktemp -d "$dir/.new.XXXXXX")
+trap 'rm -rf "$new"' EXIT
+
 speech=sherpa-onnx-streaming-zipformer-en-2023-06-26
-[ -d "$speech" ] || curl -fsSL "$base/asr-models/$speech.tar.bz2" | tar xj
+if [ ! -d "$speech" ]; then
+  curl -fsSL "$base/asr-models/$speech.tar.bz2" | tar xj -C "$new"
+  mv "$new/$speech" .
+fi
 
-vad=silero_vad.onnx
-[ -f "$vad" ] || curl -fsSLO "$base/asr-models/$vad"
-
-voice=3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx
-[ -f "$voice" ] || curl -fsSLO "$base/speaker-recongition-models/$voice"
+one_file() {
+  [ -f "$2" ] && return
+  curl -fsSL "$base/$1/$2" -o "$new/$2"
+  mv "$new/$2" .
+}
+one_file asr-models silero_vad.onnx
+one_file speaker-recongition-models 3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx
