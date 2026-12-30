@@ -1,0 +1,213 @@
+//! A harness is the agent that does a bot's work: Claude Code, Codex, or Antigravity. Crewdy starts the command line
+//! program that the person installed and signed in to, so the work runs on the person's own plan. Crewdy holds no
+//! provider key and reads no sign-in token. It owns the bot: its name, instructions, chat, and approvals.
+//!
+//! Each turn starts one agent process and resumes the bot's saved session, so an idle bot uses no memory.
+
+mod antigravity;
+mod claude;
+mod codex;
+mod process;
+mod stub;
+
+pub use process::Stop;
+
+use crate::approvals::Ask;
+use crewdy_protocol::{Harness as HarnessInfo, Tokens};
+use serde_json::Value;
+use std::path::Path;
+
+/// The harness of a bot from an older state file, which had no agent.
+pub const DEFAULT: &str = stub::Stub::ID;
+
+pub const READY: &str = "ready";
+pub const MISSING: &str = "missing";
+pub const SIGNED_OUT: &str = "signed_out";
+
+/// What an agent needs for one turn.
+pub struct Turn<'a> {
+    /// The bot's name.
+    pub bot: &'a str,
+    /// The folder where the bot works.
+    pub folder: &'a Path,
+    pub instructions: &'a str,
+    pub prompt: &'a str,
+    /// The agent's own session to go on with, or none for a new one.
+    pub session: Option<&'a str>,
+}
+
+/// What an agent reports while it works.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Update {
+    Session(String),
+    Model(String),
+    /// More text of the reply.
+    Text(String),
+    /// The next text is a new message, such as after a tool.
+    Break,
+    Tool { id: String, name: String, input: String },
+    ToolEnd { id: String, output: String, ok: bool },
+    Tokens(Tokens),
+}
+
+/// The answer to an `Ask`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Decision {
+    /// The person or a rule said yes.
+    Allow,
+    /// Crewdy has no objection. The agent's own review or its sandbox decides.
+    Pass,
+    Refuse,
+}
+
+/// Crewdy's side of a turn. The adapter calls it from the thread that reads the agent.
+pub trait Listen {
+    fn update(&self, update: Update);
+    /// Asks before an action, and waits for the answer.
+    fn ask(&self, ask: Ask) -> Decision;
+}
+
+/// Why a turn ended with no full answer.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Halt {
+    /// The person stopped it.
+    Stopped,
+    /// A prompt from the person goes first. The session goes on after it.
+    Paused,
+    /// The agent does not know the session any more, so the turn needs a new one.
+    NoSession,
+    /// What went wrong, with the fix when there is one.
+    Failed(String),
+}
+
+impl<E: std::fmt::Display> From<E> for Halt {
+    fn from(error: E) -> Self {
+        Self::Failed(error.to_string())
+    }
+}
+
+pub trait Harness: Sync {
+    fn id(&self) -> &'static str;
+    fn name(&self) -> &'static str;
+    /// What decides about an action that Crewdy passes on: "agent review" or "sandbox".
+    fn guard(&self) -> &'static str {
+        "agent review"
+    }
+    /// Whether the agent is installed and signed in. It starts the agent's own status command, so it is slow.
+    fn check(&self) -> HarnessInfo;
+    /// Runs one turn to its end. It returns soon after `stop` is set.
+    fn run(&self, turn: &Turn, listen: &dyn Listen, stop: &Stop) -> Result<(), Halt>;
+}
+
+const ALL: &[&dyn Harness] = &[&claude::Claude, &codex::Codex, &antigravity::Antigravity, &stub::Stub];
+
+pub fn find(id: &str) -> Option<&'static dyn Harness> {
+    ALL.iter().copied().find(|harness| harness.id() == id)
+}
+
+/// The agents that a person can pick. The test agent is only for tests.
+fn offered() -> impl Iterator<Item = &'static dyn Harness> {
+    ALL.iter().copied().filter(|harness| harness.id() != DEFAULT || stub::testing())
+}
+
+/// The agents before the first check.
+pub fn unchecked() -> Vec<HarnessInfo> {
+    offered().map(|harness| info(harness, "unknown", "", "")).collect()
+}
+
+/// Checks each agent, all at the same time.
+pub fn check_all() -> Vec<HarnessInfo> {
+    std::thread::scope(|scope| {
+        let checks: Vec<_> = offered().map(|harness| scope.spawn(move || harness.check())).collect();
+        checks.into_iter().filter_map(|check| check.join().ok()).collect()
+    })
+}
+
+fn info(harness: &dyn Harness, status: &str, fix: &str, version: &str) -> HarnessInfo {
+    HarnessInfo {
+        id: harness.id().into(),
+        name: harness.name().into(),
+        status: status.into(),
+        fix: fix.into(),
+        version: version.into(),
+    }
+}
+
+/// The fields that hold a command. The other fields of a command, such as its time limit, change nothing for the person.
+const COMMAND_FIELDS: [&str; 3] = ["command", "CommandLine", "cmd"];
+/// The other fields that say what a tool does, best first. Each agent has its own names.
+const MAIN_FIELDS: [&str; 6] = ["file_path", "path", "Path", "AbsolutePath", "url", "query"];
+
+/// The input of a tool as a person reads it: the command, the file, or the address. Other input shows as JSON.
+fn detail(input: &Value) -> String {
+    let Some(fields) = input.as_object() else {
+        return input.as_str().map_or_else(|| if input.is_null() { String::new() } else { input.to_string() }, Into::into);
+    };
+    if let Some(command) = COMMAND_FIELDS.iter().find_map(|name| fields.get(*name)?.as_str()) {
+        return command.into();
+    }
+    let Some((name, main)) = MAIN_FIELDS.iter().find_map(|name| Some((*name, fields.get(*name)?.as_str()?))) else {
+        return if fields.is_empty() { String::new() } else { serde_json::to_string_pretty(input).unwrap_or_default() };
+    };
+    // A file change shows its text too, because the person approves exactly this.
+    let rest = fields.iter().filter(|(field, _)| *field != name).map(|(field, value)| {
+        format!("{field}: {}", value.as_str().map_or_else(|| value.to_string(), Into::into))
+    });
+    std::iter::once(main.to_string()).chain(rest).collect::<Vec<_>>().join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// Keeps what an adapter reports, and gives each question the same answer.
+    pub struct Log {
+        answer: Decision,
+        updates: RefCell<Vec<Update>>,
+        asks: RefCell<Vec<Ask>>,
+    }
+
+    impl Log {
+        pub fn new(answer: Decision) -> Self {
+            Self { answer, updates: RefCell::default(), asks: RefCell::default() }
+        }
+
+        pub fn updates(&self) -> Vec<Update> {
+            self.updates.borrow().clone()
+        }
+
+        pub fn asks(&self) -> Vec<Ask> {
+            self.asks.borrow().clone()
+        }
+    }
+
+    impl Listen for Log {
+        fn update(&self, update: Update) {
+            self.updates.borrow_mut().push(update);
+        }
+
+        fn ask(&self, ask: Ask) -> Decision {
+            self.asks.borrow_mut().push(ask);
+            self.answer
+        }
+    }
+
+    #[test]
+    fn a_tool_input_reads_as_its_main_part() {
+        let input = serde_json::json!({"command": "ls", "timeout": 5});
+        assert_eq!(detail(&input), "ls");
+        assert_eq!(detail(&serde_json::json!({"file_path": "/a", "content": "hi"})), "/a\ncontent: hi");
+        assert_eq!(detail(&serde_json::json!({"to": "sam"})), "{\n  \"to\": \"sam\"\n}");
+        assert_eq!(detail(&Value::Null), "");
+    }
+
+    #[test]
+    fn the_known_agents_are_found_by_id() {
+        for id in ["claude", "codex", "antigravity", DEFAULT] {
+            assert_eq!(find(id).unwrap().id(), id);
+        }
+        assert!(find("nope").is_none());
+        assert!(unchecked().iter().all(|harness| harness.status == "unknown"));
+    }
+}

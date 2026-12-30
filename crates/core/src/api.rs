@@ -2,15 +2,17 @@
 //! `Crewdy::call`, so a test in a browser runs the same code as the app. What differs between hosts, such as
 //! the clipboard, the tray, and sounds, goes through the `Host` trait.
 
-use crate::harness::{self, Reply};
-use crate::history::History;
+use crate::approvals::{self, Approvals};
+use crate::db::Db;
 use crate::platform::{self, Sound};
 use crate::speech::{Engine, Event, Listener, VOICE_MATCH};
 use crate::state::{self, Bot, State};
-use crate::{Result, avatars_dir, data_dir, models_dir, settings, state_path};
-use crewdy_protocol::{About, BotView, CHANGED, LINES, Settings, TRAINING, View};
+use crate::turns::{Lane, Queue};
+use crate::{Result, audit, avatars_dir, bot_dir, data_dir, harness, history, models_dir, only_mine, profile, settings, state_path};
+use crewdy_protocol::{About, Approval, BotView, CHANGED, Exchange, Harness, LINES, Settings, TRAINING, View};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
@@ -74,6 +76,14 @@ pub trait Host: Send + Sync {
     fn voices(&self) -> Vec<String> {
         platform::voices()
     }
+    /// Shows a system notification.
+    fn notify(&self, title: &str, text: &str) {
+        platform::notify(title, text);
+    }
+    /// The folder for files that the person exports.
+    fn export_folder(&self) -> PathBuf {
+        platform::downloads()
+    }
     fn open(&self, url: &str) -> std::io::Result<()> {
         platform::open(url)
     }
@@ -83,12 +93,16 @@ pub trait Host: Send + Sync {
 }
 
 pub struct Crewdy {
-    host: Box<dyn Host>,
+    pub(crate) host: Box<dyn Host>,
+    pub(crate) db: Db,
+    pub(crate) queue: Queue,
+    pub(crate) approvals: Approvals,
+    /// The agents as the last check found them.
+    harnesses: Mutex<Vec<Harness>>,
     /// Commands run in parallel, so each load, change, and save of state.json or settings.json holds this. The
     /// file stays the only copy of the state.
     files: Mutex<()>,
     lines: Mutex<[String; LINES]>,
-    history: Mutex<History>,
     voices: OnceLock<Vec<String>>,
     /// While a wake name is taught, the microphone audio goes here and not to the wake word model.
     training: Mutex<Option<Sender<Vec<f32>>>>,
@@ -138,10 +152,6 @@ pub fn talk_label(state: &State) -> String {
         )
 }
 
-fn history_path() -> PathBuf {
-    data_dir().join("history.json")
-}
-
 /// The avatar file of a bot in the state. A client sends the id, so an unknown id gets no path: a made-up id such
 /// as `../x` must not reach a file outside the avatars folder.
 fn avatar_path(state: &State, id: &str) -> Result<PathBuf> {
@@ -157,14 +167,6 @@ fn sentence(text: &str) -> String {
     })
 }
 
-/// The name people see for a bot ID, which stays the same after a rename.
-fn bot_name(id: &str) -> String {
-    State::load(&state_path())
-        .ok()
-        .and_then(|state| state.bot(id).map(|bot| bot.name.clone()))
-        .unwrap_or_else(|| id.to_string())
-}
-
 /// The ID and the name of the bot that a wake word belongs to.
 fn bot_for_word(word: &str) -> (String, String) {
     State::load(&state_path())
@@ -175,6 +177,20 @@ fn bot_for_word(word: &str) -> (String, String) {
                 .map(|bot| (bot.id.clone(), bot.name.clone()))
         })
         .unwrap_or_else(|| (word.to_string(), word.to_string()))
+}
+
+/// What a bot does now, from its queue, its approvals, and its last turn.
+fn bot_state(working: bool, needs: usize, last: Option<&Exchange>) -> String {
+    let state = if needs > 0 {
+        "waiting"
+    } else if working {
+        "working"
+    } else if last.is_some_and(|turn| turn.status == "interrupted") {
+        "interrupted"
+    } else {
+        "idle"
+    };
+    state.into()
 }
 
 fn bot_view(state: &State, bot: &Bot) -> BotView {
@@ -193,7 +209,16 @@ fn bot_view(state: &State, bot: &Bot) -> BotView {
         pinned: bot.pinned,
         hidden: bot.hidden,
         unread: bot.unread,
+        role: bot.role.clone(),
+        state: bot_state(false, 0, None),
+        needs: 0,
     }
+}
+
+/// A file name from a bot name, which has letters and spaces only.
+fn file_name(name: &str, end: &str) -> String {
+    let safe: String = name.chars().filter(|c| c.is_alphanumeric() || " -_".contains(*c)).collect();
+    format!("Crewdy {}{end}", safe.trim())
 }
 
 /// Reads one named argument. A missing argument reads as JSON null, so an `Option` argument can be left out.
@@ -209,10 +234,22 @@ fn done() -> Result<Value> {
 impl Crewdy {
     /// Makes the one Crewdy of this program. It lives until the program ends, so the thread that waits for a
     /// reply can hold it.
-    pub fn start(host: Box<dyn Host>) -> &'static Self {
-        let listening = settings::load().listening;
-        Box::leak(Box::new(Self {
+    pub fn start(host: Box<dyn Host>) -> Result<&'static Self> {
+        let settings = settings::load();
+        let db = Db::open(&data_dir().join("crewdy.db"))?;
+        if let Err(error) = history::import_json(&db, &data_dir().join("history.json")) {
+            // The old file stays, so the next start tries again.
+            eprintln!("Crewdy could not read the old chats: {error}");
+        }
+        let interrupted = history::interrupt_open(&db)?;
+        history::prune(&db, settings.history_days)?;
+        audit::prune(&db, settings.audit_days)?;
+        let crewdy: &'static Self = Box::leak(Box::new(Self {
             host,
+            db,
+            queue: Queue::default(),
+            approvals: Approvals::default(),
+            harnesses: Mutex::new(harness::unchecked()),
             files: Mutex::default(),
             lines: Mutex::new(
                 [
@@ -223,14 +260,18 @@ impl Crewdy {
                 ]
                 .map(String::from),
             ),
-            history: Mutex::new(History::load(&history_path())),
             voices: OnceLock::new(),
             training: Mutex::default(),
             rate: OnceLock::new(),
-            listening: AtomicBool::new(listening),
+            listening: AtomicBool::new(settings.listening),
             dictate: Mutex::default(),
             task: AtomicBool::new(false),
-        }))
+        }));
+        if interrupted > 0 {
+            crewdy.host.notify("Crewdy", "A bot was interrupted. Open its chat to try again.");
+        }
+        thread::spawn(|| crewdy.check_harnesses());
+        Ok(crewdy)
     }
 
     pub fn lines(&self) -> [String; LINES] {
@@ -247,11 +288,63 @@ impl Crewdy {
             "view" => Ok(serde_json::to_value(self.view())?),
             "open_page" => self.open_page(arg(args, "bot")?).and_then(|()| done()),
             "add_bot" => Ok(json!(self.add_bot(&arg::<String>(args, "name")?, &arg::<String>(args, "harness")?)?)),
-            "set_harness" => {
-                let (bot, harness): (String, String) = (arg(args, "bot")?, arg(args, "harness")?);
-                self.change_state(|state| state.set_harness(&bot, &harness))?;
+            "set_harness" => self.set_harness(&arg::<String>(args, "bot")?, &arg::<String>(args, "harness")?).and_then(|()| done()),
+            "check_harnesses" => Ok(serde_json::to_value(self.check_harnesses())?),
+            "bot_profile" => {
+                let bot: String = arg(args, "bot")?;
+                let state = State::load(&state_path())?;
+                let bot = state.bot(&bot).ok_or("This bot is not in your crew")?;
+                Ok(json!({ "role": bot.role, "instructions": profile::instructions(&bot.id) }))
+            }
+            "set_bot_profile" => {
+                let (bot, role, instructions): (String, String, String) =
+                    (arg(args, "bot")?, arg(args, "role")?, arg(args, "instructions")?);
+                let role = profile::check_role(&role)?;
+                self.change_state(|state| {
+                    let bot = state.bot_mut(&bot)?;
+                    profile::save_instructions(&bot.id, &instructions)?;
+                    bot.role = role;
+                    Ok(())
+                })?;
                 done()
             }
+            "stop_turn" => {
+                self.stop_turn(&arg::<String>(args, "chat")?);
+                done()
+            }
+            "retry" => self.retry(arg(args, "turn")?).and_then(|()| done()),
+            "history_page" => Ok(serde_json::to_value(history::page(&self.db, &arg::<String>(args, "chat")?, arg(args, "before")?)?)?),
+            "search_history" => Ok(serde_json::to_value(history::search(&self.db, &arg::<String>(args, "text")?)?)?),
+            "export_chat" => {
+                let bot: String = arg(args, "bot")?;
+                let name = self.name_of(&bot);
+                self.export(&file_name(&name, ".md"), &format!("# {name}\n\n{}", self.transcript(&bot)?))
+            }
+            "delete_chat" => {
+                let bot: String = arg(args, "bot")?;
+                self.stop_turn(&bot);
+                history::remove(&self.db, &bot)?;
+                self.changed();
+                done()
+            }
+            "decide_approval" => {
+                self.approvals.decide(&arg::<String>(args, "id")?, &arg::<String>(args, "decision")?)?;
+                self.changed();
+                done()
+            }
+            "list_rules" => Ok(serde_json::to_value(approvals::rules(&self.db, arg::<Option<String>>(args, "bot")?.as_deref())?)?),
+            "set_rule" => {
+                let (bot, tool, level): (String, String, String) = (arg(args, "bot")?, arg(args, "tool")?, arg(args, "level")?);
+                State::load(&state_path())?.bot(&bot).ok_or("This bot is not in your crew")?;
+                approvals::set_rule(&self.db, &bot, &tool, &level)?;
+                done()
+            }
+            "remove_rule" => approvals::remove_rule(&self.db, arg(args, "id")?).and_then(|()| done()),
+            "audit_page" => {
+                let (bot, tool): (Option<String>, Option<String>) = (arg(args, "bot")?, arg(args, "tool")?);
+                Ok(serde_json::to_value(audit::page(&self.db, bot.as_deref(), tool.as_deref(), arg(args, "before")?)?)?)
+            }
+            "export_audit" => self.export("Crewdy activity log.csv", &audit::csv(&self.db, |bot| self.name_of(bot))?),
             "set_pinned" => {
                 let pinned: bool = arg(args, "pinned")?;
                 self.change_bot(&arg::<String>(args, "bot")?, |b| b.pinned = pinned)?;
@@ -285,23 +378,14 @@ impl Crewdy {
             "avatar" => Ok(json!(self.avatar(&arg::<String>(args, "bot")?)?)),
             "send_prompt" => self.send_prompt(arg(args, "bot")?, &arg::<String>(args, "text")?).and_then(|()| done()),
             "dictate" => self.dictate(arg(args, "bot")?, arg::<Option<bool>>(args, "task")?.unwrap_or(false)).and_then(|()| done()),
-            "copy_chat" => {
-                let bot: String = arg(args, "bot")?;
-                let text = self
-                    .history
-                    .lock()
-                    .unwrap()
-                    .transcript(&bot, &bot_name(&bot))
-                    .ok_or("This chat is empty")?;
-                self.host.copy(text)?;
-                done()
-            }
+            "copy_chat" => self.host.copy(self.transcript(&arg::<String>(args, "bot")?)?).and_then(|()| done()),
             "voices" => Ok(json!(self.voices())),
             "set_voice" => self.set_voice(&arg::<String>(args, "bot")?, arg(args, "voice")?, arg(args, "speed")?).and_then(|()| done()),
             "settings" => Ok(serde_json::to_value(settings::load())?),
             "set_settings" => self.set_settings(arg(args, "settings")?).and_then(|()| done()),
             "clear_history" => {
-                self.history.lock().unwrap().clear();
+                self.drop_jobs(|_| true, "You cleared the history");
+                history::clear(&self.db)?;
                 self.changed();
                 done()
             }
@@ -331,7 +415,7 @@ impl Crewdy {
         }
     }
 
-    fn changed(&self) {
+    pub(crate) fn changed(&self) {
         self.host.emit(CHANGED, Value::Null);
     }
 
@@ -363,20 +447,88 @@ impl Crewdy {
         let state = State::load(&state_path()).unwrap_or_default();
         // The page asks for the view after each change, so the menu bar name stays current with it.
         self.host.view_read(&state);
+        let (page, approvals) = (state.shown_page(), self.approvals.list());
+        let history = self.shown_history(&page).unwrap_or_else(|error| {
+            eprintln!("chat file: {error}");
+            HashMap::new()
+        });
         View {
-            page: state.shown_page(),
             bots: state
                 .sidebar_order()
                 .into_iter()
-                .map(|bot| bot_view(&state, bot))
+                .map(|bot| self.live_view(bot_view(&state, bot), &approvals, &history))
                 .collect(),
-            harnesses: harness::list(),
+            page,
+            harnesses: self.harnesses.lock().unwrap().clone(),
             models: Engine::models_installed(&models_dir()),
             voice: !state.voice.is_empty(),
             lines: self.lines(),
-            history: self.history.lock().unwrap().all().clone(),
+            history,
             listening: self.listening(),
+            needs: approvals.len(),
+            approvals,
         }
+    }
+
+    /// The newest turns of the open chat, and the last turn of each other chat.
+    fn shown_history(&self, page: &str) -> Result<HashMap<String, Vec<Exchange>>> {
+        let mut history = history::last_of_each(&self.db)?;
+        let open = history::page(&self.db, page, None)?;
+        if !open.is_empty() {
+            history.insert(page.into(), open);
+        }
+        Ok(history)
+    }
+
+    fn live_view(&self, mut view: BotView, approvals: &[Approval], history: &HashMap<String, Vec<Exchange>>) -> BotView {
+        view.needs = approvals.iter().filter(|approval| approval.bot == view.id).count();
+        let last = history.get(&view.id).and_then(|turns| turns.last());
+        view.state = bot_state(self.queue.is_working(&view.id), view.needs, last);
+        view
+    }
+
+    fn check_harnesses(&self) -> Vec<Harness> {
+        let found = harness::check_all();
+        self.harnesses.lock().unwrap().clone_from(&found);
+        self.changed();
+        found
+    }
+
+    /// The name people see for a bot ID, which stays the same after a rename.
+    pub(crate) fn name_of(&self, bot: &str) -> String {
+        State::load(&state_path())
+            .ok()
+            .and_then(|state| state.bot(bot).map(|bot| bot.name.clone()))
+            .unwrap_or_else(|| bot.into())
+    }
+
+    fn transcript(&self, chat: &str) -> Result<String> {
+        Ok(history::transcript(&self.db, chat, |bot| self.name_of(bot))?.ok_or("This chat is empty")?)
+    }
+
+    /// Writes a file for the person, and returns its path.
+    fn export(&self, name: &str, text: &str) -> Result<Value> {
+        let folder = self.host.export_folder();
+        std::fs::create_dir_all(&folder)?;
+        let path = folder.join(name);
+        std::fs::write(&path, text)?;
+        only_mine(&path)?;
+        Ok(json!(path.display().to_string()))
+    }
+
+    /// Changes the agent of a bot. The chat goes on, and the new agent gets what the chat has so far.
+    fn set_harness(&self, bot: &str, harness: &str) -> Result<()> {
+        let mut old = String::new();
+        self.change_state(|state| {
+            old = state.bot_mut(bot)?.harness.clone();
+            state.set_harness(bot, harness)
+        })?;
+        if old != harness && !history::page(&self.db, bot, None)?.is_empty() {
+            let name = harness::find(harness).map_or(harness, |harness| harness.name());
+            history::note(&self.db, bot, bot, &format!("Switched to {name}"))?;
+            self.changed();
+        }
+        Ok(())
     }
 
     fn open_page(&self, bot: String) -> Result<()> {
@@ -414,7 +566,7 @@ impl Crewdy {
         })
     }
 
-    /// Deletes a bot: its wake word, avatar, and chat.
+    /// Deletes a bot: its wake word, avatar, chat, rules, and instructions. The files that it made go too.
     fn delete_bot(&self, bot: &str) -> Result<()> {
         let mut avatar = None;
         self.change_state(|state| {
@@ -427,7 +579,14 @@ impl Crewdy {
         if let Some(avatar) = avatar {
             let _ = std::fs::remove_file(avatar);
         }
-        self.history.lock().unwrap().remove(bot);
+        self.stop_turn(bot);
+        history::remove(&self.db, bot)?;
+        approvals::remove_rules_of(&self.db, bot)?;
+        // `bot` was in the state a moment ago, so this is a folder that Crewdy made.
+        let folder = bot_dir(bot);
+        if folder.exists() {
+            std::fs::remove_dir_all(folder)?;
+        }
         self.changed();
         Ok(())
     }
@@ -455,7 +614,7 @@ impl Crewdy {
     }
 
     /// A new message brings a hidden bot back to the sidebar. A reply off screen also marks it unread.
-    fn mark_message(&self, bot: &str, reply: bool) {
+    pub(crate) fn mark_message(&self, bot: &str, reply: bool) {
         let _files = self.files.lock().unwrap();
         let path = state_path();
         let Ok(mut state) = State::load(&path) else {
@@ -472,12 +631,6 @@ impl Crewdy {
         let _ = state.save(&path);
     }
 
-    fn remember_prompt(&self, bot: &str, prompt: &str) {
-        self.history.lock().unwrap().add_prompt(bot, prompt);
-        self.mark_message(bot, false);
-        self.changed();
-    }
-
     fn speak_as(&self, bot: Option<&Bot>, text: &str) -> std::io::Result<()> {
         let settings = settings::load();
         let spoken: String = text.chars().take(SPOKEN_TEXT_LIMIT).collect();
@@ -489,47 +642,35 @@ impl Crewdy {
         )
     }
 
-    /// Saves a reply, shows it, and reads it aloud.
-    fn answered(&self, bot: &str, reply: Reply) {
-        self.history
-            .lock()
-            .unwrap()
-            .add_answer(bot, &reply.text, reply.choices);
-        self.mark_message(bot, true);
-        self.show(REPLY, format!("{}: {}", bot_name(bot), reply.text));
-        self.show(STATUS, idle_status(self.listening()));
-        if settings::load().speak_replies {
-            let state = State::load(&state_path()).unwrap_or_default();
-            if let Err(error) = self.speak_as(state.bot(bot), &reply.text) {
-                self.show(STATUS, error.to_string());
-            }
+    /// Reads a line aloud, when the person wants that.
+    pub(crate) fn say(&self, bot: Option<&Bot>, text: &str) {
+        if settings::load().speak_replies
+            && let Err(error) = self.speak_as(bot, text)
+        {
+            self.show(STATUS, error.to_string());
         }
     }
 
-    /// Sends a prompt to the bot's harness. The answer comes on another thread, so the caller does not wait for it.
-    fn deliver(&'static self, bot: String, text: String) -> Result<()> {
-        let (name, harness, count) = {
+    pub(crate) fn show_idle(&self) {
+        self.show(STATUS, idle_status(self.listening()));
+    }
+
+    /// Puts a prompt of the person in the bot's queue. The answer comes on another thread, so the caller does not wait.
+    fn deliver(&'static self, bot: &str, text: &str) -> Result<()> {
+        let count = {
             let _files = self.files.lock().unwrap();
             let path = state_path();
             let mut state = State::load(&path)?;
-            let found = state.bot(&bot).ok_or("This bot is not in your crew")?;
-            let (name, harness) = (found.name.clone(), found.harness.clone());
-            let harness = harness::find(&harness).ok_or_else(|| format!("Crewdy has no harness {harness}"))?;
+            state.bot(bot).ok_or("This bot is not in your crew")?;
             let count = state.record_send();
             state.save(&path)?;
-            (name, harness, count)
+            count
         };
+        self.mark_message(bot, false);
+        self.show(PROMPT, format!("{}: {text}", self.name_of(bot)));
         self.show(WEEK, week_line(count));
         self.host.play(Sound::Sent);
-        self.show(STATUS, format!("Waiting for {name}"));
-        thread::spawn(move || match harness.ask(&name, &text) {
-            Ok(reply) => self.answered(&bot, reply),
-            Err(error) => {
-                self.host.play(Sound::Refused);
-                self.show(STATUS, format!("{name}: {error}"));
-            }
-        });
-        Ok(())
+        self.queue_prompt(bot, bot, text, Lane::Person, "user").map(drop)
     }
 
     /// A prompt typed in the chat, or a choice clicked in it. It goes the same way as a spoken prompt.
@@ -541,16 +682,7 @@ impl Crewdy {
         if text.chars().count() > TYPED_LIMIT {
             return Err(format!("Use {TYPED_LIMIT} characters or fewer").into());
         }
-        if State::load(&state_path())
-            .ok()
-            .and_then(|state| state.bot(&bot).cloned())
-            .is_none()
-        {
-            return Err("This bot is not in your crew".into());
-        }
-        self.remember_prompt(&bot, &text);
-        self.show(PROMPT, format!("{}: {text}", bot_name(&bot)));
-        self.deliver(bot, text)
+        self.deliver(&bot, &text)
             .inspect_err(|_| self.host.play(Sound::Refused))
     }
 
@@ -660,8 +792,6 @@ impl Crewdy {
                 if self.task.swap(false, Ordering::Relaxed) && !text.is_empty() {
                     text = format!("{TASK_PROMPT}{text}");
                 }
-                self.remember_prompt(&bot, &text);
-                self.show(PROMPT, format!("{name}: {text}"));
                 let refused = if voice < VOICE_MATCH {
                     Some(format!("Voice not matched ({voice:.2})"))
                 } else if text.is_empty() {
@@ -673,10 +803,11 @@ impl Crewdy {
                 };
                 if let Some(reason) = refused {
                     self.host.play(Sound::Refused);
+                    self.show(PROMPT, format!("{name}: {text}"));
                     self.show(STATUS, reason);
                     return;
                 }
-                if let Err(error) = self.deliver(bot, text) {
+                if let Err(error) = self.deliver(&bot, &text) {
                     self.host.play(Sound::Refused);
                     self.show(STATUS, error.to_string());
                 }
@@ -806,8 +937,18 @@ mod tests {
         let mut state = State::default();
         let id = state.add_bot("Nova", harness::DEFAULT).unwrap();
         let view = bot_view(&state, state.bot(&id).unwrap());
-        assert_eq!((view.harness_name.as_str(), view.has_word), ("No agent yet", false));
+        assert_eq!((view.harness_name.as_str(), view.has_word), ("Test agent", false));
         assert_eq!(view.name_problem, None);
+    }
+
+    #[test]
+    fn an_approval_shows_before_the_work_and_an_interrupt_stays() {
+        let stopped = Exchange { status: "interrupted".into(), ..Exchange::default() };
+        assert_eq!(bot_state(true, 1, None), "waiting");
+        assert_eq!(bot_state(true, 0, Some(&stopped)), "working");
+        assert_eq!(bot_state(false, 0, Some(&stopped)), "interrupted");
+        assert_eq!(bot_state(false, 0, None), "idle");
+        assert_eq!(file_name("../No va", ".md"), "Crewdy No va.md");
     }
 
     #[test]

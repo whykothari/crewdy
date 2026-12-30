@@ -4,7 +4,8 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rodio::DeviceSinkBuilder;
 use rodio::buffer::SamplesBuffer;
 use std::num::NonZero;
-use std::process::{Child, Command};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
@@ -141,6 +142,28 @@ fn parse_voices(list: &str) -> Vec<String> {
     voices.sort();
     voices.dedup();
     voices
+}
+
+/// Shows a system notification. The text goes in as an argument, so no text can run as a script.
+pub fn notify(title: &str, text: &str) {
+    let mut command = if cfg!(target_os = "macos") {
+        let mut command = Command::new("/usr/bin/osascript");
+        command.args(["-e", "on run {title, body}", "-e", "display notification body with title title", "-e", "end run"]);
+        command
+    } else {
+        let mut command = Command::new("notify-send");
+        command.arg("--");
+        command
+    };
+    match command.args([title, text]).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        Ok(mut child) => drop(thread::spawn(move || child.wait())),
+        Err(error) => eprintln!("notification: {error}"),
+    }
+}
+
+/// The Downloads folder of the person.
+pub fn downloads() -> PathBuf {
+    std::env::home_dir().unwrap_or_default().join("Downloads")
 }
 
 pub fn open(url: &str) -> std::io::Result<()> {

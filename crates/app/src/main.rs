@@ -6,7 +6,7 @@ use crewdy_core::api::{self, Crewdy, Host, STATUS};
 use crewdy_core::platform::{self, Sound};
 use crewdy_core::speech::Engine;
 use crewdy_core::state::State;
-use crewdy_core::{DATA_DIR_VAR, Result, models_dir, settings, state_path};
+use crewdy_core::{DATA_DIR_VAR, Result, data_dir, models_dir, settings, state_path};
 use crewdy_protocol::{LINES, MENU, Settings};
 use crewdy_server::{Events, Options};
 use serde_json::{Value, json};
@@ -128,6 +128,14 @@ impl Host for TestHost {
         vec!["Daniel".into(), "Samantha".into()]
     }
 
+    fn notify(&self, title: &str, text: &str) {
+        eprintln!("notification: {title}: {text}");
+    }
+
+    fn export_folder(&self) -> PathBuf {
+        data_dir().join("exports")
+    }
+
     fn open(&self, url: &str) -> std::io::Result<()> {
         eprintln!("open: {url}");
         Ok(())
@@ -198,7 +206,7 @@ fn serve(args: &[String]) -> Result<()> {
     unsafe { std::env::set_var(DATA_DIR_VAR, &data) };
     let events = Events::default();
     let host = TestHost { events: events.clone(), clipboard: Mutex::default() };
-    let crewdy = Crewdy::start(Box::new(host));
+    let crewdy = Crewdy::start(Box::new(host))?;
     // Test mode has no microphone, so wake names start paused, in the settings file of the temp folder too.
     let paused = Settings { listening: false, ..settings::load() };
     settings::save(&paused)?;
@@ -322,7 +330,8 @@ fn start(app: &mut tauri::App) -> Result<()> {
     let handle = app.handle().clone();
     let events = Events::default();
     let host = AppHost { app: handle.clone(), events: events.clone() };
-    let crewdy = Crewdy::start(Box::new(host));
+    let crewdy = Crewdy::start(Box::new(host))?;
+    handle.manage(crewdy);
     // CREWDY_LOG=1 writes each request to stderr, to debug the app from a terminal.
     let log = std::env::var_os("CREWDY_LOG").is_some();
     let server = crewdy_server::start(crewdy, events.clone(), Options { port: 0, site: None, log })?;
@@ -381,11 +390,15 @@ fn run_app() -> Result<()> {
             }
         })
         .build(tauri::generate_context!())?;
-    app.run(|_app, _event| {
-        #[cfg(target_os = "macos")]
-        if let RunEvent::Reopen { .. } = _event {
-            show_window(_app);
+    app.run(|app, event| match event {
+        RunEvent::Exit => {
+            if let Some(crewdy) = app.try_state::<&'static Crewdy>() {
+                crewdy.stop_all();
+            }
         }
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => show_window(app),
+        _ => {}
     });
     Ok(())
 }

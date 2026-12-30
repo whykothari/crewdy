@@ -16,24 +16,142 @@ pub const MENU: &str = "menu";
 /// The number of status lines in `View::lines`.
 pub const LINES: usize = 4;
 
+/// The backend sends this event with a `Stream` while a bot writes its reply.
+pub const STREAM: &str = "stream";
+/// The backend sends this event with a `Notice` when a bot needs the person or speaks first.
+pub const NOTICE: &str = "notice";
+
 /// One prompt and its answer.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Exchange {
+    pub id: i64,
+    /// The bot that answers.
+    pub bot: String,
     pub time: u64,
     pub prompt: String,
     pub answer: String,
-    #[serde(default)]
     pub choices: Vec<String>,
     /// When the answer came. The chat shows how long the bot took.
-    #[serde(default)]
     pub answered: u64,
+    /// "queued", "working", "waiting" (for an approval), "paused", "done", "failed", "interrupted", or "note".
+    /// A note is a line from Crewdy, such as "Switched to Codex", and its text is in `answer`.
+    pub status: String,
+    /// Why the turn failed, or what stopped it.
+    pub error: String,
+    /// Who sent the prompt: "user", or "bot" when the bot speaks first.
+    pub origin: String,
+    /// The name of the harness that answered.
+    pub harness: String,
+    pub model: String,
+    /// The tokens that the agent reports for this turn, or none.
+    pub tokens: Option<Tokens>,
+    pub calls: Vec<ToolCall>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Tokens {
+    pub input: u64,
+    pub output: u64,
+}
+
+/// One tool that a bot used in a turn. The chat shows it as a card, closed by default.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub input: String,
+    pub output: String,
+    /// "running", "done", "failed", or "refused".
+    pub status: String,
+    /// Who approved or refused it: "you", "rule", "sandbox", "agent review", "read tool", or "no answer".
+    pub who: String,
+}
+
+/// The text of a reply so far.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Stream {
+    pub chat: String,
+    pub id: i64,
+    pub text: String,
+}
+
+/// One message that a search found.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Hit {
+    pub id: i64,
+    pub chat: String,
+    pub bot: String,
+    pub time: u64,
+    /// The words around the text that the person searched for.
+    pub line: String,
+}
+
+/// A line for the person. The window shows it as a toast, and as a system notification when it is not in front.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Notice {
+    pub chat: String,
+    pub title: String,
+    pub text: String,
+    /// "info", "notice", or "urgent".
+    pub level: String,
 }
 
 /// A harness that a bot can run on, such as Claude Code.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Harness {
     pub id: String,
     pub name: String,
+    /// "ready", "missing", "signed_out", or "unknown" while the first check runs.
+    pub status: String,
+    /// What to do when the status is not ready.
+    pub fix: String,
+    pub version: String,
+}
+
+/// An action that waits for the person.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Approval {
+    pub id: String,
+    pub chat: String,
+    pub bot: String,
+    pub exchange: i64,
+    pub tool: String,
+    /// One plain line, such as "Run a command".
+    pub title: String,
+    /// The exact input, after secrets are masked.
+    pub detail: String,
+    /// "delete", "message", "money", or "password". These need a click each time and cannot get a rule.
+    pub sensitive: Option<String>,
+    pub created: u64,
+    pub expires: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Rule {
+    pub id: i64,
+    pub bot: String,
+    pub tool: String,
+    /// "allow", "ask", or "never".
+    pub level: String,
+    pub created: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AuditRow {
+    pub id: i64,
+    pub time: u64,
+    pub bot: String,
+    pub tool: String,
+    /// "decision" or "result".
+    pub kind: String,
+    pub input: String,
+    pub result: String,
+    /// The same names as in `ToolCall::who`.
+    pub who: String,
 }
 
 /// One bot, as the sidebar and the chat show it.
@@ -58,12 +176,17 @@ pub struct BotView {
     pub pinned: bool,
     pub hidden: bool,
     pub unread: bool,
+    pub role: String,
+    /// "working", "waiting", "interrupted", or "idle".
+    pub state: String,
+    /// Approvals that wait for the person.
+    pub needs: usize,
 }
 
 /// Everything that the window shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct View {
-    /// The ID of the bot on screen, or empty when there are no bots.
+    /// The ID of the bot on screen, or empty when there are none.
     pub page: String,
     /// In sidebar order: the primary bot, then pinned bots, then the others.
     pub bots: Vec<BotView>,
@@ -74,10 +197,17 @@ pub struct View {
     pub voice: bool,
     /// Status, last prompt, last reply, and prompts this week.
     pub lines: [String; LINES],
-    /// The exchanges of each bot by bot ID, oldest first.
+    /// The exchanges of each chat by its ID, oldest first. The open chat has its newest ones, up to `PAGE_SIZE`.
+    /// Each other chat has only its last one. `history_page` reads older ones.
     pub history: HashMap<String, Vec<Exchange>>,
     pub listening: bool,
+    pub approvals: Vec<Approval>,
+    /// Approvals that wait for the person, in all chats.
+    pub needs: usize,
 }
+
+/// The newest exchanges of the open chat in a `View`, and the size of one `history_page`.
+pub const PAGE_SIZE: usize = 100;
 
 /// App settings that are not about one bot.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -93,6 +223,9 @@ pub struct Settings {
     pub speak_replies: bool,
     pub listening: bool,
     pub wake_sound: bool,
+    pub audit_days: u32,
+    /// 0 keeps the history until the person deletes it.
+    pub history_days: u32,
 }
 
 impl Default for Settings {
@@ -106,6 +239,8 @@ impl Default for Settings {
             speak_replies: true,
             listening: true,
             wake_sound: true,
+            audit_days: 90,
+            history_days: 0,
         }
     }
 }
