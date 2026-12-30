@@ -18,11 +18,14 @@ const pictureUrl = (now) => (now.picture ? `data:image/jpeg;base64,${now.picture
 const computer = { bot: "", now: null, asking: false, used: false };
 
 const computerBox = () => document.querySelector('#profile [data-group="computer"]');
+// The classes that hide the details. A question about the layout, such as offsetParent, would draw the page each second.
+const HIDES_DETAILS = ["no-details", "details-auto", "no-bot"];
 
 // Asks the core only while the person can see it. The picture costs the most, so a closed group does not ask for one.
 async function lookAtComputer() {
   const box = computerBox();
-  if (computer.asking || !box?.offsetParent || document.hidden || steering.dialog?.open) return;
+  const hidden = document.hidden || HIDES_DETAILS.some((name) => document.body.classList.contains(name));
+  if (computer.asking || !box || hidden || steering.dialog?.open) return;
   const { bot } = computer;
   computer.asking = true;
   let now = null;
