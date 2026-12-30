@@ -7,6 +7,7 @@ use rodio::buffer::SamplesBuffer;
 use std::collections::VecDeque;
 use std::num::NonZero;
 use std::ffi::{OsStr, OsString};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -268,7 +269,7 @@ pub fn screen_locked() -> bool {
     let (program, args, locked) = if cfg!(target_os = "macos") {
         ("/usr/sbin/ioreg", ["-n", "Root", "-d1", "-a"].as_slice(), "<key>IOConsoleLocked</key><true/>")
     } else {
-        ("loginctl", ["show-session", "self", "-p", "LockedHint"].as_slice(), "LockedHint=yes")
+        ("loginctl", ["show-session", "auto", "-p", "LockedHint"].as_slice(), "LockedHint=yes")
     };
     let Ok(output) = command(program).args(args).stderr(Stdio::null()).output() else {
         return false;
@@ -316,6 +317,17 @@ fn picked(ok: bool, path: &str, error: &str) -> crate::Result<Option<String>> {
         _ if cfg!(target_os = "macos") && !error.contains("(-128)") => Err(format!("The folder window did not open. {}", error.trim()).into()),
         _ => Ok(None),
     }
+}
+
+/// Makes this Crewdy the only one on its data folder. None when another one runs: it hears this and shows its window.
+/// Each start after this one connects to the listener.
+pub fn claim(socket: &Path) -> std::io::Result<Option<UnixListener>> {
+    if UnixStream::connect(socket).is_ok() {
+        return Ok(None);
+    }
+    // A Crewdy that ended leaves its file, and no one answers there.
+    let _ = std::fs::remove_file(socket);
+    UnixListener::bind(socket).map(Some)
 }
 
 /// Starts Crewdy when the person logs in: a LaunchAgent on macOS, an autostart entry on Linux.
@@ -435,6 +447,17 @@ mod tests {
         let found = without_mount(Path::new("/tmp/.mount_a"), vars.iter().map(|(name, value)| (name.into(), value.into())));
         let wanted = [("PATH", Some("/usr/bin:/bin")), ("LD_LIBRARY_PATH", None), ("PYTHONHOME", None), ("APPDIR", None)];
         assert_eq!(found, wanted.map(|(name, value)| (name.into(), value.map(OsString::from))));
+    }
+
+    #[test]
+    fn a_second_start_reaches_the_first_one() {
+        let socket = std::env::temp_dir().join(format!("crewdy-{}.sock", std::process::id()));
+        let first = claim(&socket).unwrap().unwrap();
+        assert!(claim(&socket).unwrap().is_none());
+        assert!(first.accept().is_ok());
+        drop(first);
+        assert!(claim(&socket).unwrap().is_some());
+        std::fs::remove_file(&socket).unwrap();
     }
 
     #[test]
