@@ -622,7 +622,10 @@ impl Crewdy {
                 Ok(json!(self.apply_import(&from, &bots, &agent)?))
             }
             "share_preview" => Ok(serde_json::to_value(self.share_preview(&arg::<String>(args, "chat")?)?)?),
-            "share_chat" => self.share_chat(&arg::<String>(args, "chat")?, &arg::<Vec<i64>>(args, "turns")?, arg(args, "tools")?),
+            "share_chat" => {
+                let (turns, hide): (Vec<i64>, Option<Vec<String>>) = (arg(args, "turns")?, arg(args, "hide")?);
+                self.share_chat(&arg::<String>(args, "chat")?, &turns, arg(args, "tools")?, &hide.unwrap_or_default())
+            }
             "build_report" => Ok(serde_json::to_value(self.build_report(&arg::<String>(args, "error")?, &arg::<String>(args, "steps")?)?)?),
             "send_report" => self.send_report(&arg(args, "report")?).and_then(|()| done()),
             "forget_crash" => self.forget_crash().and_then(|()| done()),
@@ -1150,15 +1153,16 @@ impl Crewdy {
     }
 
     /// Saves the settings and puts each one in force at once.
-    pub fn set_settings(&'static self, settings: Settings) -> Result<()> {
-        if settings.voice.as_ref().is_some_and(|v| !self.voices().contains(v)) {
+    pub fn set_settings(&'static self, wanted: Settings) -> Result<()> {
+        if wanted.voice.as_ref().is_some_and(|v| !self.voices().contains(v)) {
             return Err("This voice is not on this computer".into());
         }
-        let old = {
+        let (old, settings) = {
             let _files = self.files.lock().unwrap();
             let old = settings::load();
+            let settings = settings::from_window(wanted, &old);
             settings::save(&settings)?;
-            old
+            (old, settings)
         };
         if old.launch_at_login != settings.launch_at_login {
             self.host.set_launch_at_login(settings.launch_at_login)?;
