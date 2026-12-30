@@ -256,13 +256,17 @@ async function loadUsage() {
   if (settingsShows("Usage")) renderSettings();
 }
 
+function partBar(role, label, part, words) {
+  const bar = element("div", { className: "usage-bar", role, ariaLabel: label, ariaValueMin: "0", ariaValueMax: "100", ariaValueNow: String(Math.round(part)), ariaValueText: words }, element("span"));
+  bar.firstChild.style.width = `${part}%`;
+  return bar;
+}
+
 function limitLine(agent, { name, used, resets }) {
   const part = Math.min(100, Math.max(0, used));
   const words = part >= 100 ? "Used up" : `${Math.round(part)}% used`;
-  const bar = element("div", { className: "usage-bar", role: "meter", ariaLabel: `${agent}, ${name}`, ariaValueMin: "0", ariaValueMax: "100", ariaValueNow: String(Math.round(part)), ariaValueText: words }, element("span"));
-  bar.firstChild.style.width = `${part}%`;
   return element("div", { className: `usage-limit${part >= NEARLY_USED ? " is-high" : ""}` },
-    element("p", {}, element("span", {}, name), element("span", { className: "usage-used" }, words)), bar,
+    element("p", {}, element("span", {}, name), element("span", { className: "usage-used" }, words)), partBar("meter", `${agent}, ${name}`, part, words),
     resets ? element("p", { className: "muted" }, `Starts again ${timeLabel(resets)}`) : "");
 }
 
@@ -300,7 +304,7 @@ function usageSection() {
 }
 
 // Setup Checklist: each line comes from a real check of the core.
-const checks = { list: null, running: false, error: "" };
+const checks = { list: null, running: false, error: "", fetch: "null" };
 const CHECK_GROUPS = [["needs", "Needs setup", "alert"], ["unchecked", "Not checked", "clock"], ["optional", "Optional", "clock"], ["ready", "Ready", "check"]];
 
 async function runChecks() {
@@ -328,9 +332,32 @@ function fixFor({ id, status, fix }) {
   if (kind === "app" && apps) return ["Open the app", leave(() => openSettings(apps))];
   const command = fix.match(/^Run (.+?) in (?:a terminal|the Crewdy folder)/)?.[1];
   if (command) return ["Copy the command", () => copyText(command).then((copied) => copied && toast(`Copied: ${command}`))];
+  if (id === "models") return [view.models_fetch?.problem ? "Try again" : "Get the speech models", () => invoke("fetch_models", {}).then(refresh).catch((error) => toast(String(error)))];
   if (id === "microphone" && MAC) return ["Open settings", () => invoke("open_link", { name: "microphone" }).catch((error) => toast(String(error)))];
   const site = fix.match(/ from ([a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/[a-z0-9-]+)*)/)?.[1];
   return site ? ["Open the page", () => MARKDOWN_ACTIONS.open(`https://${site}`)] : null;
+}
+
+const megabytes = (bytes) => Math.round(bytes / 1_000_000);
+
+// The speech models while they come to this computer, or why they did not.
+function fetchLine(check, sign) {
+  const { done, total, problem } = view.models_fetch;
+  if (problem) return checkLine({ ...check, detail: problem, fix: "" }, sign);
+  const part = total ? Math.min(100, (done / total) * 100) : 0;
+  const words = total ? `${megabytes(done)} of ${megabytes(total)} MB` : "Starting…";
+  return element("li", { className: `check is-${check.status}` }, icon(sign),
+    element("span", { className: "text" }, element("p", { className: "check-name" }, check.name), partBar("progressbar", check.name, part, words), element("p", { className: "muted" }, words)));
+}
+
+// The download goes on when the sheet closes. At its end the checks run again.
+function renderFetch() {
+  if (!document.getElementById("setup").open) return;
+  const now = JSON.stringify(view.models_fetch ?? null);
+  if (now === checks.fetch) return;
+  const ended = now === "null";
+  checks.fetch = now;
+  if (ended) runChecks(); else renderSetup();
 }
 
 function checkLine(check, sign) {
@@ -354,7 +381,7 @@ function renderSetup() {
   const shown = checks.list ? CHECK_GROUPS.map(([status, title, sign]) => [title, sign, list.filter((check) => check.status === status)]).filter(([, , items]) => items.length) : [];
   keepFocus(box, () => box.replaceChildren(...shown.map(([title, sign, items]) => element("section", { ariaLabel: title },
     element("p", { className: "check-head" }, title, element("span", { className: "muted" }, String(items.length))),
-    element("ul", { className: "card checks" }, ...items.map((check) => checkLine(check, sign)))))));
+    element("ul", { className: "card checks" }, ...items.map((check) => (check.id === "models" && check.status !== "ready" && view.models_fetch ? fetchLine : checkLine)(check, sign)))))));
 }
 
 function openSetup() {

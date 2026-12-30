@@ -179,6 +179,27 @@ await test("the Setup Checklist counts what is left, and each fix button does it
   assert.equal(await page.isVisible("#setup"), false);
 });
 
+await test("the checklist gets the speech models and shows how far it is", async (page) => {
+  await page.evaluate(() => { Object.assign(mockChecks[4], { status: "needs", detail: "Crewdy cannot hear wake names without them" }); });
+  await page.click("#corner");
+  await page.hover("#support-item");
+  await page.click("#support-menu >> text=Setup Checklist");
+  await page.click("[aria-label='Get the speech models: Speech models']");
+  await page.waitForSelector(".check >> text=Starting…");
+  const come = (fetch) => page.evaluate((next) => { mockState().models_fetch = next; mockEmit("changed"); }, fetch);
+  await come({ done: 124000000, total: 310000000, problem: "" });
+  await page.waitForSelector(".check >> text=124 of 310 MB");
+  assert.equal(await page.getAttribute("#setup [role=progressbar]", "aria-valuenow"), "40");
+  await shot(page, "setup-fetch");
+  await come({ done: 0, total: 0, problem: "The download stopped" });
+  await page.waitForSelector(".check >> text=The download stopped");
+  await page.click("[aria-label='Try again: Speech models']");
+  await page.waitForSelector(".check >> text=Starting…");
+  await page.evaluate(() => { mockChecks[4].status = "ready"; });
+  await come(null);
+  await page.waitForSelector(".check.is-ready >> text=Speech models");
+});
+
 await test("the welcome page leads to the checklist, which starts with the first bot", async (page) => {
   await page.evaluate(() => { const state = mockState(); state.bots = []; state.page = ""; mockChecks.splice(5); mockEmit("changed"); });
   await page.click("text=Check Your Setup");

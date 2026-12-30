@@ -2918,6 +2918,7 @@ function renderListenPill() {
 function redraw() {
   renderListenPill();
   renderTalk();
+  renderFetch();
   const assistant = currentChat();
   renderSidebar();
   renderNeedsBar();

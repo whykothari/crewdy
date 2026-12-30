@@ -57,5 +57,6 @@ Object.assign(commands, {
   pick_folder: () => window.mockFolder ?? null,
   usage: async () => { await wait(20); return structuredClone(plans); },
   run_checks: async () => { await wait(20); return structuredClone(checkLines); },
+  fetch_models: () => { views.models_fetch = { done: 0, total: 0, problem: "" }; },
   stop_speaking: () => { views.speaking = null; },
 });
