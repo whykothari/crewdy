@@ -112,6 +112,10 @@ pub trait Host: Send + Sync {
     fn open(&self, url: &str) -> std::io::Result<()> {
         platform::open(url)
     }
+    /// Shows the folder window of the system. None when the person cancels it.
+    fn pick_folder(&self) -> Result<Option<String>> {
+        platform::pick_folder()
+    }
     fn set_launch_at_login(&self, on: bool) -> std::io::Result<()> {
         platform::set_launch_at_login(on)
     }
@@ -150,6 +154,8 @@ pub struct Crewdy {
     pub(crate) spoken: Mutex<Vec<Instant>>,
     /// What bots said aloud, so an answer with no wake name goes to the right chat.
     pub(crate) talks: Mutex<Talks>,
+    /// The chat that can be answered now with no wake name.
+    answering: Mutex<Option<String>>,
 }
 
 pub fn listen_label(listening: bool) -> &'static str {
@@ -309,6 +315,7 @@ impl Crewdy {
             task: AtomicBool::new(false),
             spoken: Mutex::default(),
             talks: Mutex::default(),
+            answering: Mutex::default(),
         }));
         if interrupted > 0 {
             crewdy.host.notify("Crewdy", "A bot was interrupted. Open its chat to try again.");
@@ -579,15 +586,24 @@ impl Crewdy {
             }
             "open_link" => {
                 let name: String = arg(args, "name")?;
+                if name == "microphone" {
+                    self.host.open(platform::MICROPHONE_PAGE.ok_or("Look for the sound input in your system settings")?)?;
+                    return done();
+                }
                 let (_, url) = LINKS.iter().find(|(n, _)| *n == name).ok_or("Crewdy has no such link")?;
                 self.host.open(url)?;
                 done()
             }
             "open_url" => self.open_url(&arg::<String>(args, "url")?).and_then(|()| done()),
+            "pick_folder" => Ok(json!(self.host.pick_folder()?)),
             "copy_text" => self.host.copy(arg(args, "text")?).and_then(|()| done()),
             "speak_text" => {
                 let (bot, text): (String, String) = (arg(args, "bot")?, arg(args, "text")?);
                 let state = State::load(&state_path())?;
+                if state.bot(&bot).is_some() {
+                    // The window shows who speaks. No answer comes to a line that the person chose to hear.
+                    self.talks.lock().unwrap().add(Talk { chat: bot.clone(), text: spoken_text(&text), approval: None, open: false });
+                }
                 self.speak_as(state.bot(&bot), &text)?;
                 done()
             }
@@ -731,6 +747,7 @@ impl Crewdy {
             history,
             listening: self.listening(),
             speaking: self.speaks_in(),
+            answering: self.answering.lock().unwrap().clone().filter(|_| self.listening()),
             crashed: bugs::crashed(),
             needs: needs.len(),
             approvals,
@@ -1046,10 +1063,20 @@ impl Crewdy {
         if !settings::load().speak_replies {
             return;
         }
-        let talk = Talk { chat: chat.into(), text: spoken_text(text), approval: approval.map(Into::into) };
+        let talk = Talk { chat: chat.into(), text: spoken_text(text), approval: approval.map(Into::into), open: true };
         self.talks.lock().unwrap().add(talk);
         if let Err(error) = self.speak_as(Some(bot), text) {
             self.show(STATUS, error.to_string());
+        }
+    }
+
+    /// Remembers which chat can be answered now, and tells the window when it changes.
+    pub(crate) fn set_answering(&self, chat: Option<&str>) {
+        let mut now = self.answering.lock().unwrap();
+        if now.as_deref() != chat {
+            *now = chat.map(Into::into);
+            drop(now);
+            self.changed();
         }
     }
 
@@ -1330,6 +1357,7 @@ impl Crewdy {
                     let name = self.name_of(&id);
                     platform::hush();
                     answer = None;
+                    self.set_answering(None);
                     listener.start(&state::word(&name), 0.0);
                     self.show(STATUS, format!("Listening for {name}"));
                 }
@@ -1347,6 +1375,7 @@ impl Crewdy {
                 if let Some(event) = listener.push(&samples)? {
                     if matches!(event, Event::Woke(_)) {
                         (talk, answer) = (Conversation::default(), None);
+                        self.set_answering(None);
                     }
                     self.handle(event, answer.as_ref());
                 }

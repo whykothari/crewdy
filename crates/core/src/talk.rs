@@ -32,6 +32,8 @@ pub struct Talk {
     pub text: String,
     /// The approval that the line asks for.
     pub approval: Option<String>,
+    /// The person can answer it with no wake name. A message that they let Crewdy read again takes no answer.
+    pub open: bool,
 }
 
 /// The last lines that bots said, newest last.
@@ -193,9 +195,10 @@ impl Crewdy {
     pub(crate) fn follow(&self, talk: &mut Conversation, listener: &mut Listener, samples: &[f32], rate: i32) -> Next {
         let settings = settings::load();
         let window = Duration::from_secs(settings.follow_up_seconds.into());
-        let speaking = platform::now_speaking().map(|text| self.talks.lock().unwrap().find(&text).cloned());
+        let speaking = platform::now_speaking().map(|text| self.talks.lock().unwrap().find(&text).filter(|talk| talk.open).cloned());
         let was_open = talk.is_open();
         if speaking.is_none() && !was_open && talk.ended.is_none() && talk.line.is_none() {
+            self.set_answering(None);
             return Next::Listen;
         }
         let sound = (level(samples), listener.hears_speech(samples), samples.len() as f32 / rate as f32);
@@ -204,19 +207,23 @@ impl Crewdy {
             // The person can cut in, so the last moment stays while Crewdy speaks.
             listener.forget(if talk.ended.is_none() { LEAD_SECONDS } else { 0.0 });
         }
+        let closes = !matches!(next, Next::Start(_)) && talk.closes(window, Instant::now());
+        let open = talk.line.as_ref().filter(|_| talk.is_open() && !window.is_zero());
+        self.set_answering(open.map(|line| line.chat.as_str()));
         match &next {
             Next::Start(line) => {
                 platform::hush();
                 listener.start(&state::word(&self.name_of(&line.chat)), LEAD_SECONDS);
                 self.show(STATUS, format!("Listening for {}", self.name_of(&line.chat)));
             }
-            _ if talk.closes(window, Instant::now()) => {
+            _ if closes => {
                 self.host.play(Sound::Closed);
                 self.show_idle();
             }
-            _ if talk.is_open() && !was_open && !window.is_zero() => {
-                let name = talk.line.as_ref().map(|line| self.name_of(&line.chat)).unwrap_or_default();
-                self.show(STATUS, format!("{name} listens for your answer"));
+            _ if !was_open => {
+                if let Some(line) = open {
+                    self.show(STATUS, format!("{} listens for your answer", self.name_of(&line.chat)));
+                }
             }
             _ => {}
         }
@@ -232,7 +239,7 @@ mod tests {
     const WINDOW: Duration = Duration::from_secs(8);
 
     fn line() -> Talk {
-        Talk { chat: "b1".into(), text: "Hi".into(), approval: None }
+        Talk { chat: "b1".into(), text: "Hi".into(), approval: None, open: true }
     }
 
     /// Plays levels in steps of 20 ms, and returns the seconds until the person cuts in.
@@ -312,7 +319,7 @@ mod tests {
     fn a_line_finds_its_chat_and_old_lines_go() {
         let mut talks = Talks::default();
         for chat in 0..10 {
-            talks.add(Talk { chat: format!("b{chat}"), text: format!("line {}", chat % 9), approval: None });
+            talks.add(Talk { chat: format!("b{chat}"), text: format!("line {}", chat % 9), approval: None, open: true });
         }
         assert_eq!(talks.find("line 0").unwrap().chat, "b9");
         assert!(talks.find("line 1").is_none() && talks.0.len() == KEPT);

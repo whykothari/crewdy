@@ -604,6 +604,8 @@ pub struct View {
     pub listening: bool,
     /// The bot or chat that Crewdy reads aloud now.
     pub speaking: Option<String>,
+    /// The chat that can be answered now with no wake name, after its bot spoke.
+    pub answering: Option<String>,
     /// Crewdy stopped with an error the last time, and the person can report it.
     pub crashed: bool,
     pub approvals: Vec<Approval>,
