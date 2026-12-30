@@ -138,6 +138,8 @@ pub struct Crewdy {
     listening: AtomicBool,
     /// A bot whose next prompt the person starts with the microphone button, with no wake word.
     dictate: Mutex<Option<String>>,
+    /// Another screen, such as Tasks, covers the open chat.
+    covered: AtomicBool,
     /// The next spoken prompt is a task to learn, from Teach a task.
     task: AtomicBool,
     /// When bots spoke before the person asked, in the last hour.
@@ -291,6 +293,7 @@ impl Crewdy {
             rate: OnceLock::new(),
             listening: AtomicBool::new(settings.listening),
             dictate: Mutex::default(),
+            covered: AtomicBool::new(false),
             task: AtomicBool::new(false),
             spoken: Mutex::default(),
         }));
@@ -314,7 +317,11 @@ impl Crewdy {
     pub fn call(&'static self, cmd: &str, args: &Value) -> Result<Value> {
         match cmd {
             "view" => Ok(serde_json::to_value(self.view())?),
-            "open_page" => self.open_page(arg(args, "bot")?).and_then(|()| done()),
+            "open_page" => {
+                let page: Option<String> = arg(args, "bot")?;
+                self.covered.store(page.is_none(), Ordering::Relaxed);
+                page.map_or(Ok(()), |page| self.open_page(page)).and_then(|()| done())
+            }
             "save_chat" => Ok(json!(self.save_chat(&arg::<Chat>(args, "chat")?)?)),
             "archive_chat" => {
                 chats::set_archived(&self.db, &arg::<String>(args, "chat")?, arg(args, "archived")?)?;
@@ -606,8 +613,12 @@ impl Crewdy {
         let _files = self.files.lock().unwrap();
         let path = state_path();
         let mut state = State::load(&path)?;
+        let page = state.page.clone();
         change(&mut state)?;
         state.save(&path)?;
+        if state.page != page {
+            self.covered.store(false, Ordering::Relaxed);
+        }
         self.changed();
         Ok(())
     }
@@ -759,6 +770,7 @@ impl Crewdy {
         self.drop_jobs(|job| job.chat == chat, "You deleted this chat");
         // A turn that ends now would write in the chat again.
         self.wait_until(|| !self.queue.works_in(chat));
+        tasks::delete_in(&self.db, chat)?;
         history::remove(&self.db, chat)
     }
 
@@ -896,6 +908,11 @@ impl Crewdy {
         ))
     }
 
+    /// True when the person can see the open chat now.
+    pub(crate) fn sees_page(&self) -> bool {
+        !self.covered.load(Ordering::Relaxed) && self.host.page_in_view()
+    }
+
     /// A new message brings a hidden bot back to the sidebar. A reply off screen also marks the bot or the chat unread.
     pub(crate) fn mark_message(&self, bot: &str, reply: bool) {
         let _files = self.files.lock().unwrap();
@@ -903,7 +920,7 @@ impl Crewdy {
         let Ok(mut state) = State::load(&path) else {
             return;
         };
-        let on_page = state.page.as_deref() == Some(bot) && self.host.page_in_view();
+        let on_page = state.page.as_deref() == Some(bot) && self.sees_page();
         let Ok(changed) = state.bot_mut(bot) else {
             if reply && !on_page {
                 let _ = chats::set_unread(&self.db, bot, true);

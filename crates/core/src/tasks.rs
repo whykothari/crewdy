@@ -80,10 +80,10 @@ pub fn open(db: &Db, bot: Option<&str>) -> Result<Vec<Task>> {
     Ok(list(db)?.into_iter().filter(|task| task.state != "resolved" && bot.is_none_or(|bot| task.bot == bot)).collect())
 }
 
-/// The bot and the chat of each task that waits for the person's answer.
+/// The bot and the chat of each task that waits for the person: an answer, or another try.
 pub fn needs(db: &Db) -> Result<Vec<(String, String)>> {
     let conn = db.conn();
-    let mut query = conn.prepare("SELECT bot, chat FROM tasks WHERE state = 'needs_input'")?;
+    let mut query = conn.prepare("SELECT bot, chat FROM tasks WHERE state IN ('needs_input', 'failed')")?;
     Ok(query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -130,6 +130,12 @@ pub fn fail_open(db: &Db) -> Result<()> {
 
 pub fn delete_of(db: &Db, bot: &str) -> Result<()> {
     db.conn().execute("DELETE FROM tasks WHERE bot = ?", [bot])?;
+    Ok(())
+}
+
+/// The chat goes, so its tasks have nothing to open.
+pub fn delete_in(db: &Db, chat: &str) -> Result<()> {
+    db.conn().execute("DELETE FROM tasks WHERE chat = ?", [chat])?;
     Ok(())
 }
 

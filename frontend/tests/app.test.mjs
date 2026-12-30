@@ -193,6 +193,7 @@ await test("Add Bot adds a bot on the chosen agent, opens its page, then opens T
 
 await test("Add Bot shows a name error under the field and keeps the sheet open", async (page) => {
   await page.click("#side-add");
+  await page.click("#bot-menu >> text=New Bot…");
   await page.waitForSelector("#add-bot[open]");
   assert.equal(await page.isVisible("#add-error"), false);
   await page.click("#add-submit");
@@ -234,6 +235,7 @@ await test("the details panel lists the agents with their state, and a click cha
 await test("Add Bot picks the first agent that is ready", async (page) => {
   await page.evaluate(() => { const [claude, codex] = mockState().harnesses; claude.status = "missing"; codex.status = "ready"; });
   await page.click("#side-add");
+  await page.click("#bot-menu >> text=New Bot…");
   await page.waitForFunction(() => document.querySelector("#add-agents input:checked")?.value === "codex");
 });
 
@@ -261,7 +263,7 @@ await test("Settings saves each change and Cmd+comma opens it", async (page) => 
   assert.equal(await page.evaluate(() => calls.some(([cmd]) => cmd === "clear_history")), false);
   await page.click("text=Click Again to Clear");
   await page.waitForFunction(() => document.getElementById("settings-status").textContent === "Chats cleared");
-  assert.deepEqual(await page.$$eval("#settings-nav button", (n) => n.map((b) => b.textContent)), ["General", "Appearance", "Voice", "Listening", "Rules", "Activity log", "Privacy"]);
+  assert.deepEqual(await page.$$eval("#settings-nav button", (n) => n.map((b) => b.textContent)), ["General", "Appearance", "Voice", "Listening", "Notices", "Skills", "Rules", "Activity log", "Privacy"]);
   await page.click("#settings-done");
   assert.equal(await page.isVisible("#settings"), false);
 });
@@ -313,7 +315,7 @@ await test("the details panel shows status, agent, voice, and an Activity tab", 
 await test("Configure voice and Configure wake collapse and keep their state", async (page) => {
   await page.click("nav button:has-text('Grok')");
   await page.waitForFunction(() => document.querySelector(".who h1")?.textContent === "Grok");
-  assert.deepEqual(await page.$$eval(".group .group-title", (nodes) => nodes.map((node) => node.textContent)), ["Rules", "Configure voice", "Configure wake"]);
+  assert.deepEqual(await page.$$eval(".group .group-title", (nodes) => nodes.map((node) => node.textContent)), ["Rules", "Configure voice", "Configure notices", "Configure wake"]);
   assert.match(await page.textContent("[data-group=voice] summary"), /System voice, 1.0x/);
   assert.equal(await page.evaluate(() => document.querySelector("[data-group=voice]").open), false);
   assert.match(await page.textContent("[data-group=wake] summary"), /Not ready/);
@@ -844,7 +846,7 @@ await test("Cmd+K finds bots and commands by keyboard", async (page) => {
   await page.waitForFunction(() => document.getElementById("title").textContent.endsWith("Grok"));
   assert.ok(!(await page.isVisible("#palette")));
   await page.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
-  await page.keyboard.type("ks");
+  await page.keyboard.type("kbs");
   assert.equal(await page.textContent("#palette-list li[aria-selected=true] .label"), "Keyboard shortcuts");
   assert.ok(!(await page.textContent("#palette-list")).includes("Sync"));
   await page.keyboard.press("Escape");
@@ -871,14 +873,14 @@ await test("Crewdy ships the Inter font for Linux", async (page) => {
 await test("Rename suggests easy wake names, and a click on one opens Teach", async (page) => {
   await page.click("nav button:has-text('Grok')", { button: "right" });
   await page.click("#bot-menu >> text=Rename…");
-  await page.waitForSelector(".name-ideas .idea");
-  const ideas = await page.$$eval(".name-ideas .idea:not(.more)", (n) => n.map((x) => x.textContent));
+  await page.waitForSelector("#profile .name-ideas .idea");
+  const ideas = await page.$$eval("#profile .name-ideas .idea:not(.more)", (n) => n.map((x) => x.textContent));
   assert.equal(ideas.length, 4);
   assert.ok(ideas.every((name) => /^[A-Za-z]{2,20}$/.test(name) && !name.startsWith("No")));
-  await page.click(".name-ideas .more");
+  await page.click("#profile .name-ideas .more");
   assert.ok(await page.isVisible(".rename"));
-  const pick = await page.textContent(".name-ideas .idea:not(.more)");
-  await page.click(`.name-ideas .idea:has-text('${pick}')`);
+  const pick = await page.textContent("#profile .name-ideas .idea:not(.more)");
+  await page.click(`#profile .name-ideas .idea:has-text('${pick}')`);
   await page.waitForSelector("#teach[open]");
   assert.equal(await page.textContent("#teach-title"), `Rename to “${pick}”`);
 });
@@ -1208,7 +1210,7 @@ await test("Search finds messages in every chat, and a click opens the chat at t
 
 await test("the role and the instructions save when the person leaves the box, and a refresh keeps the typed text", async (page) => {
   const role = page.getByLabel("Role");
-  const instructions = page.getByLabel("Instructions");
+  const instructions = page.locator("#profile").getByLabel("Instructions");
   await page.waitForFunction(() => !document.querySelector(".profile-editor textarea").disabled);
   await role.fill("Travel planner");
   await instructions.click();
@@ -1367,6 +1369,7 @@ await test("the Mascot tab sets one of 16 colors with the keyboard, and removes 
 
 await test("a skipped wake name starts the interview once, and Skip ends it with no trace", async (page) => {
   await page.click("#side-add");
+  await page.click("#bot-menu >> text=New Bot…");
   await page.fill("#add-name", "Ziggy");
   await page.click("#add-submit");
   await page.waitForSelector("#teach[open]");
@@ -1502,7 +1505,7 @@ await test("a new routine saves its schedule, runs now, and shows its run here a
   await page.click("#routine >> text=Save");
   await page.waitForSelector(".item >> text=Morning plan");
   const [{ routine }] = await invoked(page, "save_routine");
-  assert.deepEqual(routine, { id: 0, bot: "NOVA", name: "Morning plan", instruction: "Read my calendar and list what needs me today", schedule: "30 7 * * mon-fri", on: true });
+  assert.deepEqual(routine, { id: 0, bot: "NOVA", name: "Morning plan", instruction: "Read my calendar and list what needs me today", schedule: "30 7 * * mon-fri", on: true, kind: "routine", url: "", level: "notice" });
   assert.match(await page.textContent(".item"), /Next run: (Today|Tomorrow)/);
   await page.click("[aria-label='Run Morning plan now']");
   await page.waitForSelector(".runs >> text=You started it");
@@ -1603,6 +1606,598 @@ const inTheDark = async (page) => {
 inTheDark.size = { width: 1180, height: 860 };
 inTheDark.scheme = "dark";
 await test("the new tabs fit a narrow panel, and every mascot color shows in the dark", inTheDark);
+
+// A crew with a third bot, one group, and one channel.
+const withChats = (page) => page.evaluate(() => {
+  const state = mockState();
+  state.bots.push({ ...state.bots[1], id: "REX", name: "Rex", color: "moss", role: "Finds flights and hotels" });
+  Object.assign(state.bots[1], { role: "Checks facts" });
+  window.trip = mockChat({ name: "Trip", purpose: "Plan the summer trip to Lisbon", bots: ["NOVA", "REX", "GROK"] });
+  window.taxes = mockChat({ kind: "channel", name: "Taxes", icon: "🧾", bots: ["GROK"] });
+});
+const openChat = async (page, name) => {
+  await page.click(`nav .row:has(.name:text-is("${name}"))`);
+  await page.waitForFunction((text) => document.getElementById("title").textContent.endsWith(text), name);
+};
+const focused = (page) => page.evaluate(() => { const { id, dataset, textContent } = document.activeElement; return id || dataset.key || textContent; });
+const navNames = (page) => page.$$eval("nav .name", (nodes) => nodes.map((node) => node.textContent));
+
+await test("the plus button makes a group: the sheet checks it, and the new chat opens", async (page) => {
+  await page.focus("#side-add");
+  await page.keyboard.press("Enter");
+  assert.deepEqual(await page.$$eval("#bot-menu [role=menuitem]", (n) => n.map((x) => x.textContent)), ["New Bot…", "New Group…", "New Channel…"]);
+  await page.keyboard.press("Escape");
+  assert.equal(await focused(page), "side-add", "Escape gives the focus back");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector("#chat-sheet[open]");
+  assert.equal(await focused(page), "chat-name");
+  const error = () => page.textContent("#chat-error");
+  await page.click("#chat-submit");
+  assert.equal(await error(), "Type a name");
+  await page.fill("#chat-name", "Nova");
+  await page.click("#chat-submit");
+  assert.equal(await error(), "Choose two bots or more");
+  assert.equal(await page.isVisible("#chat-lead"), false, "one bot or none has no lead to choose");
+  await page.check("#chat-bots .pick:has-text('Nova') input");
+  await page.check("#chat-bots .pick:has-text('Grok') input");
+  await page.fill("#chat-icon", "abc");
+  await page.click("#chat-submit");
+  assert.equal(await error(), "Use one emoji for the icon");
+  await page.click("[aria-label='Icon ✈️']");
+  await page.click("#chat-submit");
+  await page.waitForFunction(() => document.getElementById("chat-error").textContent === "A bot already uses the name Nova");
+  await page.fill("#chat-name", "Trip");
+  assert.equal(await page.isVisible("#chat-error"), false, "typing clears the error");
+  await page.fill("#chat-purpose", "Plan the summer trip");
+  await page.selectOption("#chat-lead select", { label: "Grok" });
+  await shot(page, "group-sheet");
+  await page.click("#chat-submit");
+  await page.waitForFunction(() => document.getElementById("title").textContent.endsWith("Trip"));
+  const saved = (await invoked(page, "save_chat")).at(-1).chat;
+  assert.deepEqual(saved, { id: "", kind: "group", name: "Trip", icon: "✈️", purpose: "Plan the summer trip", bots: ["GROK", "NOVA"] });
+  assert.equal(await focused(page), "prompt");
+  assert.deepEqual(await navNames(page), ["Nova", "Grok", "Trip"]);
+  assert.match(await page.textContent(".empty"), /Plan the summer trip/);
+  assert.equal(await page.getAttribute("#prompt", "placeholder"), "Message Trip. With no @name, it goes to Grok.");
+});
+
+await test("a new channel starts with the open bot, and its first reply comes with no prompt", async (page) => {
+  await page.click("nav button:has-text('Grok')");
+  await page.click("#side-add");
+  await page.click("#bot-menu >> text=New Channel…");
+  assert.deepEqual(await page.$$eval("#chat-bots input:checked", (n) => n.map((x) => x.dataset.key)), ["in-GROK"]);
+  await page.fill("#chat-name", "Taxes 2026");
+  await page.click("#chat-submit");
+  await page.waitForSelector(".reply.waiting");
+  assert.equal(await page.locator(".bubble.you").count(), 0);
+  await page.evaluate(() => mockReply(mockState().page, "Hello. Which year do we start with?"));
+  await page.waitForSelector(".speaker >> text=Grok");
+  assert.equal(await page.locator(".bubble.you").count(), 0, "the person said nothing yet");
+  assert.match(await page.textContent("[data-group=wake]"), /A wake name has 2 to 20 English letters and spaces/);
+  assert.equal(await page.getAttribute("#prompt", "placeholder"), "Message Taxes 2026. It goes to Grok.");
+});
+
+const groupChat = async (page) => {
+  await withChats(page);
+  await openChat(page, "Trip");
+  await page.evaluate(() => {
+    const at = Math.floor(Date.now() / 1000) - 600;
+    mockState().history[trip] = [
+      { time: at, prompt: "Which week is best for Lisbon?", answer: "The first week of June. It is warm, and the prices are still low.", bot: "NOVA", answered: at + 9 },
+      { time: at + 60, prompt: "@Rex @Grok check the flights", answer: "Two flights leave on 3 June. The cheaper one is **$412**.", bot: "REX", answered: at + 74, calls: [
+        { id: "c1", name: "create_page", input: JSON.stringify({ title: "Flights to Lisbon", kind: "doc", body: "# Flights" }), output: "Made page 90. The person can read it in Pages.", status: "done", who: "" }] },
+      { time: at + 60, prompt: "@Rex @Grok check the flights", answer: "The bag costs $35 more on the cheap one.", bot: "GROK", answered: at + 80 },
+      { time: at + 120, prompt: "Compare the total price with one bag for both flights", answer: "With one bag: $447 and $468.", bot: "REX", origin: "bot:NOVA", answered: at + 131 },
+      { time: at + 140, prompt: "", answer: "Trip has a new bot", bot: "NOVA", status: "note", origin: "note", answered: at + 140 }];
+    mockEmit("changed");
+  });
+  await page.waitForSelector(".asked-line");
+};
+
+await test("a group shows who wrote each reply, one prompt for two bots, and the work that a bot gave to another", async (page) => {
+  await groupChat(page);
+  assert.deepEqual(await page.$$eval(".speaker .name", (n) => n.map((x) => x.textContent)), ["Nova", "Rex", "Grok", "Rex"]);
+  assert.deepEqual(await page.$$eval(".bubble.you", (n) => n.map((x) => x.textContent)), ["Which week is best for Lisbon?", "@Rex @Grok check the flights"]);
+  assert.equal(await page.textContent(".asked-line"), "Nova asked Rex: Compare the total price with one bag for both flights");
+  assert.equal(await page.textContent(".note-line"), "Trip has a new bot");
+  assert.match(await page.textContent(".call-name"), /Make a page/);
+  assert.equal(await page.textContent("nav .row:has-text('Trip') .preview"), "Rex: With one bag: $447 and $468.");
+  assert.equal(await page.locator("nav .row:has-text('Trip') .avatar.stack .avatar").count(), 2);
+  await shot(page, "group");
+  await page.evaluate(() => mockPage({ id: 90, bot: "REX", title: "Flights to Lisbon", body: "# Flights\n\nTwo flights on 3 June" }));
+  await page.click(".open-page");
+  await page.waitForSelector("#screen .page-body >> text=Two flights on 3 June");
+  assert.equal(await page.textContent("#screen h1"), "Flights to Lisbon");
+  await page.click("#back");
+  await page.waitForSelector(".asked-line");
+});
+
+const groupDark = async (page) => { await groupChat(page); await shot(page, "group-dark"); };
+groupDark.size = { width: 1180, height: 720 };
+groupDark.scheme = "dark";
+await test("a group shows in the dark theme", groupDark);
+
+await test("@ shows the bots of the group, by keyboard and by mouse", async (page) => {
+  await withChats(page);
+  await openChat(page, "Trip");
+  const names = () => page.$$eval("#suggest li .label", (n) => n.map((x) => x.textContent));
+  await page.click("#prompt");
+  await page.keyboard.type("Hi @");
+  assert.deepEqual(await names(), ["Nova", "Rex", "Grok"]);
+  assert.equal(await page.getAttribute("#prompt", "aria-activedescendant"), "suggest-0");
+  await shot(page, "mentions");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await page.textContent("#suggest [aria-selected=true] .label"), "Rex");
+  await page.keyboard.press("Enter");
+  assert.equal(await page.inputValue("#prompt"), "Hi @Rex ");
+  assert.equal(await page.isVisible("#suggest"), false);
+  assert.equal((await invoked(page, "send_prompt")).length, 0, "Enter picks and does not send");
+  await page.keyboard.type("and @g");
+  assert.deepEqual(await names(), ["Grok"]);
+  await page.click("#suggest li");
+  assert.equal(await page.inputValue("#prompt"), "Hi @Rex and @Grok ");
+  assert.equal(await focused(page), "prompt");
+  await page.keyboard.type("@");
+  await page.keyboard.press("Escape");
+  assert.equal(await page.isVisible("#suggest"), false);
+  await page.keyboard.type("n");
+  assert.equal(await page.isVisible("#suggest"), false, "Escape closes the list for this word");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type("look at a@b.c");
+  assert.equal(await page.isVisible("#suggest"), false, "an email address is no mention");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelectorAll(".speaker").length === 2);
+  assert.deepEqual(await page.$$eval(".speaker .name", (n) => n.map((x) => x.textContent)), ["Rex", "Grok"]);
+  assert.equal(await page.locator(".bubble.you").count(), 1);
+  assert.equal(await page.getAttribute("#prompt", "placeholder"), "Add a message. With no @name, it goes to Nova.");
+});
+
+await test("an answer to a question of another bot names that bot, and Try again starts its turn", async (page) => {
+  await withChats(page);
+  await openChat(page, "Trip");
+  await page.evaluate(() => mockReply(trip, "Which day?\n\nA) 3 June\nB) 4 June", ["3 June", "4 June"], { bot: "REX" }));
+  await page.click(".answer:has-text('4 June')");
+  assert.deepEqual((await invoked(page, "send_prompt")).at(-1), { bot: await page.evaluate(() => trip), text: "@Rex 4 June" });
+  await page.evaluate(() => mockFail(trip, "The agent stopped"));
+  await page.waitForSelector("#retry:not([hidden])");
+  assert.match(await page.textContent("#retry"), /Rex could not finish your last prompt/);
+  await page.click("#retry button");
+  await page.waitForFunction(() => calls.some(([cmd]) => cmd === "retry"));
+  await page.waitForSelector(".speaker >> nth=2");
+});
+
+await test("the details of a group open its bots, its work, and its sheet, and teach its wake name", async (page) => {
+  await withChats(page);
+  await page.evaluate(() => { mockTask({ title: "Book the hotel", chat: trip, state: "working" }); mockPage({ title: "Packing list", bot: "REX" }); mockPage({ title: "Recipes", bot: null }); });
+  await openChat(page, "Trip");
+  await page.waitForSelector("#profile >> text=Book the hotel");
+  assert.deepEqual(await page.$$eval("#profile .line-button .label", (n) => n.map((x) => x.textContent)), ["Nova", "Rex", "Grok", "Book the hotel", "Packing list"]);
+  assert.match(await page.textContent("#profile .line-button"), /Lead/);
+  await shot(page, "group-details");
+  await page.click("[data-group=wake] >> text=Teach wake name…");
+  await page.waitForSelector("#teach[open]");
+  await page.click("#teach-start");
+  await page.waitForFunction(() => document.getElementById("teach-start").textContent === "Done");
+  assert.deepEqual((await invoked(page, "teach_wake_name"))[0], { bot: await page.evaluate(() => trip), name: "Trip" });
+  await page.click("#teach-start");
+  await page.waitForFunction(() => /Taught/.test(document.querySelector("[data-group=wake]").textContent));
+  await page.click("[aria-label='Edit Trip']");
+  assert.equal(await page.textContent("#chat-about"), "With a new name, teach the wake name again.");
+  await page.fill("#chat-name", "Holiday");
+  await page.uncheck("#chat-bots .pick:has-text('Nova') input");
+  await page.press("#chat-name", "Enter");
+  await page.waitForFunction(() => document.getElementById("title").textContent.endsWith("Holiday"));
+  const { chat } = (await invoked(page, "save_chat"))[0];
+  assert.deepEqual(chat.bots, ["REX", "GROK"]);
+  assert.equal(await page.textContent("#profile [data-group=wake] summary").then((text) => /Not ready/.test(text)), true);
+  await page.click("#profile .line-button:has-text('Rex')");
+  assert.equal(await title(page), "Rex");
+});
+
+await test("archive moves a chat to a closed part of the sidebar, and delete asks first", async (page) => {
+  await withChats(page);
+  await openChat(page, "Taxes");
+  await page.click("#profile >> text=Archive");
+  await page.waitForSelector("#profile >> text=Archived channel");
+  assert.deepEqual(await navNames(page), ["Nova", "Grok", "Rex", "Trip"]);
+  await page.click("nav .section-head:has-text('Archived')");
+  assert.deepEqual(await navNames(page), ["Nova", "Grok", "Rex", "Trip", "Taxes"]);
+  await page.click("#profile >> text=Bring back");
+  await page.waitForFunction(() => !document.querySelector("nav .section-head"));
+  await page.click("nav .row:has-text('Trip')", { button: "right" });
+  assert.deepEqual(await page.$$eval("#bot-menu [role=menuitem]", (n) => n.map((x) => x.textContent)), ["Edit…", "Teach Wake Name…", "Archive", "Delete…"]);
+  await page.keyboard.press("Escape");
+  await page.click("#profile >> text=Delete…");
+  assert.match(await page.textContent("#confirm-text"), /The bots, their pages, and the activity log stay/);
+  await page.keyboard.press("Escape");
+  assert.equal((await invoked(page, "remove_chat")).length, 0);
+  await page.click("#profile >> text=Delete…");
+  await page.click("#confirm-ok");
+  await page.waitForFunction(() => document.getElementById("title").textContent === "Nova");
+  assert.deepEqual(await navNames(page), ["Nova", "Grok", "Rex", "Trip"]);
+});
+
+const withTasks = async (page) => {
+  await withChats(page);
+  await page.evaluate(() => {
+    const at = Math.floor(Date.now() / 1000);
+    mockTask({ title: "Compare three hotels", bot: "REX", chat: trip, state: "needs_input", message: "Is $180 a night too much?", updated: at - 300 });
+    mockState().history.GROK = [{ id: 900, time: at - 900, prompt: "Send the VAT form", answer: "", status: "failed", error: "No network" }];
+    mockTask({ title: "Fill in the VAT form", bot: "GROK", state: "failed", message: "No network", turn: 900, can_retry: true, updated: at - 900 });
+    mockTask({ title: "Sort the photos of May", bot: "NOVA", state: "working", message: "120 of 400 are done", updated: at - 60 });
+    mockTask({ title: "Draft the letter to the landlord", bot: "NOVA", state: "review", message: "The draft is in Pages", updated: at - 7200 });
+    mockTask({ title: "Book the dentist", bot: "NOVA", state: "resolved", updated: at - 90000 });
+    mockState().history.NOVA.push({ time: at, prompt: "Write to Sam", answer: "" });
+    mockAsk("NOVA", "To: sam@example.com\nMy card is 4111 1111 1111 1111", { tool: "Mail", title: "Send an email", sensitive: "message", warnings: ["Card number that ends in 1111", "Email address"] });
+  });
+};
+
+await test("Tasks groups the work by what it needs, and each action works by keyboard", async (page) => {
+  await withTasks(page);
+  await page.waitForFunction(() => document.getElementById("needs-count").textContent === "2");
+  assert.equal(await page.getAttribute("#open-tasks", "aria-label"), "Tasks, 2 need you");
+  await page.click("#open-tasks");
+  await page.waitForSelector("#screen .task");
+  assert.deepEqual(await page.$$eval("#screen h2, #screen .group-title", (n) => n.map((x) => x.textContent)), ["Needs you", "Working", "Ready for review", "Done"]);
+  assert.deepEqual(await page.$$eval("#screen .task:not(.group .task) .item-name, #screen .approval-title", (n) => n.map((x) => x.textContent)),
+    ["Send an email", "Compare three hotels", "Fill in the VAT form", "Sort the photos of May", "Draft the letter to the landlord"]);
+  assert.match(await page.textContent(".task:has-text('Compare three hotels') .task-who"), /Rex in Trip/);
+  assert.equal(await page.isVisible("text=Book the dentist"), false, "Done is closed at first");
+  assert.equal(await page.isVisible("#prompt"), false);
+  assert.equal(await page.getAttribute("#open-tasks", "aria-current"), "page");
+  assert.equal(await page.isVisible("#needs-bar"), false);
+  await shot(page, "tasks");
+  await page.focus("[aria-label='Mark done: Fill in the VAT form']");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelectorAll("#screen .task:not(.group .task)").length === 4);
+  assert.ok(await page.evaluate(() => document.activeElement.closest(".task")?.textContent.includes("Sort the photos")), "the focus goes to the next card");
+  await page.click("#screen .group summary");
+  await page.click("[aria-label='Reopen: Book the dentist']");
+  await page.waitForFunction(() => /Ready for review.*Book the dentist/s.test(document.querySelector("#screen").textContent));
+  await page.click("#screen .approval >> text=Allow once");
+  await page.waitForFunction(() => !document.querySelector("#screen .approval"));
+  assert.equal((await invoked(page, "decide_approval"))[0].decision, "once");
+  await page.click("[aria-label='Answer in chat: Compare three hotels']");
+  await page.waitForFunction(() => document.getElementById("title").textContent.endsWith("Trip"));
+  assert.equal(await page.inputValue("#prompt"), "@Rex ");
+  assert.equal(await focused(page), "prompt");
+  await page.keyboard.type("180 is fine");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.getElementById("needs-count").hidden);
+});
+
+await test("Try again on a task shows what ran before it starts", async (page) => {
+  await withTasks(page);
+  await page.click("#open-tasks");
+  await page.click("[aria-label='Try again: Fill in the VAT form']");
+  await page.waitForSelector("#confirm[open]");
+  assert.equal(await page.textContent("#confirm-title"), "Run “Fill in the VAT form” again?");
+  await page.click("#confirm-ok");
+  await page.waitForFunction(() => calls.some(([cmd, a]) => cmd === "retry" && a.turn === 900));
+  await page.waitForSelector(".task:has-text('Fill in the VAT form') >> text=Mark done");
+  assert.equal(await page.locator("[aria-label='Try again: Fill in the VAT form']").count(), 0);
+});
+
+await test("the details of a bot open its tasks and pages, and the list filters by bot and chat", async (page) => {
+  await withTasks(page);
+  await page.waitForFunction(() => /Tasks3/.test(document.querySelector(".work-links").textContent));
+  await page.click("[aria-label='Tasks of Nova']");
+  await page.waitForSelector("#screen .task");
+  assert.equal(await page.$eval("#screen select", (node) => node.selectedOptions[0].textContent), "Nova");
+  assert.equal(await page.isVisible("text=Compare three hotels"), false);
+  await page.selectOption("#screen select", { label: "Trip" });
+  assert.deepEqual(await page.$$eval("#screen .task .item-name", (n) => n.map((x) => x.textContent)), ["Compare three hotels"]);
+  await page.selectOption("#screen select", { label: "Taxes" });
+  assert.equal(await page.textContent("#screen .tab-empty"), "Nothing is open here");
+  await page.click("#back");
+  assert.equal(await title(page), "Nova");
+  assert.equal(await page.isVisible("#prompt"), true);
+  await page.click("#forward");
+  assert.equal(await page.isVisible("#screen h1"), true);
+});
+
+const PAGE_TEXT = "## The plan\n\nThree days, one hotel.\n\n1. Alfama and the castle\n2. Belém and the tower\n3. A day at the beach\n\n> Book the castle before 1 June.";
+const withPages = async (page) => {
+  await withChats(page);
+  return page.evaluate((body) => {
+    const at = Math.floor(Date.now() / 1000);
+    mockPage({ title: "Landlord letter", bot: "NOVA", body: "Dear Mr. Silva,\n\nthe heating is out again.", updated: at - 90000 });
+    mockPage({ title: "Weekly brief", bot: "GROK", kind: "brief", body: "**Two** things need you today.", updated: at - 4000 });
+    mockPage({ title: "Old notes", bot: "", body: "", updated: at - 900000 });
+    return mockPage({ title: "Lisbon in three days", bot: "REX", kind: "plan", body, updated: at - 60 });
+  }, PAGE_TEXT);
+};
+const openLisbon = async (page) => {
+  await page.click("#open-pages");
+  await page.click(".page-card:has-text('Lisbon in three days')");
+  await page.waitForSelector(".page-body >> text=Three days, one hotel.");
+};
+
+await test("Pages finds a page by title and by bot, and shows its Markdown", async (page) => {
+  await withPages(page);
+  await page.click("#open-pages");
+  const cards = () => page.$$eval(".page-card .item-name", (n) => n.map((x) => x.textContent));
+  await page.waitForSelector(".page-card");
+  assert.deepEqual(await cards(), ["Lisbon in three days", "Weekly brief", "Landlord letter", "Old notes"]);
+  assert.match(await page.textContent(".page-card:has-text('Weekly')"), /Two things need you today/, "the preview has no Markdown signs");
+  await shot(page, "pages");
+  await page.click("#screen input[type=search]");
+  await page.keyboard.type("LET");
+  assert.deepEqual(await cards(), ["Landlord letter"]);
+  await page.evaluate(() => mockEmit("changed"));
+  await page.keyboard.type("x");
+  assert.equal(await page.textContent("#screen .tab-empty"), "No page matches");
+  await page.fill("#screen input[type=search]", "");
+  await page.selectOption("#screen select", { label: "Trip" });
+  assert.deepEqual(await cards(), ["Lisbon in three days", "Weekly brief", "Landlord letter"]);
+  await page.selectOption("#screen select", { label: "Deleted bots" });
+  assert.deepEqual(await cards(), ["Old notes"]);
+  await page.selectOption("#screen select", { label: "All bots" });
+  await page.focus(".page-card");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".page-body h4");
+  assert.equal(await page.locator(".page-body ol li").count(), 3);
+  assert.match(await page.textContent("#screen .screen-in > .muted"), /^Plan · Rex · .+ · Version 1$/);
+  await shot(page, "page");
+  await page.click("#screen >> text=Copy");
+  await page.waitForFunction(() => calls.some(([cmd, a]) => cmd === "copy_text" && a.text.startsWith("## The plan")));
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".page-card");
+});
+
+await test("Edit saves a page, Cancel asks before it drops text, and Versions brings an old one back", async (page) => {
+  await withPages(page);
+  await openLisbon(page);
+  await page.click("#screen >> text=Edit");
+  assert.equal(await focused(page), "page-text");
+  await page.fill("[data-key=page-text]", "Four days");
+  await page.evaluate(() => mockEmit("changed"));
+  await page.click("#screen >> text=Cancel");
+  assert.equal(await page.textContent("#confirm-title"), "Discard your changes?");
+  await page.click("#confirm >> text=Cancel");
+  assert.equal(await page.inputValue("[data-key=page-text]"), "Four days");
+  await openChat(page, "Trip");
+  await page.click("#open-pages");
+  assert.equal(await page.inputValue("[data-key=page-text]"), "Four days", "the text stays while another chat is open");
+  await page.fill("[data-key=page-name]", "Lisbon in four days");
+  await page.click("#screen >> text=Save");
+  await page.waitForSelector(".page-body >> text=Four days");
+  assert.equal(await page.textContent("#screen h1"), "Lisbon in four days");
+  assert.equal(await focused(page), "Edit");
+  await page.click("#screen >> text=Versions");
+  await page.waitForSelector(".versions");
+  assert.equal(await page.locator(".versions .line-button").count(), 2);
+  await page.click(".versions .line-button:has-text('Lisbon in three days')");
+  await page.waitForSelector("text=This is version 1. The page has a newer one.");
+  assert.match(await page.textContent(".page-body"), /Three days, one hotel/);
+  await shot(page, "page-versions");
+  await page.click("#screen >> text=Restore");
+  await page.waitForFunction(() => /Version 3$/.test(document.querySelector("#screen .screen-in > .muted")?.textContent));
+  assert.equal(await page.textContent("#screen h1"), "Lisbon in three days");
+  await page.click("#screen >> text=Delete…");
+  await page.click("#confirm-ok");
+  await page.waitForSelector(".page-card");
+  assert.equal(await page.locator(".page-card").count(), 3);
+});
+
+await test("a page that the bot changed while the person wrote keeps the person's text", async (page) => {
+  const id = await withPages(page);
+  await openLisbon(page);
+  await page.click("#screen >> text=Edit");
+  await page.fill("[data-key=page-text]", "My text");
+  await page.evaluate((page) => mockPageChange(page, "Lisbon in three days", "The text of Rex"), id);
+  await page.click("#screen >> text=Save");
+  await page.waitForSelector("text=This page changed while you wrote. Your text is still here.");
+  assert.equal(await page.inputValue("[data-key=page-text]"), "My text");
+  assert.equal(await focused(page), "Show the new version");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".page-body >> text=The text of Rex");
+  assert.equal(await page.inputValue("[data-key=page-text]"), "My text");
+  await shot(page, "page-conflict");
+  await page.click("#screen >> text=Save");
+  await page.waitForSelector(".page-body >> text=My text");
+  assert.deepEqual((await invoked(page, "save_page")).map(({ revision }) => revision), [1, 2]);
+});
+
+await test("an empty crew has nothing in Tasks and Pages, and says what comes there", async (page) => {
+  await page.click("#open-tasks");
+  await page.waitForSelector("#screen >> text=Nothing is open.");
+  await page.click("#open-pages");
+  await page.waitForSelector("#screen >> text=No pages yet.");
+  await page.keyboard.press(`${mod}+1`);
+  assert.equal(await title(page), "Nova");
+  assert.equal(await page.isVisible("#prompt"), true);
+});
+
+const openPane = async (page, name) => {
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+Comma" : "Control+Comma");
+  await page.click(`#settings-nav >> text=${name}`);
+};
+
+await test("Settings makes, edits, turns off, and deletes a skill", async (page) => {
+  await page.evaluate(() => mockSkill({ name: "from-disk", description: "A file that you put in the folder", on: false }));
+  await openPane(page, "Skills");
+  await page.waitForSelector(".skill");
+  assert.match(await page.textContent(".skill"), /\/from-disk.*Off, so no bot can run it/);
+  await page.click("[data-key=new-skill]");
+  await page.waitForSelector("#skill[open]");
+  await page.click("#skill >> text=Save");
+  assert.equal(await page.textContent("#skill-error"), "Type a name");
+  await page.fill("#skill-name", "Weekly Report");
+  await page.fill("#skill-description", "My report for Friday");
+  await page.fill("#skill-instructions", "List what I did this week");
+  await page.selectOption("#skill-who select", { label: "Only these bots" });
+  await page.click("#skill >> text=Save");
+  assert.equal(await page.textContent("#skill-error"), "Choose one bot or more");
+  await page.check("#skill-bots .pick:has-text('Nova') input");
+  await shot(page, "skill-sheet");
+  await page.click("#skill >> text=Save");
+  await page.waitForSelector(".skill:has-text('/weekly-report')");
+  assert.deepEqual((await invoked(page, "save_skill"))[0].skill, { name: "weekly-report", description: "My report for Friday", instructions: "List what I did this week", bots: ["NOVA"], on: true });
+  await shot(page, "skills");
+  await page.click("[aria-label='Turn on from-disk']");
+  await page.waitForFunction(() => /\/from-disk.*All bots/.test(document.querySelector(".skill").textContent));
+  await page.click("[aria-label='Edit weekly-report']");
+  await page.fill("#skill-name", "from-disk");
+  await page.click("#skill >> text=Save");
+  assert.equal(await page.textContent("#skill-error"), "You already have the skill from-disk");
+  await page.click("#skill-cancel");
+  await page.click("[aria-label='Delete from-disk']");
+  await page.click("#confirm-ok");
+  await page.waitForFunction(() => document.querySelectorAll(".skill").length === 1);
+});
+
+await test("/ shows the skills that the bot can run, and Tab puts one in the box", async (page) => {
+  await page.evaluate(() => {
+    mockSkill({ name: "weekly-report", description: "My report for Friday" });
+    mockSkill({ name: "watch-list", description: "Only Grok", bots: ["GROK"] });
+    mockSkill({ name: "plan-day", description: "Plan the day around my calendar" });
+    mockSkill({ name: "off-one", on: false });
+  });
+  await page.click("#prompt");
+  await page.keyboard.type("/");
+  await page.waitForSelector("#suggest li");
+  assert.deepEqual(await page.$$eval("#suggest .label", (n) => n.map((x) => x.textContent)), ["plan-day", "weekly-report"]);
+  await shot(page, "skills-in-chat");
+  await page.keyboard.type("w");
+  await page.keyboard.press("Tab");
+  assert.equal(await page.inputValue("#prompt"), "/weekly-report ");
+  await page.keyboard.type("in short");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".bubble.you >> text=/weekly-report in short");
+  await page.fill("#prompt", "/off-one");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.getElementById("toast").textContent.includes("The skill off-one is off"));
+  assert.equal(await page.inputValue("#prompt"), "/off-one");
+});
+
+await test("/ with no skills opens the Skills settings", async (page) => {
+  await page.click("#prompt");
+  await page.keyboard.type("/");
+  await page.waitForSelector("#suggest >> text=No skills for this chat yet");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector("#settings[open]");
+  assert.equal(await page.textContent("#settings-title"), "Skills");
+});
+
+await test("the routine sheet makes a morning brief and a page tracker, and a tracker card shows its problem", async (page) => {
+  await tab(page, "Routines");
+  await page.click("text=New routine…");
+  await page.selectOption("#routine-kind select", { label: "Morning brief" });
+  assert.equal(await page.inputValue("#routine-name"), "Morning brief");
+  assert.equal(await page.isVisible("#routine-url"), false);
+  await page.click("#routine >> text=Save");
+  await page.waitForSelector(".item >> text=Morning brief");
+  const [{ routine: brief }] = await invoked(page, "save_routine");
+  assert.deepEqual([brief.kind, brief.instruction, brief.schedule], ["brief", "", "0 8 * * mon-fri"]);
+  await page.click("text=New routine…");
+  await page.selectOption("#routine-kind select", { label: "Page tracker" });
+  await page.fill("#routine-name", "Flight price");
+  await page.click("#routine >> text=Save");
+  assert.equal(await page.textContent("#routine-error"), "Type the address of the page");
+  await page.fill("#routine-url", "example.com/flights");
+  await page.fill("#routine-instruction", "The price is under $400");
+  await page.selectOption("#routine-level select", { label: "Say it aloud" });
+  assert.match(await page.textContent("#routine-text"), /hour/i);
+  await shot(page, "tracker-sheet");
+  await page.click("#routine >> text=Save");
+  await page.waitForSelector(".item >> text=Flight price");
+  const { routine } = (await invoked(page, "save_routine")).at(-1);
+  assert.deepEqual([routine.kind, routine.url, routine.level], ["tracker", "https://example.com/flights", "urgent"]);
+  await page.evaluate(async (id) => {
+    await __TAURI__.core.invoke("save_routine", { routine: { ...(await __TAURI__.core.invoke("list_routines", { bot: "NOVA" })).at(-1), problem: "curl: (6) Could not resolve host: example.com" } });
+    mockReply("NOVA", "", [], { origin: `routine:${id}`, status: "quiet" });
+  }, await page.evaluate(async () => (await __TAURI__.core.invoke("list_routines", { bot: "NOVA" })).at(-1).id));
+  await page.waitForSelector(".item .problem");
+  assert.match(await page.textContent(".item .problem"), /The last check failed. Crewdy cannot find this web site/);
+  await page.click("[aria-label='Runs of Flight price']");
+  await page.waitForSelector(".run-status >> text=Nothing to report");
+  await shot(page, "tracker-card");
+  await page.click("[aria-label='Edit Flight price']");
+  assert.equal(await page.textContent("#routine-title"), "Edit page tracker");
+  assert.equal(await page.isVisible("#routine-kind"), false);
+  assert.equal(await page.inputValue("#routine-url"), "https://example.com/flights");
+});
+
+await test("quiet hours, spoken messages, and the switch of a bot", async (page) => {
+  await openPane(page, "Notices");
+  await page.click("#settings >> text=Quiet hours");
+  await page.waitForSelector("[aria-label='Quiet hours start']");
+  assert.deepEqual(await page.evaluate(() => [mockSettings().quiet_from, mockSettings().quiet_to]), ["22:00", "07:00"]);
+  await page.fill("[aria-label='Quiet hours end']", "08:30");
+  await page.waitForFunction(() => mockSettings().quiet_to === "08:30");
+  await page.selectOption("[aria-label='Spoken messages an hour']", "3");
+  await page.waitForFunction(() => mockSettings().spoken_per_hour === 3);
+  await shot(page, "notices-settings");
+  await page.click("#settings >> text=Quiet hours");
+  await page.waitForFunction(() => mockSettings().quiet_from === "" && mockSettings().quiet_to === "");
+  await page.click("#settings-done");
+  await page.click("[data-group=notices] summary");
+  await page.click("text=Urgent messages can break quiet hours");
+  await page.waitForFunction(() => /Can break quiet hours/.test(document.querySelector("[data-group=notices] summary").textContent));
+  assert.deepEqual(await invoked(page, "set_breaks_quiet"), [{ bot: "NOVA", on: true }]);
+});
+
+await test("an approval shows private details, and a tracker shows its schedule in words", async (page) => {
+  await page.evaluate(() => {
+    mockState().history.NOVA.push({ time: Math.floor(Date.now() / 1000), prompt: "Write to Sam", answer: "" });
+    mockAsk("NOVA", "To: sam@example.com\nMy card is 4111 1111 1111 1111", { tool: "Mail", title: "Send an email", sensitive: "message", warnings: ["Card number that ends in 1111", "Phone number"] });
+  });
+  await page.waitForSelector(".approval-warnings");
+  assert.deepEqual(await page.$$eval(".approval-warnings li", (n) => n.map((x) => x.textContent)), ["Card number that ends in 1111", "Phone number"]);
+  const [warning, buttons] = await Promise.all([".approval-warnings", ".approval .buttons"].map((s) => page.locator(s).boundingBox()));
+  assert.ok(warning.y + warning.height <= buttons.y, "the warning is above the buttons");
+  await shot(page, "warnings");
+  await page.click(".approval >> text=Refuse");
+  await page.waitForFunction(() => !document.querySelector(".approval"));
+  await page.evaluate(() => mockAsk("NOVA", "Name: Flight price\nWhen: 0 9 * * *\nPage: https://example.com", { tool: "create_tracker", title: "Watch a page" }));
+  await page.waitForFunction(() => /When: Every day at 0?9:00/.test(document.querySelector(".approval-detail")?.textContent));
+});
+
+await test("a memory from a group names the group", async (page) => {
+  await withChats(page);
+  await page.evaluate(() => { mockMemory({ text: "Likes a window seat", bot: "REX", author: "learned", source: trip, evidence: "I like the window" }); mockEmit("changed"); });
+  await page.click("nav button:has-text('Rex')");
+  await tab(page, "Memories");
+  await page.waitForSelector("#profile >> text=Learned in Trip");
+});
+
+// Tasks, Pages, and a group in a narrow window, where the details panel is closed.
+const narrow = async (page) => {
+  await withTasks(page);
+  await openChat(page, "Trip");
+  await page.evaluate(() => { mockReply(trip, "The first week of June is best.", [], { bot: "REX" }); mockPage({ title: "Lisbon in three days with a very long title that needs more than one line", bot: "REX", body: "One" }); });
+  await page.waitForSelector(".speaker");
+  await shot(page, "narrow-group");
+  await page.click("#open-tasks");
+  await page.waitForSelector("#screen .task");
+  assert.ok(await page.$eval("#screen", (box) => box.scrollWidth <= box.clientWidth), "Tasks fits");
+  await shot(page, "narrow-tasks");
+  await page.click("#open-pages");
+  await page.click(".page-card");
+  await page.waitForSelector(".page-body");
+  assert.ok(await page.$eval("#screen", (box) => box.scrollWidth <= box.clientWidth), "a page fits");
+  await shot(page, "narrow-page");
+};
+narrow.size = { width: 760, height: 640 };
+narrow.scheme = "dark";
+await test("the new screens fit a window of 760 px", narrow);
+
+const railScreens = async (page) => {
+  await withTasks(page);
+  await page.click("#sidebar-toggle");
+  await page.waitForSelector("body.sidebar-rail");
+  assert.equal(await page.isVisible("#open-tasks .label"), false);
+  assert.equal(await page.isVisible("#needs-count"), true);
+  await shot(page, "rail");
+  await page.click("#open-pages");
+  await page.waitForSelector("#screen h1");
+};
+railScreens.size = { width: 1180, height: 720 };
+await test("the rail keeps Tasks and Pages as icons", railScreens);
 
 await browser.close();
 for (const [status, name, why] of results) console.log(`${status}  ${name}${why ? `: ${why}` : ""}`);

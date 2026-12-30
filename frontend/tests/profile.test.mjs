@@ -93,20 +93,32 @@ async function drag(page, id, xs) {
   await page.mouse.up();
 }
 
-await test("the 3 s refresh does no layout and no style work while nothing changes", async () => {
-  const { context, page, cdp } = await open({ clock: true });
-  await page.clock.runFor(3000);
-  const views = () => page.evaluate(() => calls.filter(([cmd]) => cmd === "view").length);
-  const firstViews = await views();
-  const before = await metrics(cdp);
-  await page.clock.runFor(30000);
-  const change = delta(before, await metrics(cdp), ["LayoutCount", "RecalcStyleCount", "ScriptDuration"]);
-  report.push(["Idle, 10 refreshes", change]);
-  assert.equal(await views() - firstViews, 10, "the refresh did not run 10 times");
-  assert.equal(change.LayoutCount, 0, `layouts: ${change.LayoutCount}`);
-  assert.equal(change.RecalcStyleCount, 0, `style passes: ${change.RecalcStyleCount}`);
-  await context.close();
+// A group with a task and a page, for the screens that show more than one bot.
+const fill = (page) => page.evaluate(() => {
+  const chat = mockChat({ name: "Trip", bots: ["NOVA", "GROK"] });
+  mockTask({ title: "Book the hotel", chat, state: "needs_input", message: "Which one?" });
+  mockPage({ title: "Packing list", body: "# Bags" });
 });
+const PLACES = { "a bot": "nav button:has-text('Nova')", "a group": "nav button:has-text('Trip')", Tasks: "#open-tasks", Pages: "#open-pages" };
+
+for (const [place, button] of Object.entries(PLACES)) {
+  await test(`the 3 s refresh does no layout and no style work on ${place} while nothing changes`, async () => {
+    const { context, page, cdp } = await open({ clock: true });
+    await fill(page);
+    await page.click(button);
+    await page.clock.runFor(3000);
+    const views = () => page.evaluate(() => calls.filter(([cmd]) => cmd === "view").length);
+    const firstViews = await views();
+    const before = await metrics(cdp);
+    await page.clock.runFor(30000);
+    const change = delta(before, await metrics(cdp), ["LayoutCount", "RecalcStyleCount", "ScriptDuration"]);
+    report.push([`Idle on ${place}, 10 refreshes`, change]);
+    assert.equal(await views() - firstViews, 10, "the refresh did not run 10 times");
+    assert.equal(change.LayoutCount, 0, `layouts: ${change.LayoutCount}`);
+    assert.equal(change.RecalcStyleCount, 0, `style passes: ${change.RecalcStyleCount}`);
+    await context.close();
+  });
+}
 
 await test(`a sidebar drag on a ${SLOW_CPU}x slower CPU has no task over ${LONG_TASK_MS} ms`, async () => {
   const xs = Array.from({ length: 80 }, (_, step) => 240 + 160 * Math.sin((step / 79) * Math.PI));
@@ -134,23 +146,19 @@ await test(`a sidebar drag on a ${SLOW_CPU}x slower CPU has no task over ${LONG_
 
 await test(`switching pages 200 times keeps memory and DOM nodes flat`, async () => {
   const { context, page, cdp } = await open();
+  await fill(page);
   await cdp.send("HeapProfiler.enable");
   // One collection can leave the last page behind, because a task still holds it. A real leak stays after all three.
   const settle = async () => {
     for (let run = 0; run < 3; run += 1) { await cdp.send("HeapProfiler.collectGarbage"); await page.waitForTimeout(50); }
     return metrics(cdp);
   };
-  for (let round = 0; round < 10; round += 1) {
-    await page.click("nav button:has-text('Grok')");
-    await page.click("nav button:has-text('Nova')");
-  }
+  const visit = async (rounds) => { for (let round = 0; round < rounds; round += 1) for (const button of Object.values(PLACES)) await page.click(button); };
+  await visit(5);
   const before = await settle();
   await cdp.send("Profiler.enable");
   await cdp.send("Profiler.start");
-  for (let round = 0; round < 100; round += 1) {
-    await page.click("nav button:has-text('Grok')");
-    await page.click("nav button:has-text('Nova')");
-  }
+  await visit(50);
   const { profile } = await cdp.send("Profiler.stop");
   if (out) writeFileSync(path.join(out, "profile-switch.cpuprofile"), JSON.stringify(profile));
   const after = await settle();

@@ -56,7 +56,10 @@ pub fn save(db: &Db, state: &State, wanted: &Chat) -> Result<String> {
     if !KINDS.contains(&wanted.kind.as_str()) {
         return Err("Use group or channel".into());
     }
-    if wanted.purpose.chars().count() > PURPOSE_LIMIT || wanted.icon.chars().count() > ICON_LIMIT {
+    if wanted.icon.chars().count() > ICON_LIMIT {
+        return Err("Use one emoji for the icon".into());
+    }
+    if wanted.purpose.chars().count() > PURPOSE_LIMIT {
         return Err(format!("Use {PURPOSE_LIMIT} characters or fewer for the purpose").into());
     }
     let mut bots: Vec<String> = Vec::new();
