@@ -64,14 +64,15 @@ fn routine(row: &Row) -> rusqlite::Result<Routine> {
     })
 }
 
-/// Saves a routine and works out its next run. An ID of 0 makes a new one. Returns the ID.
-pub fn save(db: &Db, wanted: &Routine) -> Result<i64> {
+/// Checks a routine, and gives the time of its next run.
+pub fn check(db: &Db, wanted: &Routine) -> Result<u64> {
     let (name, instruction) = (wanted.name.trim(), wanted.instruction.trim());
-    if name.is_empty() || name.chars().count() > NAME_LIMIT {
-        return Err(format!("Use 1 to {NAME_LIMIT} characters for the name").into());
+    // The card for the person shows the name on a line of its own.
+    if name.is_empty() || name.chars().count() > NAME_LIMIT || name.contains(char::is_control) {
+        return Err(format!("Use 1 to {NAME_LIMIT} characters on one line for the name").into());
     }
-    let (kind, level) = (if wanted.kind.is_empty() { KINDS[0] } else { &wanted.kind }, if wanted.level.is_empty() { LEVELS[1] } else { &wanted.level });
-    if !KINDS.contains(&kind) || !LEVELS.contains(&level) {
+    let kind = kind(wanted);
+    if !KINDS.contains(&kind) || !LEVELS.contains(&level(wanted)) {
         return Err("Crewdy has no such kind of routine or message".into());
     }
     // A brief needs no more words from the person.
@@ -86,6 +87,21 @@ pub fn save(db: &Db, wanted: &Routine) -> Result<i64> {
             return Err("Check a page every 5 minutes or less often".into());
         }
     }
+    Ok(next)
+}
+
+fn kind(routine: &Routine) -> &str {
+    if routine.kind.is_empty() { KINDS[0] } else { &routine.kind }
+}
+
+fn level(routine: &Routine) -> &str {
+    if routine.level.is_empty() { LEVELS[1] } else { &routine.level }
+}
+
+/// Saves a routine and works out its next run. An ID of 0 makes a new one. Returns the ID.
+pub fn save(db: &Db, wanted: &Routine) -> Result<i64> {
+    let next = check(db, wanted)?;
+    let (name, instruction, kind, level) = (wanted.name.trim(), wanted.instruction.trim(), kind(wanted), level(wanted));
     let url = if kind == TRACKER { wanted.url.trim() } else { "" };
     let conn = db.conn();
     if wanted.id == 0 {
@@ -218,25 +234,31 @@ pub fn spoken_part(answer: &str) -> &str {
     first.char_indices().nth(SPOKEN_LIMIT).map_or(first, |(end, _)| &first[..end])
 }
 
-/// The routines that must run now. Each one gets its next time first, so it runs once also after a long sleep. A brief
-/// waits while the person is `away`.
+/// True while the last run of a routine is not at its end.
+fn is_running(db: &Db, id: i64) -> Result<bool> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM runs JOIN turns ON turns.id = runs.turn WHERE routine = ? AND answered = 0)";
+    Ok(db.conn().query_row(sql, [id], |row| row.get(0))?)
+}
+
+/// The routines that must run now. Each one gets its next time first, so it runs once also after a long sleep. A run
+/// that takes longer than the schedule does not pile up. A brief waits while the person is `away`.
 fn take_due(db: &Db, time: u64, away: impl Fn() -> bool) -> Result<Vec<(Routine, bool)>> {
     let mut due: Vec<Routine> = list(db, None)?;
     due.retain(|routine| routine.on && routine.next <= time);
     if due.iter().any(|routine| routine.kind == BRIEF) && away() {
         due.retain(|routine| routine.kind != BRIEF);
     }
-    for routine in &due {
+    let mut ready = Vec::new();
+    for routine in due {
         let next = Schedule::parse(&routine.schedule)?.next(db, time)?;
-        db.conn().execute("UPDATE routines SET next = ?, last = ? WHERE id = ?", params![next, time, routine.id])?;
-    }
-    Ok(due
-        .into_iter()
-        .map(|routine| {
+        db.conn().execute("UPDATE routines SET next = ? WHERE id = ?", params![next, routine.id])?;
+        if !is_running(db, routine.id)? {
+            db.conn().execute("UPDATE routines SET last = ? WHERE id = ?", params![time, routine.id])?;
             let late = routine.next + LATE_SECONDS < time && routine.kind == KINDS[0];
-            (routine, late)
-        })
-        .collect())
+            ready.push((routine, late));
+        }
+    }
+    Ok(ready)
 }
 
 impl Crewdy {
@@ -328,6 +350,7 @@ impl Crewdy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::history;
 
     fn daily(bot: &str) -> Routine {
         Routine { bot: bot.into(), name: "Morning".into(), instruction: "Check the news".into(), schedule: "0 8 * * *".into(), on: true, ..Routine::default() }
@@ -344,6 +367,11 @@ mod tests {
         assert!(take_due(&db, first + 3 * 24 * 60 * 60 + 601, || false).unwrap().is_empty());
         let next = get(&db, id).unwrap().next;
         assert!(!take_due(&db, next, || false).unwrap()[0].1);
+        // The last run still works, so the next one is left out.
+        let turn = history::add(&db, "b1", "b1", "routine:1", "x", "working").unwrap();
+        add_run(&db, id, turn, "").unwrap();
+        let next = get(&db, id).unwrap().next;
+        assert!(take_due(&db, next, || false).unwrap().is_empty() && get(&db, id).unwrap().next > next);
     }
 
     #[test]

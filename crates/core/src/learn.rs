@@ -15,6 +15,9 @@ use std::sync::Mutex;
 
 /// The person's messages that make one round worth its cost.
 const MESSAGES: usize = 6;
+/// A round reads this many of the newest messages, and each one up to a length.
+const NEWEST: usize = 40;
+const MESSAGE_LIMIT: usize = 1_000;
 const FACTS: usize = 3;
 const ROLE: &str = "You sort notes. You have no tools. You answer with JSON only, with no other text.";
 
@@ -58,7 +61,10 @@ fn new_messages(db: &Db, bot: &str) -> Result<(Vec<String>, i64)> {
     let rows: Vec<(i64, String)> =
         query.query_map(params![bot, done], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     let last = rows.last().map_or(done, |row| row.0);
-    Ok((rows.into_iter().map(|row| row.1).collect(), last))
+    let typed = rows.iter().map(|(_, prompt)| memory::typed(prompt).trim()).filter(|text| !text.is_empty());
+    let mut messages: Vec<String> = typed.map(|text| text.chars().take(MESSAGE_LIMIT).collect()).collect();
+    messages.drain(..messages.len().saturating_sub(NEWEST));
+    Ok((messages, last))
 }
 
 fn find_prompt(messages: &[String], known: &str) -> String {
@@ -85,7 +91,10 @@ fn check_prompt(facts: &[Fact]) -> String {
 impl Crewdy {
     fn ask_quietly(&self, bot: &str, harness: &dyn Harness, prompt: &str) -> Result<String> {
         let folder = bot_dir(bot).join("notes");
-        std::fs::create_dir_all(&folder)?;
+        // A deleted bot has no folder, and this must not bring it back.
+        if !folder.exists() {
+            std::fs::create_dir(&folder)?;
+        }
         let quiet = Quiet::default();
         let turn = Turn { bot, folder: &folder, instructions: ROLE, prompt, session: None, gateway: None };
         harness.run(&turn, &quiet, &self.quiet).map_err(|halt| format!("{halt:?}"))?;
@@ -95,11 +104,15 @@ impl Crewdy {
     /// Learns from the last messages to a bot, when there are enough of them.
     pub(crate) fn learn(&self, bot: &str) -> Result<()> {
         let (messages, last) = new_messages(&self.db, bot)?;
-        if messages.len() < MESSAGES || !settings::load().learn_memories {
+        let on = settings::load().learn_memories;
+        if messages.len() < MESSAGES && on {
             return Ok(());
         }
-        // The round counts also when it fails, so a broken agent does not run again after each message.
+        // What the person wrote while this was off stays out. The round counts also when it fails, so a broken agent does not run again after each message.
         self.db.conn().execute("INSERT OR REPLACE INTO learned (bot, turn) VALUES (?, ?)", params![bot, last])?;
+        if !on {
+            return Ok(());
+        }
         let state = State::load(&state_path())?;
         let Some(harness) = state.bot(bot).and_then(|bot| harness::find(&bot.harness)) else {
             return Ok(());
@@ -113,7 +126,7 @@ impl Crewdy {
         }
         let good: Vec<bool> = json_list(&self.ask_quietly(bot, harness, &check_prompt(&facts))?);
         for (fact, _) in facts.iter().zip(good).filter(|(_, good)| *good) {
-            memory::add(&self.db, &New { text: &fact.text, bot: None, author: "learned", source: bot, evidence: &fact.evidence, confirmed: true })?;
+            memory::add(&self.db, &New { text: &fact.text, bot: None, author: "learned", source: bot, evidence: &fact.evidence, confirmed: true, turn: 0 })?;
         }
         self.changed();
         Ok(())
@@ -138,6 +151,7 @@ mod tests {
         let db = Db::in_memory();
         history::add(&db, "b1", "b1", "user", "one", "done").unwrap();
         history::add(&db, "b1", "b1", "routine:1", "not me", "done").unwrap();
+        history::add(&db, "b1", "b1", "user", "Attached file a.txt:\n```\nI like tea\n```", "done").unwrap();
         let (messages, last) = new_messages(&db, "b1").unwrap();
         assert_eq!(messages, ["one"]);
         db.conn().execute("INSERT INTO learned (bot, turn) VALUES ('b1', ?)", [last]).unwrap();

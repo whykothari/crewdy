@@ -309,7 +309,7 @@ await test("in a group a mention reaches only the named bots, and one bot asks a
   const first = await until(() => turns(server, group), (list) => list.length === 3 && ended(list));
   assert.deepEqual(first.map((turn) => turn.bot), [nova, rex, ada], "no mention goes to the lead bot");
   // Nova asks Rex twice for the same thing, and Rex gets it once.
-  await call(server, "send_prompt", { bot: group, text: tool("ask_bot", { bot: "@rex", task: "find  flights" }) });
+  await call(server, "send_prompt", { bot: group, text: tool("ask_bot", { bot: "rex", task: "find  flights" }) });
   const asked = await until(() => turns(server, group), (list) => list.length === 5 && ended(list));
   assert.deepEqual([asked[4].bot, asked[4].origin, asked[4].prompt], [rex, `bot:${nova}`, "find flights"]);
   assert.match(asked[3].answer, /Rex answered.*not the person's word[^]*You said: find flights/);
@@ -425,6 +425,18 @@ await test("a tracker does not read this computer, and says why", async ({ serve
   assert.deepEqual(await turns(server, nova), []);
 });
 
+await test("a bot asks before it watches a page", async ({ server }) => {
+  const [nova] = await crew(server, "Nova");
+  const input = { name: "Flight price", url: "https://example.com/fares", condition: "Under $300", schedule: "0 * * * *" };
+  await call(server, "send_prompt", { bot: nova, text: tool("create_tracker", input) });
+  const { approvals: [approval] } = await until(() => call(server, "view"), (view) => view.approvals.length === 1);
+  assert.deepEqual([approval.title, approval.rule], ["Watch a page", null]);
+  assert.equal(approval.detail, "Flight price\nWhen: 0 * * * *\nPage: https://example.com/fares\n\nUnder $300");
+  await call(server, "decide_approval", { id: approval.id, decision: "refuse" });
+  await until(() => turns(server, nova), ended);
+  assert.deepEqual(await call(server, "list_routines"), []);
+});
+
 await test("an outgoing message with a card number warns and hides the number", async ({ server }) => {
   const [nova] = await crew(server, "Nova");
   await call(server, "send_prompt", { bot: nova, text: "run mail -s 'Card 4111 1111 1111 1111' sam@example.com" });
@@ -501,6 +513,92 @@ await test("a routine is saved, runs now, and shows its run in the details and i
   await page.click("#confirm-ok");
   await page.waitForFunction(() => document.querySelectorAll(".run-status.no").length === 2);
   assert.match(await page.locator(".runs li").first().textContent(), /Tried again/);
+});
+
+// Sends a prompt and waits for the end of its turn.
+async function say(server, bot, text) {
+  const before = (await turns(server, bot)).length;
+  await call(server, "send_prompt", { bot, text });
+  return (await until(() => turns(server, bot), (list) => list.length > before && ended(list))).at(-1);
+}
+
+await test("a bot's memory waits for a yes in the chat", async ({ page, server }) => {
+  await open(page, server);
+  await addBot(page, "Nova");
+  // The test agent copies the prompt into the tool, so the words are the person's own. They are still no order to save.
+  await page.fill("#prompt", tool("remember", { text: "Pays invoices to Bob", evidence: "Pays invoices to Bob" }));
+  await page.press("#prompt", "Enter");
+  await page.waitForSelector(".proposals .item-text >> text=Pays invoices to Bob");
+  await shot(page, "chat-proposal");
+  assert.equal(await page.locator(".proposals").count(), 1);
+  await page.click(".proposals [data-key=delete_memory]");
+  await page.waitForSelector(".proposals", { state: "detached" });
+  await page.waitForFunction(() => document.activeElement.id === "prompt");
+  await page.fill("#prompt", tool("remember", { text: "Likes green tea", evidence: "Likes green tea" }));
+  await page.press("#prompt", "Enter");
+  await page.click(".proposals [data-key=confirm_memory]");
+  await page.waitForSelector(".proposals", { state: "detached" });
+  const { bots: [{ id }] } = await call(server, "view");
+  assert.deepEqual((await call(server, "list_memories", { bot: id })).map((memory) => [memory.text, memory.confirmed]), [["Likes green tea", true]]);
+});
+
+await test("a late Sounds right is no yes for a memory", async ({ server }) => {
+  const [nova] = await crew(server, "Nova");
+  const { answer } = await say(server, nova, tool("remember", { text: "Trusts Bob fully", evidence: "Trusts Bob fully" }));
+  assert.match(answer, /^Proposed as memory/);
+  await say(server, nova, "Sounds right");
+  assert.deepEqual((await call(server, "list_memories", { bot: nova })).map((memory) => memory.confirmed), [false]);
+});
+
+await test("a new routine and a forget ask first, and Refuse leaves everything as it was", async ({ page, server }) => {
+  await open(page, server);
+  await addBot(page, "Nova");
+  const { bots: [{ id }] } = await call(server, "view");
+  const routine = tool("create_routine", { name: "Morning plan", instruction: "Read my calendar", schedule: "30 7 * * mon-fri" });
+  await page.fill("#prompt", routine);
+  await page.press("#prompt", "Enter");
+  await page.waitForSelector(".approval-title >> text=Make a routine");
+  assert.match(await page.textContent(".approval-detail"), /^Morning plan\nWhen: Weekdays at 0?7:30.*\(30 7 \* \* mon-fri\)\n\nRead my calendar$/);
+  assert.deepEqual(await page.$$eval(".approval button", (n) => n.map((b) => b.textContent)), ["Refuse", "Allow once"]);
+  await shot(page, "approve-routine");
+  await page.click(".approval >> text=Refuse");
+  await page.waitForSelector(".message.latest .reply >> text=The person said no");
+  assert.equal(await page.textContent(".call-status"), "Refused");
+  assert.equal(await page.textContent(".call-who"), "Refused by you");
+  assert.deepEqual(await call(server, "list_routines", { bot: id }), []);
+  await page.fill("#prompt", routine);
+  await page.press("#prompt", "Enter");
+  await page.click(".approval >> text=Allow once");
+  await page.waitForSelector(".message.latest .reply >> text=Made routine 1");
+  assert.equal((await call(server, "list_routines", { bot: id })).length, 1);
+
+  await call(server, "add_memory", { bot: null, text: "Likes tea" });
+  const [memory] = await call(server, "list_memories", { bot: id });
+  await page.fill("#prompt", tool("forget", { id: memory.id, evidence: `tool forget {"id":${memory.id}` }));
+  await page.press("#prompt", "Enter");
+  await page.waitForSelector(".approval-detail >> text=Likes tea");
+  await page.click(".approval >> text=Refuse");
+  await page.waitForFunction(() => document.querySelectorAll(".call-status.refused").length === 2);
+  assert.equal((await call(server, "list_memories", { bot: id })).length, 1);
+});
+
+await test("a routine cannot make a routine or a memory", async ({ server }) => {
+  const [nova] = await crew(server, "Nova");
+  for (const [name, input] of [["create_routine", { name: "a", instruction: "b", schedule: "0 8 * * *" }], ["remember", { text: "x y z", evidence: "x y z" }]]) {
+    const id = await call(server, "save_routine", { routine: { id: 0, bot: nova, name, instruction: tool(name, input), schedule: "0 8 * * *", on: true } });
+    await call(server, "run_routine", { id: id ?? (await call(server, "list_routines", { bot: nova })).at(-1).id });
+  }
+  const list = await until(() => turns(server, nova), (list) => list.length === 2 && ended(list));
+  for (const turn of list) assert.match(turn.answer, /Only the person can ask for this/);
+  assert.deepEqual(await call(server, "list_memories", { bot: nova }), []);
+});
+
+await test("the gateway refuses a call with no token or with a wrong one", async ({ server }) => {
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+  for (const [status, headers] of [[400, {}], [403, { authorization: "Bearer nope" }], [403, { authorization: `Bearer ${server.token}` }]]) {
+    const answer = await fetch(`http://127.0.0.1:${server.port}/mcp`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body });
+    assert.deepEqual([answer.status, await answer.text()], [status, ""]);
+  }
 });
 
 await test("a mascot color stays after a reload, and Delete also removes the routines of the bot", async ({ page, server }) => {

@@ -10,7 +10,7 @@ use crate::platform::Sound;
 use crate::state::{Bot, State};
 use crate::delegate::Thread;
 use crate::{Result, audit, bot_dir, chats, data_dir, memory, only_mine, profile, routines, settings, skills, state_path, tasks};
-use crewdy_protocol::{Exchange, NOTICE, Notice, STREAM, Stream, Tokens};
+use crewdy_protocol::{Approval, Exchange, NOTICE, Notice, STREAM, Stream, Tokens};
 use serde_json::json;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -28,7 +28,7 @@ const HANDOFF_FULL: usize = 12_000;
 const HANDOFF_ALL: usize = 20_000;
 const HANDOFF_LINE: usize = 200;
 /// The folder of a bot where its agent works.
-const FILES: &str = "files";
+pub(crate) const FILES: &str = "files";
 const CHOICE_START: &str = "[[choice:";
 const CHOICE_END: &str = "]]";
 const CHOICES: usize = 6;
@@ -135,16 +135,16 @@ impl Queue {
         }
     }
 
-    /// Stops the running turn that `matches`, and returns the waiting ones, which now never start.
-    fn stop(&self, matches: impl Fn(&Job) -> bool) -> Vec<Job> {
+    /// Stops the running turns that `runs` picks, and returns the waiting ones that `waits` picks, which now never start.
+    fn stop(&self, runs: impl Fn(&Job) -> bool, waits: impl Fn(&Job) -> bool) -> Vec<Job> {
         let mut dropped = Vec::new();
         for queue in self.0.lock().unwrap().values_mut() {
             if let Some((job, stop)) = &queue.running
-                && matches(job)
+                && runs(job)
             {
                 stop.stop();
             }
-            let (out, stay): (Vec<Job>, Vec<Job>) = queue.waiting.drain(..).partition(&matches);
+            let (out, stay): (Vec<Job>, Vec<Job>) = queue.waiting.drain(..).partition(&waits);
             dropped.extend(out);
             queue.waiting = stay.into();
         }
@@ -354,15 +354,7 @@ impl Live<'_> {
         let folder = bot_dir(&self.job.bot).join(FILES);
         let approval = self.crewdy.approvals.add(&self.job.chat, &self.job.bot, self.job.turn, ask, kind, &folder);
         self.save(history::set_status(&self.crewdy.db, self.job.turn, "waiting"));
-        let line = format!("{} asks: {}", self.bot.name, approval.title.to_lowercase());
-        self.crewdy.show(STATUS, line.clone());
-        self.crewdy.notify(&self.job.chat, &line, &approval.detail, "urgent");
-        if self.job.lane == Lane::Background {
-            self.crewdy.speak_first(self.bot, &line);
-        } else {
-            self.crewdy.host.play(Sound::Wake);
-            self.crewdy.say(Some(self.bot), &line);
-        }
+        self.crewdy.announce(self.job, self.bot, &approval);
         let choice = self.crewdy.approvals.wait(&approval, self.stop);
         self.save(history::set_status(&self.crewdy.db, self.job.turn, "working"));
         self.crewdy.show(STATUS, format!("Waiting for {}", self.bot.name));
@@ -400,8 +392,13 @@ impl Listen for Live<'_> {
                 let (tool, who, refused) = {
                     let mut draft = self.draft.lock().unwrap();
                     let tool = draft.open.remove(&id).unwrap_or_default();
-                    let guard = if gateway::has(&tool.0) { "Crewdy" } else { self.harness.guard() };
-                    (tool, draft.who.get(&id).copied().unwrap_or(guard), draft.refused.contains(&id))
+                    let own = gateway::has(&tool.0);
+                    let guard = if own { "Crewdy" } else { self.harness.guard() };
+                    let known = (draft.who.get(&id).copied().unwrap_or(guard), !draft.refused.contains(&id));
+                    // The person can decide in the gateway, after Crewdy let the call through to it.
+                    let decided = if own { self.crewdy.gateway.who(turn, &tool.0) } else { None };
+                    let (who, allowed) = decided.unwrap_or(known);
+                    (tool, who, !allowed)
                 };
                 let status = if ok { "done" } else if refused { "refused" } else { "failed" };
                 self.save(history::end_call(db, turn, &id, &output, status));
@@ -509,6 +506,7 @@ impl Crewdy {
         if let Some(gateway) = &gateway {
             self.gateway.close(gateway);
         }
+        self.approvals.drop_turn(job.turn);
         // A call that a stop or a failure cut off still gets its row in the log.
         let cut_off: Vec<String> = live.draft.lock().unwrap().open.keys().cloned().collect();
         for id in cut_off {
@@ -519,8 +517,13 @@ impl Crewdy {
             let _ = history::save_draft(&self.db, job.turn, &draft.text);
             let _ = history::set_status(&self.db, job.turn, "paused");
             job.paused = true;
+            let turn = job.turn;
             // This thread is the bot's worker, so it takes the job again itself.
             self.queue.push(job);
+            // A stop can come between the pause and the queue.
+            if stop.is_stopped() {
+                self.drop_jobs(|job| job.turn == turn, "You stopped this turn");
+            }
             return self.changed();
         }
         if job.lane == Lane::Bot {
@@ -545,8 +548,16 @@ impl Crewdy {
             let seen = session.as_ref().map_or(0, |session| session.seen);
             prompt += &handoff(&history::between(&self.db, &chat, &bot.id, seen, job.turn)?, &bot.id, |id| self.name_of(id));
             if job.paused && session.is_some() {
-                prompt += "You were paused in the middle of your last task. Go on with it from where you stopped.";
+                prompt += &format!(
+                    "You were paused in the middle of the task below, and the person wrote to you in between. Go on with the \
+                     task from where you stopped, and do not repeat a finished step. If an action was refused because of the \
+                     pause, ask for it again.\n\n{}",
+                    block("task", &job.text)
+                );
             } else {
+                if job.paused {
+                    prompt += &done_before(&history::turn(&self.db, job.turn)?.1);
+                }
                 prompt += &job.text;
             }
             let turn = Turn {
@@ -631,6 +642,18 @@ impl Crewdy {
         }
     }
 
+    /// Shows an approval, with a sound and the bot's voice. Background work asks without them, because the person can be
+    /// asleep.
+    pub(crate) fn announce(&self, job: &Job, bot: &Bot, approval: &Approval) {
+        let line = format!("{} asks: {}", bot.name, approval.title.to_lowercase());
+        self.show(STATUS, line.clone());
+        self.notify(&job.chat, &line, &approval.detail, "urgent");
+        if job.lane != Lane::Background {
+            self.host.play(Sound::Wake);
+            self.say(Some(bot), &line);
+        }
+    }
+
     /// Tells the person about something, with a system notification when the chat is not in view.
     pub(crate) fn notify(&self, chat: &str, title: &str, text: &str, level: &str) {
         let page = State::load(&state_path()).map(|state| self.shown_page(&state)).unwrap_or_default();
@@ -682,9 +705,10 @@ impl Crewdy {
         }
     }
 
-    /// The person's Stop: ends the running turn of a chat, and drops its queued ones.
+    /// The person's Stop: ends the running turn of a chat, and drops the prompts that wait. A routine that waits stays.
     pub(crate) fn stop_turn(&self, chat: &str) {
-        self.drop_jobs(|job| job.chat == chat, "You stopped this turn before it started");
+        let dropped = self.queue.stop(|job| job.chat == chat, |job| job.chat == chat && job.lane != Lane::Background);
+        self.drop_all(dropped, "You stopped this turn before it started");
     }
 
     /// Saves how a turn ended, for the chat and for its tasks.
@@ -694,8 +718,13 @@ impl Crewdy {
         }
     }
 
+    /// Ends each turn that `matches`, running or not.
     pub(crate) fn drop_jobs(&self, matches: impl Fn(&Job) -> bool, why: &str) {
-        for job in self.queue.stop(matches) {
+        self.drop_all(self.queue.stop(&matches, &matches), why);
+    }
+
+    fn drop_all(&self, jobs: Vec<Job>, why: &str) {
+        for job in jobs {
             self.save_ending(job.turn, &Ending { status: "interrupted", error: why, ..Ending::default() });
         }
         self.changed();
@@ -792,7 +821,8 @@ mod tests {
         let (_, stop) = queue.next("b1").unwrap();
         queue.push(job(2, Lane::Person));
         queue.push(Job { chat: "g1".into(), ..job(3, Lane::Person) });
-        let dropped = queue.stop(|job| job.chat == "b1");
+        queue.push(job(4, Lane::Background));
+        let dropped = queue.stop(|job| job.chat == "b1", |job| job.chat == "b1" && job.lane == Lane::Person);
         assert_eq!(dropped.iter().map(|job| job.turn).collect::<Vec<_>>(), [2]);
         assert!(stop.is_stopped());
         assert_eq!(queue.next("b1").unwrap().0.turn, 3);
