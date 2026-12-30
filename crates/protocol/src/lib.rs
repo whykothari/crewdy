@@ -39,7 +39,8 @@ pub struct Exchange {
     pub status: String,
     /// Why the turn failed, or what stopped it.
     pub error: String,
-    /// Who sent the prompt: "user", "routine:<id>", or "interview" when a new bot speaks first.
+    /// Who sent the prompt: "user", "routine:<id>", "bot:<id>" for a bot that asked, or "interview" and "hello" when a bot
+    /// speaks first.
     pub origin: String,
     /// The name of the harness that answered.
     pub harness: String,
@@ -126,6 +127,8 @@ pub struct Approval {
     pub sensitive: Option<String>,
     /// The rule that "Always allow" makes. None when no rule can hold this action.
     pub rule: Option<String>,
+    /// What the check of an outgoing message found, such as "Card number that ends in 1111".
+    pub warnings: Vec<String>,
     pub created: u64,
     pub expires: u64,
 }
@@ -154,6 +157,83 @@ pub struct AuditRow {
     pub result: String,
     /// The same names as in `ToolCall::who`.
     pub who: String,
+}
+
+/// A chat with more than one bot, or a chat for one piece of work. The main chat of a bot has the bot's ID and is not
+/// one of these.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Chat {
+    pub id: String,
+    /// "group" or "channel".
+    pub kind: String,
+    pub name: String,
+    /// One emoji, or empty.
+    pub icon: String,
+    /// What the chat is for. Its bots get this with their instructions.
+    pub purpose: String,
+    /// Bot IDs. The first one is the lead bot, which answers a prompt with no mention.
+    pub bots: Vec<String>,
+    pub archived: bool,
+    pub unread: bool,
+    /// "working", "waiting", "interrupted", or "idle".
+    pub state: String,
+    /// Approvals and tasks of this chat that wait for the person.
+    pub needs: usize,
+    /// The wake word is taught.
+    pub has_word: bool,
+}
+
+/// Work that a bot told the person about.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Task {
+    pub id: i64,
+    pub bot: String,
+    pub chat: String,
+    /// The last turn that worked on it. `retry` takes it.
+    pub turn: i64,
+    pub title: String,
+    /// "working", "needs_input", "review", "failed", or "resolved".
+    pub state: String,
+    pub message: String,
+    /// The task failed because its turn failed or stopped, so the turn can run again.
+    pub can_retry: bool,
+    pub created: u64,
+    pub updated: u64,
+}
+
+/// A text that a bot or the person writes and keeps.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Page {
+    pub id: i64,
+    /// Empty after its bot is deleted.
+    pub bot: String,
+    pub title: String,
+    /// "doc", "plan", "brief", or "dashboard".
+    pub kind: String,
+    /// Markdown. A list of pages has only the start of it.
+    pub body: String,
+    /// Goes up with each save. A save from an old revision is refused.
+    pub revision: i64,
+    pub updated: u64,
+    /// The chat where the bot made it.
+    pub chat: String,
+}
+
+/// Instructions that the person runs by name.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Skill {
+    /// Lowercase letters, digits, and hyphens, such as "weekly-report".
+    pub name: String,
+    pub description: String,
+    pub instructions: String,
+    /// The bots that can run it. Empty means all bots.
+    pub bots: Vec<String>,
+    /// A skill that Crewdy finds on disk stays off until the person turns it on.
+    pub on: bool,
 }
 
 /// The letter mascot of a bot. The image is frontend/src/brand/mascot/<letter>/<color>.webp.
@@ -197,6 +277,14 @@ pub struct Routine {
     /// A cron line with 5 fields, in local time.
     pub schedule: String,
     pub on: bool,
+    /// "routine", "brief" (once a day, when the person is there), or "tracker" (only when a web page changes).
+    pub kind: String,
+    /// The page that a tracker watches. Its instruction says what to look for.
+    pub url: String,
+    /// How a tracker tells the person: "info", "notice", or "urgent".
+    pub level: String,
+    /// Why the last check of the page failed, or empty.
+    pub problem: String,
     pub next: u64,
     /// The time of the last run, or 0.
     pub last: u64,
@@ -210,7 +298,7 @@ pub struct Run {
     pub turn: i64,
     pub routine: i64,
     pub time: u64,
-    /// The same states as in `Exchange::status`.
+    /// The same states as in `Exchange::status`, or "quiet" when the bot had nothing to report.
     pub status: String,
     /// Why the run was not at its time, or empty.
     pub note: String,
@@ -244,17 +332,21 @@ pub struct BotView {
     pub role: String,
     /// "working", "waiting", "interrupted", or "idle".
     pub state: String,
-    /// Approvals that wait for the person.
+    /// Approvals and tasks that wait for the person.
     pub needs: usize,
+    /// An urgent message of this bot is spoken in quiet hours too.
+    pub breaks_quiet: bool,
 }
 
 /// Everything that the window shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct View {
-    /// The ID of the bot on screen, or empty when there are none.
+    /// The ID of the bot or chat on screen, or empty when there are none.
     pub page: String,
     /// In sidebar order: the primary bot, then pinned bots, then the others.
     pub bots: Vec<BotView>,
+    /// Groups and channels, in the order added.
+    pub chats: Vec<Chat>,
     /// The mascot colors that a bot can have: the name and the hex value.
     pub colors: Vec<(String, String)>,
     pub harnesses: Vec<Harness>,
@@ -271,7 +363,7 @@ pub struct View {
     pub approvals: Vec<Approval>,
     /// Memories that a bot proposed and that wait for the person's yes.
     pub proposals: Vec<Memory>,
-    /// Approvals that wait for the person, in all chats.
+    /// Approvals and tasks that wait for the person, in all chats.
     pub needs: usize,
 }
 
@@ -297,6 +389,11 @@ pub struct Settings {
     pub history_days: u32,
     /// Crewdy finds new memories in what the person writes. This uses a little of the plan of the bot's agent.
     pub learn_memories: bool,
+    /// Quiet hours in local time, such as "22:00" to "07:00". Nothing that a bot starts makes a sound then. Empty is off.
+    pub quiet_from: String,
+    pub quiet_to: String,
+    /// The most messages in an hour that bots say aloud before the person asks.
+    pub spoken_per_hour: u32,
 }
 
 impl Default for Settings {
@@ -313,6 +410,9 @@ impl Default for Settings {
             audit_days: 90,
             history_days: 0,
             learn_memories: true,
+            quiet_from: String::new(),
+            quiet_to: String::new(),
+            spoken_per_hour: 6,
         }
     }
 }

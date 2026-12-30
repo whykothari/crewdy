@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="app.css">
   <script src="bridge.js" defer></script>
   <script src="markdown.js" defer></script>
+  <script src="work.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -26,7 +27,7 @@
       <button id="side-search" class="icon round" type="button" aria-label="Find a bot, a command, or a message" title="Find a bot, a command, or a message">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
       </button>
-      <button id="side-add" class="icon round" type="button" aria-label="Add a bot" title="Add a bot">
+      <button id="side-add" class="icon round" type="button" aria-haspopup="menu" aria-label="Add a bot, a group, or a channel" title="Add a bot, a group, or a channel">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
       </button>
     </span>
@@ -40,7 +41,15 @@
   </header>
   <div class="columns">
     <aside class="sidebar">
-      <nav id="assistants" aria-label="Assistants"></nav>
+      <div id="places" class="places" role="navigation" aria-label="Work">
+        <button id="open-tasks" type="button" data-screen="tasks" title="Tasks">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8.5 12.5 2.5 2.5 5-6M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16"/></svg><span class="label">Tasks</span><span id="needs-count" class="count" hidden></span>
+        </button>
+        <button id="open-pages" type="button" data-screen="pages" title="Pages">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h7l4 4v12H7zM14 4v4h4"/></svg><span class="label">Pages</span>
+        </button>
+      </div>
+      <nav id="assistants" aria-label="Bots and chats"></nav>
       <footer class="status">
         <button id="corner" class="corner" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="corner-menu" aria-label="Crewdy menu" title="Crewdy menu">
           <img class="mark" src="brand/favicon.svg" alt="">
@@ -66,6 +75,7 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 3 20h18zM12 10v4M12 17v.1"/></svg>
         <span class="label"></span><span class="go">Open</span>
       </button>
+      <section id="screen" class="screen" hidden></section>
       <section id="messages" class="messages" role="log" aria-live="off" aria-label="Messages"></section>
       <button id="jump" class="jump" type="button" hidden aria-label="Jump to the latest message" title="Jump to the latest message">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14m0 0-6-6m6 6 6-6"/></svg>
@@ -73,12 +83,13 @@
       <div id="retry" class="retry-bar" role="group" aria-label="Last prompt" hidden></div>
       <div id="interview" class="retry-bar" role="group" aria-label="First questions" hidden></div>
       <form id="composer" class="composer">
+        <ul id="suggest" class="popover suggest" role="listbox" aria-label="Suggestions" hidden></ul>
         <div id="attachments" class="attachments" hidden></div>
         <div class="composer-row">
           <button id="plus" class="tool plus" type="button" aria-label="Add to the prompt" aria-haspopup="menu" aria-expanded="false" aria-controls="plus-menu" title="Attach files or teach a task">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
           </button>
-          <textarea id="prompt" rows="1" aria-label="Prompt" placeholder="Ask anything"></textarea>
+          <textarea id="prompt" rows="1" aria-label="Prompt" aria-autocomplete="list" aria-controls="suggest" placeholder="Ask anything"></textarea>
           <button id="dictate" class="tool round-tool" type="button">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
           </button>
@@ -135,14 +146,51 @@
   <dialog id="routine" class="sheet" aria-labelledby="routine-title">
     <form id="routine-form" method="dialog" novalidate>
       <h2 id="routine-title"></h2>
-      <label class="field"><span>Name</span><input id="routine-name" type="text" maxlength="60" autocomplete="off" placeholder="For example, Morning plan"></label>
-      <label class="field"><span>Instruction</span><textarea id="routine-instruction" rows="4" maxlength="5000" placeholder="For example, Read my calendar and tell me what needs me today"></textarea></label>
+      <div class="field"><span>Kind</span><div id="routine-kind"></div></div>
+      <label class="field"><span>Name</span><input id="routine-name" type="text" maxlength="60" autocomplete="off"></label>
+      <label class="field" data-kind="tracker"><span>Page address</span><input id="routine-url" type="text" maxlength="2000" autocomplete="off" spellcheck="false" placeholder="https://example.com/flights"></label>
+      <label class="field"><span id="routine-instruction-label"></span><textarea id="routine-instruction" maxlength="5000"></textarea></label>
+      <div class="field" data-kind="tracker"><span>How to tell you</span><div id="routine-level"></div></div>
       <div class="field" role="group" aria-labelledby="routine-when-label"><span id="routine-when-label">When</span><div id="routine-when" class="when"></div></div>
       <p id="routine-text" class="when-text" role="status"></p>
-      <p class="muted">Routines run only while this computer is awake and Crewdy is open.</p>
+      <p id="routine-note" class="muted"></p>
       <p id="routine-error" class="field-error" role="alert" hidden></p>
       <div class="buttons">
         <button id="routine-cancel" type="button" class="push">Cancel</button>
+        <button type="submit" class="push default">Save</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="chat-sheet" class="sheet" aria-labelledby="chat-title">
+    <form id="chat-form" method="dialog" novalidate>
+      <h2 id="chat-title"></h2>
+      <p id="chat-about" class="muted"></p>
+      <div class="field-pair">
+        <label class="field"><span>Icon</span><input id="chat-icon" type="text" maxlength="16" autocomplete="off" placeholder="🙂" aria-describedby="chat-error"></label>
+        <label class="field"><span>Name</span><input id="chat-name" type="text" maxlength="40" autocomplete="off" spellcheck="false" aria-describedby="chat-error"></label>
+      </div>
+      <div id="chat-icons" class="name-ideas start" role="group" aria-label="Icon ideas"></div>
+      <label class="field"><span>Purpose</span><textarea id="chat-purpose" rows="2" maxlength="500"></textarea></label>
+      <div class="field"><span id="chat-bots-label">Bots</span><div id="chat-bots" class="picks" role="group" aria-labelledby="chat-bots-label"></div></div>
+      <div class="field"><span>Lead bot, which answers a message with no @name</span><div id="chat-lead"></div></div>
+      <p id="chat-error" class="field-error" role="alert" hidden></p>
+      <div class="buttons">
+        <button id="chat-cancel" type="button" class="push">Cancel</button>
+        <button id="chat-submit" type="submit" class="push default"></button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="skill" class="sheet" aria-labelledby="skill-title">
+    <form id="skill-form" method="dialog" novalidate>
+      <h2 id="skill-title"></h2>
+      <label class="field"><span>Name</span><input id="skill-name" type="text" maxlength="40" autocomplete="off" spellcheck="false" placeholder="weekly-report"></label>
+      <label class="field"><span>Description</span><input id="skill-description" type="text" maxlength="200" autocomplete="off" placeholder="For example, My report for Friday"></label>
+      <label class="field"><span>Instructions</span><textarea id="skill-instructions" rows="6" maxlength="20000" placeholder="What the bot must do, step by step"></textarea></label>
+      <div class="field"><span>Who can run it</span><div id="skill-who"></div></div>
+      <div id="skill-bots" class="picks" role="group" aria-label="Bots"></div>
+      <p id="skill-error" class="field-error" role="alert" hidden></p>
+      <div class="buttons">
+        <button id="skill-cancel" type="button" class="push">Cancel</button>
         <button type="submit" class="push default">Save</button>
       </div>
     </form>

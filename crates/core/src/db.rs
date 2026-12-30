@@ -99,6 +99,57 @@ const STEPS: &[&str] = &["
         time INTEGER NOT NULL,
         note TEXT NOT NULL
     );
+", "
+    -- `bots` is a JSON list of bot IDs, and the first one leads.
+    CREATE TABLE chats (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        icon TEXT NOT NULL,
+        purpose TEXT NOT NULL,
+        bots TEXT NOT NULL,
+        archived INTEGER NOT NULL DEFAULT 0,
+        unread INTEGER NOT NULL DEFAULT 0,
+        created INTEGER NOT NULL
+    );
+    CREATE TABLE tasks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        bot TEXT NOT NULL,
+        chat TEXT NOT NULL,
+        turn INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        state TEXT NOT NULL,
+        message TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        updated INTEGER NOT NULL
+    );
+    CREATE TABLE pages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        bot TEXT NOT NULL,
+        title TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        body TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        updated INTEGER NOT NULL,
+        chat TEXT NOT NULL
+    );
+    CREATE TABLE page_revisions (
+        page INTEGER NOT NULL REFERENCES pages (id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        time INTEGER NOT NULL,
+        PRIMARY KEY (page, revision)
+    );
+    -- `file` is the text that the person turned on. Another text in the file is off until the person sees it.
+    CREATE TABLE skills (name TEXT PRIMARY KEY, is_on INTEGER NOT NULL, bots TEXT NOT NULL, file TEXT NOT NULL);
+    -- `seen` is the text of a tracker's page at its last check, and `fails` counts the checks that failed in a row.
+    ALTER TABLE routines ADD COLUMN kind TEXT NOT NULL DEFAULT 'routine';
+    ALTER TABLE routines ADD COLUMN url TEXT NOT NULL DEFAULT '';
+    ALTER TABLE routines ADD COLUMN level TEXT NOT NULL DEFAULT 'notice';
+    ALTER TABLE routines ADD COLUMN seen TEXT NOT NULL DEFAULT '';
+    ALTER TABLE routines ADD COLUMN fails INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE routines ADD COLUMN problem TEXT NOT NULL DEFAULT '';
 "];
 
 pub struct Db(Mutex<Connection>);

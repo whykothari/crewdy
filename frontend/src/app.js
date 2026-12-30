@@ -58,13 +58,34 @@ function mascotImage(letter, color) {
   return element("img", { className: "mascot", src: `brand/mascot/${letter}/${color}.webp`, alt: "", decoding: "sync", draggable: false });
 }
 
-// The mascot of the bot, or the photo that the person chose.
+// The mascot of the bot, or the photo that the person chose. A deleted bot has none.
 function avatar(assistant, size = "") {
+  if (!assistant.mascot) return element("span", { className: `avatar plain ${size}`, ariaHidden: "true" }, "?");
   const url = photoOf(assistant);
   const { letter, color, hex } = assistant.mascot;
   const node = element("span", { className: `avatar ${size}` }, url ? element("img", { src: url, alt: "" }) : mascotImage(letter, color));
   node.style.setProperty("--tint", hex);
   return node;
+}
+
+// A page of the window is a bot or a chat of more bots. A group and a channel have a kind, and a bot has none.
+const isChat = (item) => Boolean(item.kind);
+const botOf = (id) => view.bots.find((bot) => bot.id === id);
+const chatOf = (id) => view.chats.find((chat) => chat.id === id);
+const pageOf = (id) => botOf(id) ?? chatOf(id);
+const nameOf = (id) => botOf(id)?.name ?? "Deleted bot";
+
+// The bot of a turn. In a group each turn has its own one, and the words of a deleted bot stay in the chat.
+function speakerOf(assistant, turn) {
+  return isChat(assistant) ? botOf(turn.bot) ?? { id: turn.bot, name: "Deleted bot" } : assistant;
+}
+
+// The picture of a bot or a chat: the icon of the chat, or its first two bots.
+function face(item, size = "") {
+  if (!isChat(item)) return avatar(item, size);
+  const bots = item.bots.map(botOf).filter(Boolean).slice(0, 2);
+  if (item.icon || item.kind === "channel" || bots.length < 2) return element("span", { className: `avatar plain ${size}`, ariaHidden: "true" }, item.icon || "#");
+  return element("span", { className: `avatar stack ${size}` }, ...bots.map((bot) => avatar(bot)));
 }
 
 // The turns of the open chat: the newest ones from the view, and the older ones that the person scrolled to.
@@ -74,6 +95,9 @@ const log = { chat: null, turns: [], complete: true, loading: null };
 const ROUTINE = "routine:";
 const isRoutine = (turn) => turn.origin.startsWith(ROUTINE);
 const isInterview = (turn) => turn?.origin === "interview";
+const ASKED = "bot:";
+// The bot that gave this turn to another bot, or null.
+const askerId = (turn) => (turn.origin.startsWith(ASKED) ? turn.origin.slice(ASKED.length) : null);
 // An interview that stopped is over, and the chat does not show it.
 const isShown = (turn) => !(isInterview(turn) && turn.status === "interrupted");
 
@@ -93,6 +117,9 @@ function historyOf(assistant) {
 }
 
 const isNote = (turn) => turn.status === "note";
+const ENDED_BADLY = ["failed", "interrupted"];
+// A prompt with more than one mention makes one turn for each bot, all in the same moment.
+const samePrompt = (one, two) => one.bot !== two.bot && one.origin === "user" && two.origin === "user" && one.prompt === two.prompt && Math.abs(one.time - two.time) <= 1;
 const isOpen = (turn) => OPEN_STATES.includes(turn?.status);
 
 function lastTurn(assistant) {
@@ -104,10 +131,16 @@ function lastTime(assistant) {
   return turn ? Math.max(turn.time, turn.answered ?? 0) : 0;
 }
 
+const needsText = (item) => (item.state === "waiting" ? "Needs your approval" : "Has a question for you");
+
 function preview(assistant) {
-  if (assistant.needs) return "Needs your approval";
+  if (assistant.needs) return needsText(assistant);
   const turn = lastTurn(assistant);
   if (!turn) return "No messages yet";
+  if (isChat(assistant)) {
+    const { name } = speakerOf(assistant, turn);
+    return isOpen(turn) ? `${name} is working` : `${name}: ${turn.error || turn.answer}`;
+  }
   if (turn.error && !isOpen(turn)) return turn.error;
   const asked = askedText(turn);
   return (isOpen(turn) ? asked || turn.answer : turn.answer || asked) || "No messages yet";
@@ -128,9 +161,9 @@ function toast(text, ms = TOAST_MS) {
 
 // The avatar with its marks: a star on the primary bot, a dot on a bot with an unread reply, and the approvals that wait.
 function markedAvatar(assistant, size = "") {
-  return element("span", { className: "avatar-wrap" }, avatar(assistant, size),
+  return element("span", { className: "avatar-wrap" }, face(assistant, size),
     assistant.primary ? element("span", { className: "badge star", title: "Primary bot", ariaLabel: "Primary bot" }, "★") : "",
-    assistant.needs ? element("span", { className: "badge needs", title: "Needs your approval", ariaLabel: "Needs your approval" }, String(assistant.needs))
+    assistant.needs ? element("span", { className: "badge needs", title: needsText(assistant), ariaLabel: needsText(assistant) }, String(assistant.needs))
       : assistant.unread ? element("span", { className: "badge unread", ariaLabel: "Unread" }) : "");
 }
 
@@ -141,13 +174,13 @@ function moreButton(assistant) {
   more.addEventListener("click", (event) => {
     event.stopPropagation();
     const box = more.getBoundingClientRect();
-    botMenu({ preventDefault() {}, clientX: box.left, clientY: box.bottom + 4 }, assistant);
+    rowMenu({ preventDefault() {}, clientX: box.left, clientY: box.bottom + 4 }, assistant);
   });
   return more;
 }
 
 function sidebarButton(assistant, kind) {
-  const label = `${assistant.name}${assistant.primary ? ", primary bot" : ""}${assistant.needs ? ", needs your approval" : ""}${assistant.unread ? ", unread" : ""}`;
+  const label = `${assistant.name}${assistant.primary ? ", primary bot" : ""}${assistant.needs ? `, ${needsText(assistant).toLowerCase()}` : ""}${assistant.unread ? ", unread" : ""}`;
   const button = kind === "tile"
     ? element("button", { type: "button", className: "tile", ariaLabel: label },
         markedAvatar(assistant, "tile-size"), element("p", { className: "name" }, assistant.name))
@@ -159,10 +192,10 @@ function sidebarButton(assistant, kind) {
             lastTime(assistant) ? element("span", { className: "age" }, age(lastTime(assistant))) : ""),
           element("p", { className: "preview" }, preview(assistant))),
         moreButton(assistant));
-  button.dataset.bot = assistant.id;
-  if (assistant.id === view.page) button.setAttribute("aria-current", "page");
+  button.dataset[isChat(assistant) ? "chat" : "bot"] = assistant.id;
+  if (assistant.id === view.page && !screen) button.setAttribute("aria-current", "page");
   button.addEventListener("click", () => openPage(assistant.id));
-  button.addEventListener("contextmenu", (event) => botMenu(event, assistant));
+  button.addEventListener("contextmenu", (event) => rowMenu(event, assistant));
   button.addEventListener("mouseenter", () => { hoverTimer = setTimeout(() => showHoverCard(button, assistant), HOVER_DELAY_MS); });
   button.addEventListener("mouseleave", hideHoverCard);
   button.addEventListener("focus", () => showHoverCard(button, assistant));
@@ -170,17 +203,17 @@ function sidebarButton(assistant, kind) {
   return button;
 }
 
+const sidebarBots = () => view.bots.filter((bot) => !bot.hidden);
+const sidebarChats = () => view.chats.filter((chat) => !chat.archived);
 // The order that ⌘1–9 and ⌥↑/⌥↓ follow: what the sidebar shows, top to bottom.
-function sidebarBots() {
-  return (view?.bots ?? []).filter((assistant) => !assistant.hidden);
-}
+const sidebarItems = () => (view ? [...sidebarBots(), ...sidebarChats()] : []);
 
 // Each refresh builds a region again. These two helpers find the focused control again by a key,
 // so a refresh never drops the keyboard focus or the caret.
 const FOCUSABLE = "button, input, select, textarea, a[href], [tabindex]";
 
 function focusKey(node) {
-  const own = node.dataset.key ?? (node.dataset.bot ? `bot:${node.dataset.bot}` : null)
+  const own = node.dataset.key ?? (node.dataset.bot ? `bot:${node.dataset.bot}` : null) ?? (node.dataset.chat ? `chat:${node.dataset.chat}` : null)
     ?? (node.id || `${node.tagName}|${node.getAttribute("aria-label") ?? ""}|${node.getAttribute("title") ?? ""}|${node.textContent.trim().slice(0, 40)}`);
   const scope = node.parentElement?.closest("[data-key]");
   return scope ? `${scope.dataset.key}/${own}` : own;
@@ -199,30 +232,47 @@ function keepFocus(region, render) {
   if (caret && typeof match.setSelectionRange === "function") match.setSelectionRange(...caret);
 }
 
-let hiddenOpen = load("hidden-open") === "true";
+// A part of the sidebar that stays closed until a click.
+function foldedRows(id, title, items) {
+  if (!items.length) return [];
+  const open = load(id) === "true";
+  const head = element("button", { type: "button", className: "section-head", ariaExpanded: String(open), dataset: { key: id } },
+    element("span", {}, title), element("span", { className: "count" }, String(items.length)));
+  head.addEventListener("click", () => { save(id, !open); renderSidebar(); });
+  return [head, ...(open ? items.map((item) => sidebarButton(item, "row")) : [])];
+}
 
 function renderSidebar() {
   hideHoverCard();
   const shown = sidebarBots();
   const top = shown.filter((a) => a.primary || a.pinned);
   const rest = shown.filter((a) => !a.primary && !a.pinned);
-  const hidden = view.bots.filter((a) => a.hidden);
+  const chats = sidebarChats();
   const nodes = [];
   if (top.length) nodes.push(element("div", { className: "pins", role: "group", ariaLabel: "Pinned bots" }, ...top.map((a) => sidebarButton(a, "tile"))));
   if (top.length && rest.length) nodes.push(element("hr", { className: "rail-divider" }));
   nodes.push(...rest.map((a) => sidebarButton(a, "row")));
   if (!view.bots.length) nodes.push(addFirstButton());
-  if (hidden.length) {
-    const head = element("button", { type: "button", className: "section-head", ariaExpanded: String(hiddenOpen), dataset: { key: "hidden-head" } },
-      element("span", {}, "Hidden Bots"), element("span", { className: "count" }, String(hidden.length)));
-    head.addEventListener("click", () => { hiddenOpen = !hiddenOpen; save("hidden-open", String(hiddenOpen)); renderSidebar(); });
-    nodes.push(head);
-    if (hiddenOpen) nodes.push(...hidden.map((a) => sidebarButton(a, "row")));
-  }
+  if (chats.length) nodes.push(element("p", { className: "nav-head" }, element("span", {}, "Groups and channels")), ...chats.map((chat) => sidebarButton(chat, "row")));
+  nodes.push(...foldedRows("hidden-open", "Hidden Bots", view.bots.filter((bot) => bot.hidden)),
+    ...foldedRows("archived-open", "Archived", view.chats.filter((chat) => chat.archived)));
   const list = document.getElementById("assistants");
   keepFocus(list, () => list.replaceChildren(...nodes));
   document.getElementById("status").textContent = view.lines[STATUS];
   document.getElementById("crew-size").textContent = crewSize(view.bots.length);
+  renderPlaces();
+}
+
+// Tasks and Pages, above the bots.
+function renderPlaces() {
+  for (const button of document.querySelectorAll("#places button")) {
+    if (button.dataset.screen === screen) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  }
+  const count = document.getElementById("needs-count");
+  count.hidden = !view.needs;
+  count.textContent = String(view.needs);
+  document.getElementById("open-tasks").ariaLabel = view.needs ? `Tasks, ${view.needs} need you` : "Tasks";
 }
 
 const PLUS = '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>';
@@ -250,7 +300,7 @@ function showHoverCard(button, assistant) {
   const railOrTile = button.classList.contains("tile") || document.body.classList.contains("sidebar-rail");
   if (!railOrTile || !button.isConnected) return;
   hoverCard.replaceChildren(
-    element("p", { className: "hover-head" }, avatar(assistant, "small"), element("span", {}, assistant.name)),
+    element("p", { className: "hover-head" }, face(assistant, "small"), element("span", {}, assistant.name)),
     element("p", { className: "hover-text" }, preview(assistant)));
   hoverCard.hidden = false;
   const box = button.getBoundingClientRect();
@@ -314,7 +364,19 @@ function splitQuestion(answer) {
   return { body: (match[1] ?? "").trim(), question: match[2].trim() };
 }
 
+// In a group a prompt with no mention goes to the lead bot, so an answer to another bot names it.
+const mentionFor = (assistant, bot) => (isChat(assistant) && bot.id !== assistant.bots[0] ? `@${bot.name} ` : "");
+
+function writeTo(assistant, bot) {
+  const box = promptBox();
+  if (!box.value) box.value = mentionFor(assistant, bot);
+  box.focus();
+  box.setSelectionRange(box.value.length, box.value.length);
+  renderComposer(assistant, false);
+}
+
 function choiceCard(assistant, exchange, active) {
+  const speaker = speakerOf(assistant, exchange);
   const { question } = splitQuestion(exchange.answer);
   const option = (key, label, action, extra = "") => {
     const button = element("button", { type: "button", className: `answer ${extra}`, disabled: !active },
@@ -325,8 +387,8 @@ function choiceCard(assistant, exchange, active) {
   };
   return element("div", { className: "ask-card", role: "group", ariaLabel: question || "Choices" },
     element("p", { className: "ask-title" }, question || "Choose an answer"),
-    ...exchange.choices.map((choice, index) => option(CHOICE_KEYS[index], choice, () => send(assistant, choice))),
-    option(String.fromCharCode(65 + exchange.choices.length), "Something else", () => promptBox().focus(), "other"));
+    ...exchange.choices.map((choice, index) => option(CHOICE_KEYS[index], choice, () => send(assistant, mentionFor(assistant, speaker) + choice))),
+    option(String.fromCharCode(65 + exchange.choices.length), "Something else", () => writeTo(assistant, speaker), "other"));
 }
 
 const ICONS = {
@@ -336,6 +398,10 @@ const ICONS = {
   speak: "M4 10v4h3l5 4V6L7 10zM16 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11",
   tool: "m5 7 5 5-5 5M13 17h6",
   alert: "M12 4 3 20h18zM12 10v4M12 17v.1",
+  asked: "m15 14 5-5-5-5M20 9H10a6 6 0 0 0-6 6v5",
+  back: "m14 6-6 6 6 6",
+  page: "M7 4h7l4 4v12H7zM14 4v4h4",
+  task: "m8.5 12.5 2.5 2.5 5-6M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16",
   clock: "M12 7.5V12l3 2M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16",
   again: "M4 12a8 8 0 0 1 13.7-5.7L20 8.5M20 4v4.5h-4.5M20 12a8 8 0 0 1-13.7 5.7L4 15.5M4 20v-4.5h4.5",
 };
@@ -438,7 +504,19 @@ const OWN_TOOLS = {
   create_routine: (input) => ["Make a routine", [input.name, input.schedule && scheduleText(String(input.schedule))].filter(Boolean).join(", ")],
   list_routines: () => ["List routines"],
   pause_routine: (input) => [input.on ? "Resume a routine" : "Pause a routine"],
+  create_tracker: (input) => ["Watch a page", [input.name, input.schedule && scheduleText(String(input.schedule))].filter(Boolean).join(", ")],
+  create_task: (input) => ["Add a task", input.title],
+  update_task: (input) => ["Update a task", [TASK_STATES[input.state], input.message].filter(Boolean).join(": ")],
+  list_tasks: () => ["List tasks"],
+  create_page: (input) => ["Make a page", input.title],
+  update_page: (input) => ["Change a page", input.title],
+  read_page: () => ["Read a page"],
+  list_pages: () => ["List pages"],
+  notify_user: (input) => ["Tell you something", input.text],
+  ask_bot: (input) => ["Ask another bot", [input.bot, input.task].filter(Boolean).join(": ")],
+  wait_for_bot: () => ["Wait for another bot"],
 };
+const TASK_STATES = { working: "Working", needs_input: "Needs you", review: "Ready for review", failed: "Failed", resolved: "Done" };
 
 function toolWords({ name, input }) {
   if (!Object.hasOwn(OWN_TOOLS, name)) return { name, text: String(input ?? ""), more: [["Input", String(input ?? "")]] };
@@ -446,7 +524,7 @@ function toolWords({ name, input }) {
   try { fields = Object(JSON.parse(input)); } catch { /* The name of the tool still says enough. */ }
   // The model wrote these fields, so each one can have any type.
   const [label, text] = OWN_TOOLS[name](fields);
-  const more = [["You said", fields.evidence], ["Instruction", fields.instruction]];
+  const more = [["You said", fields.evidence], ["Instruction", fields.instruction], ["Page", fields.url], ["What to look for", fields.condition], ["Text", fields.body]];
   return { name: label, text: String(text ?? ""), more: more.filter(([, value]) => value).map(([part, value]) => [part, String(value)]) };
 }
 
@@ -466,7 +544,20 @@ function callNode(turn, call) {
       who ? element("p", { className: "call-who" }, who) : ""));
   // Saved on the click, not on the later toggle event, so a redraw between them keeps the new state.
   summary.addEventListener("click", () => { if (node.open) openCalls.delete(key); else openCalls.add(key); });
-  return node;
+  const page = pageOfCall(call);
+  if (!page) return node;
+  // Beside the summary and not in it, because a button in a button does not work with a screen reader.
+  const open = element("button", { type: "button", className: "push open-page", dataset: { key: `page-${call.id}` } }, "Open page");
+  open.addEventListener("click", () => openLibrary(page));
+  return element("div", { className: "call-line" }, node, open);
+}
+
+// The page that a bot made or changed with this call, or 0. The gateway gives the number of a new page in its answer.
+function pageOfCall({ name, status, input, output }) {
+  if (status !== "done") return 0;
+  if (name === "create_page") return Number(output.match(/^Made page (\d+)/)?.[1] ?? 0);
+  if (name !== "update_page") return 0;
+  try { return Number(JSON.parse(input).id) || 0; } catch { return 0; }
 }
 
 function callList(turn) {
@@ -489,7 +580,7 @@ const SENSITIVE = {
   password: "This uses a password or a key, so Crewdy asks you each time.",
 };
 
-async function decide(approval, decision, card) {
+async function decide(approval, decision, card, after) {
   for (const button of card.querySelectorAll("button")) button.disabled = true;
   try {
     await invoke("decide_approval", { id: approval.id, decision });
@@ -499,6 +590,7 @@ async function decide(approval, decision, card) {
     for (const button of card.querySelectorAll("button")) button.disabled = false;
   }
   await refresh();
+  after?.();
 }
 
 // What "always" covers: the command on the card, or a web site.
@@ -510,7 +602,7 @@ function alwaysLabel(approval) {
 
 // The schedule of a routine in words, with the exact fields after it.
 function approvalDetail({ tool, detail }) {
-  if (!["create_routine", "pause_routine"].includes(tool)) return detail;
+  if (!["create_routine", "pause_routine", "create_tracker"].includes(tool)) return detail;
   // The first line is the name, which the bot chose.
   return detail.replace(/^(.*\n)When: (.+)$/m, (line, name, schedule) => {
     const words = scheduleText(schedule);
@@ -518,20 +610,23 @@ function approvalDetail({ tool, detail }) {
   });
 }
 
-function approvalCard(assistant, approval) {
+// after runs when the answer is in, for a screen that must put the focus in a new place.
+function approvalCard(assistant, approval, after) {
   const expires = element("span", { className: "expires muted" });
   expires.dataset.until = String(approval.expires);
   tickExpiry(expires);
   const card = element("div", { className: "approval", role: "group", ariaLabel: `${assistant.name} asks: ${approval.title}` });
   const button = (decision, label, tone, title = "") => {
     const node = element("button", { type: "button", className: `push ${tone}`, title, dataset: { key: `${approval.id}-${decision}` } }, label);
-    node.addEventListener("click", () => decide(approval, decision, card));
+    node.addEventListener("click", () => decide(approval, decision, card, after));
     return node;
   };
   card.append(
     element("div", { className: "approval-head" }, icon("alert"), element("p", { className: "approval-title" }, approval.title), expires),
     element("pre", { className: "approval-detail", tabIndex: 0, ariaLabel: "The exact action" }, approvalDetail(approval)),
     ...(approval.sensitive ? [element("p", { className: "approval-why" }, SENSITIVE[approval.sensitive] ?? "Crewdy asks you each time for this.")] : []),
+    approval.warnings.length ? element("div", { className: "approval-warnings", role: "note" }, element("p", {}, "Private details in this message"),
+      element("ul", {}, ...approval.warnings.map((text) => element("li", {}, text)))) : "",
     element("div", { className: "buttons" },
       button("refuse", "Refuse", ""),
       ...(approval.rule ? [button("always", alwaysLabel(approval), "", `Allow ${approval.rule}. You can change it in Rules.`)] : []),
@@ -550,8 +645,8 @@ const routineId = (turn) => Number(turn.origin.slice(ROUTINE.length));
 
 function routineLabel(turn) {
   if (!lists.has(listName("list_routines", turn.bot))) loadList("list_routines", turn.bot, { bot: turn.bot });
-  const name = listOf("list_routines", turn.bot)?.find((routine) => routine.id === routineId(turn))?.name;
-  return name ? `Routine: ${name}` : "Routine";
+  const routine = listOf("list_routines", turn.bot)?.find((item) => item.id === routineId(turn));
+  return routine ? `${ROUTINE_KINDS[routine.kind]?.[0] ?? "Routine"}: ${routine.name}` : "Routine";
 }
 
 // A routine has this line in the place of a prompt. It opens the routine in the details.
@@ -566,6 +661,11 @@ function errorNode(assistant, turn) {
   return element("div", { className: "turn-error" }, icon("alert"),
     element("div", {}, element("p", {}, turn.error || (turn.status === "interrupted" ? "This turn stopped before the end." : `${assistant.name} could not answer.`)),
       fix && fix !== turn.error ? element("p", { className: "muted" }, fix) : ""));
+}
+
+// A bot gave this turn to another bot of the group. Its words are no words of the person.
+function askedLine(turn, speaker) {
+  return element("p", { className: "asked-line", title: turn.prompt }, icon("asked"), element("span", {}, `${nameOf(askerId(turn))} asked ${speaker.name}: ${turn.prompt}`));
 }
 
 const count = new Intl.NumberFormat();
@@ -586,11 +686,13 @@ function replyNode(assistant, turn, body, final) {
 }
 
 // The parts of one turn, top to bottom: the prompt, the tools, the reply, and what waits for the person.
-function turnParts(assistant, turn, { label, final, approvals }) {
+function turnParts(assistant, turn, { label, final, approvals, again }) {
+  const speaker = speakerOf(assistant, turn);
   const parts = label ? [element("p", { className: "time" }, label)] : [];
   if (isNote(turn)) return [...parts, element("p", { className: "note-line" }, turn.answer)];
   if (isRoutine(turn)) parts.push(routineLine(turn));
-  else if (turn.prompt) {
+  else if (askerId(turn)) parts.push(askedLine(turn, speaker));
+  else if (turn.prompt && !again) {
     parts.push(element("div", { className: "message you", dataset: { key: `m${turn.id}-you` } },
       element("p", { className: "bubble you" }, turn.prompt),
       element("div", { className: "acts" },
@@ -598,20 +700,20 @@ function turnParts(assistant, turn, { label, final, approvals }) {
         actionButton("again", "Send again", () => send(assistant, turn.prompt)))));
   }
   const open = isOpen(turn);
-  if (!open && turn.prompt && turn.answer && turn.answered >= turn.time) {
-    parts.push(element("p", { className: "took" }, `Replied in ${duration(turn.answered - turn.time)}`));
-  }
+  const took = !open && turn.prompt && turn.answer && turn.answered >= turn.time ? `Replied in ${duration(turn.answered - turn.time)}` : "";
+  if (isChat(assistant)) parts.push(element("p", { className: "speaker" }, avatar(speaker, "small"), element("span", { className: "name" }, speaker.name), element("span", { className: "muted" }, took)));
+  else if (took) parts.push(element("p", { className: "took" }, took));
   if (turn.calls?.length) parts.push(callList(turn));
   if (open) {
     // showLive fills this from the stream events, with no redraw of the turn.
     if (turn.status !== "queued") parts.push(element("div", { className: "message them live", hidden: true }, element("div", { className: "reply" })));
-    parts.push(waitingNode(assistant, turn), ...approvals.map((approval) => approvalCard(assistant, approval)));
+    parts.push(waitingNode(speaker, turn), ...approvals.map((approval) => approvalCard(speaker, approval)));
     return parts;
   }
   const choices = turn.answer && turn.choices?.length ? turn.choices : null;
   const body = choices ? splitQuestion(turn.answer).body : turn.answer;
-  if (body) parts.push(replyNode(assistant, turn, body, final));
-  if (turn.error || ["failed", "interrupted"].includes(turn.status)) parts.push(errorNode(assistant, turn));
+  if (body) parts.push(replyNode(speaker, turn, body, final));
+  if (turn.error || ENDED_BADLY.includes(turn.status)) parts.push(errorNode(speaker, turn));
   // Only the newest card takes a click. Older questions have their answer below them.
   if (choices && final) parts.push(choiceCard(assistant, turn, !sending));
   return parts;
@@ -640,7 +742,7 @@ function patchThread(box, assistant) {
   const turns = historyOf(assistant);
   let changed = false;
   if (!turns.length) {
-    const key = JSON.stringify([assistant.id, assistant.name, assistant.mascot, assistant.avatar, Boolean(photoOf(assistant))]);
+    const key = JSON.stringify([assistant, isChat(assistant) || Boolean(photoOf(assistant))]);
     if (box.dataset.empty === key) return false;
     clearThread(box);
     box.dataset.empty = key;
@@ -656,11 +758,15 @@ function patchThread(box, assistant) {
   const today = new Date().toDateString();
   const seen = new Set();
   let before = 0;
+  let above = null;
   let place = log.complete ? box.firstElementChild : box.querySelector(":scope > .older").nextElementSibling;
   for (const turn of turns) {
     const final = turn === last;
     const approvals = isOpen(turn) ? view.approvals.filter((approval) => approval.exchange === turn.id) : [];
-    const context = [before, final, final && sending, today, assistant.name, final && agentFix(assistant), allCalls.has(turn.id), approvals.map((a) => a.id), isRoutine(turn) && routineLabel(turn)].join("|");
+    const speaker = speakerOf(assistant, turn);
+    const again = isChat(assistant) && above !== null && samePrompt(above, turn);
+    const people = isChat(assistant) && [again, speaker.name, speaker.avatar, speaker.mascot?.color, photoOf(speaker) !== null, assistant.bots[0], askerId(turn) && nameOf(askerId(turn))];
+    const context = [before, final, final && sending, today, assistant.name, final && agentFix(speaker), allCalls.has(turn.id), approvals.map((a) => a.id), isRoutine(turn) && routineLabel(turn), people].join("|");
     let row = rows.get(turn.id);
     if (!row) rows.set(turn.id, row = { node: element("div", { className: "turn", dataset: { turn: String(turn.id) } }) });
     // An older turn is the same object at each refresh, so most rows end at this test.
@@ -668,7 +774,7 @@ function patchThread(box, assistant) {
       // The text of an open turn comes from the stream, so a new draft does not build the turn again.
       const json = JSON.stringify(isOpen(turn) ? { ...turn, answer: "" } : turn);
       if (row.json !== json || row.context !== context) {
-        const parts = turnParts(assistant, turn, { label: timeLabelFor(turn, before), final, approvals });
+        const parts = turnParts(assistant, turn, { label: timeLabelFor(turn, before), final, approvals, again });
         keepFocus(row.node, () => row.node.replaceChildren(...parts));
         row.node.classList.remove("settled");
         changed = true;
@@ -680,6 +786,7 @@ function patchThread(box, assistant) {
     if (isOpen(turn)) showLive(row);
     seen.add(turn.id);
     before = turn.time;
+    above = turn;
   }
   if (rows.size > seen.size) {
     for (const [id, row] of rows) if (!seen.has(id)) { row.node.remove(); rows.delete(id); }
@@ -701,10 +808,11 @@ function patchProposals(box, assistant, last) {
   const signature = JSON.stringify(open);
   if ((old?.dataset.signature ?? "[]") === signature) return false;
   if (!open.length) { old.remove(); return true; }
-  const node = old ?? element("div", { className: "proposals", role: "group", ariaLabel: `What ${assistant.name} wants to remember` });
+  const who = isChat(assistant) ? "your crew" : assistant.name;
+  const node = old ?? element("div", { className: "proposals", role: "group", ariaLabel: `What ${who} wants to remember` });
   node.dataset.signature = signature;
   const next = () => (box.querySelector(".proposals .default") ?? promptBox()).focus();
-  keepFocus(node, () => node.replaceChildren(element("p", { className: "section" }, `Can ${assistant.name} remember this?`), ...open.map((memory) => proposalCard(memory, next))));
+  keepFocus(node, () => node.replaceChildren(element("p", { className: "section" }, `Can ${who} remember this?`), ...open.map((memory) => proposalCard(memory, next))));
   if (!old) box.append(node);
   return true;
 }
@@ -773,9 +881,11 @@ function emptyChat(assistant) {
     return button;
   });
   return element("div", { className: "empty" },
-    avatar(assistant, "large"),
+    face(assistant, "large"),
     element("p", { className: "empty-name" }, assistant.name),
-    element("p", {}, `Say "${assistant.name}", then your prompt. Or type it below.`),
+    isChat(assistant) && assistant.purpose ? element("p", {}, assistant.purpose) : "",
+    element("p", {}, isChat(assistant) && !assistant.has_word ? "Type a prompt below. Use @ and a name to choose who answers."
+      : `Say "${assistant.name}", then your prompt. Or type it below.`),
     element("div", { className: "starters" }, ...starters));
 }
 
@@ -826,17 +936,18 @@ function announce(assistant) {
   if (same && heard.id === turn?.id && heard.status === turn?.status) return;
   Object.assign(heard, { chat: assistant.id, id: turn?.id, status: turn?.status });
   if (!same || !turn) return;
+  const { name } = speakerOf(assistant, turn);
   const line = {
-    done: `${assistant.name} replied: ${turn.answer.slice(0, HEARD_LIMIT)}`,
-    waiting: `${assistant.name} waits for your approval`,
-    failed: `${assistant.name} could not answer. ${turn.error}`,
-    interrupted: `${assistant.name} stopped. ${turn.error}`,
+    done: `${name} replied: ${turn.answer.slice(0, HEARD_LIMIT)}`,
+    waiting: `${name} waits for your approval`,
+    failed: `${name} could not answer. ${turn.error}`,
+    interrupted: `${name} stopped. ${turn.error}`,
   }[turn.status];
   if (line) document.getElementById("announcer").textContent = line;
 }
 
 function renderChat(assistant) {
-  document.getElementById("title").replaceChildren(avatar(assistant, "small"), assistant.name);
+  document.getElementById("title").replaceChildren(face(assistant, "small"), assistant.name);
   const box = document.getElementById("messages");
   const changedBot = chatBot !== assistant.id;
   if (changedBot) {
@@ -869,7 +980,7 @@ function readOlder(chat) {
 }
 
 async function loadOlder() {
-  const assistant = currentAssistant();
+  const assistant = currentChat();
   if (!assistant || log.complete || log.loading || log.chat !== assistant.id) return;
   try { await readOlder(assistant.id); } catch (error) { return toast(String(error)); }
   if (view.page !== assistant.id) return;
@@ -882,7 +993,7 @@ async function loadOlder() {
 // Opens a chat at one message, and loads older pages until the message is there.
 async function openMessage(chat, id) {
   await openPage(chat);
-  const assistant = currentAssistant();
+  const assistant = currentChat();
   if (assistant?.id !== chat) return toast("This chat is not here any more");
   try {
     while (log.chat === chat && !log.complete && log.turns[0].id > id) await readOlder(chat);
@@ -918,12 +1029,24 @@ function ranText(turn) {
   return `Already done: ${ran.slice(0, 2).join(", ")}${more}.`;
 }
 
+// The turn that Try again starts again. In a group each bot that got the last prompt counts.
+function badTurn(assistant) {
+  const last = lastTurn(assistant);
+  return last && historyOf(assistant).findLast((turn) => (turn === last || samePrompt(turn, last)) && ENDED_BADLY.includes(turn.status));
+}
+
+function workOf(turn) {
+  if (isRoutine(turn)) return "its routine";
+  if (askerId(turn)) return `its part for ${nameOf(askerId(turn))}`;
+  return turn.origin === "user" ? "your last prompt" : "its first message";
+}
+
 function renderRetryBar(assistant) {
   const bar = document.getElementById("retry");
-  const turn = lastTurn(assistant);
-  const needed = ["failed", "interrupted"].includes(turn?.status);
-  const work = !needed || (!isRoutine(turn) && !isInterview(turn)) ? "your last prompt" : isRoutine(turn) ? "its routine" : "its first message";
-  const key = needed ? `${turn.id}|${turn.status}|${assistant.name}` : "";
+  const turn = badTurn(assistant);
+  const needed = Boolean(turn);
+  const name = needed && speakerOf(assistant, turn).name;
+  const key = needed ? `${turn.id}|${turn.status}|${name}` : "";
   if (bar.dataset.key === key) return;
   bar.dataset.key = key;
   bar.hidden = !needed;
@@ -936,7 +1059,7 @@ function renderRetryBar(assistant) {
     await refresh();
   });
   bar.replaceChildren(element("div", { className: "text" },
-    element("p", {}, turn.status === "failed" ? `${assistant.name} could not finish ${work}.` : `${assistant.name} stopped before the end.`),
+    element("p", {}, turn.status === "failed" ? `${name} could not finish ${workOf(turn)}.` : `${name} stopped before the end.`),
     element("p", { className: "muted" }, ranText(turn))), again);
 }
 
@@ -970,11 +1093,12 @@ function renderInterviewBar(assistant) {
 function renderNeedsBar() {
   tidyNotices();
   const bar = document.getElementById("needs-bar");
-  const others = view.approvals.filter((approval) => approval.chat !== view.page).sort((a, b) => a.created - b.created);
+  // Tasks shows each approval itself, and another screen covers the open chat.
+  const others = screen === "tasks" ? [] : view.approvals.filter((approval) => screen || approval.chat !== view.page).sort((a, b) => a.created - b.created);
   bar.hidden = !others.length;
   if (!others.length) return;
   const names = new Set(others.map((approval) => approval.bot));
-  const name = view.bots.find((bot) => bot.id === others[0].bot)?.name ?? "A bot";
+  const name = botOf(others[0].bot)?.name ?? "A bot";
   bar.querySelector(".label").textContent = names.size > 1 ? `${names.size} bots wait for your approval` : `${name} waits for your approval: ${others[0].title}`;
   bar.dataset.chat = others[0].chat;
 }
@@ -984,7 +1108,7 @@ document.getElementById("needs-bar").addEventListener("click", (event) => openPa
 function tidyNotices() {
   for (const node of document.querySelectorAll(".notice.urgent")) {
     const waits = view.approvals.some((approval) => approval.chat === node.dataset.chat);
-    if (node.dataset.chat === view.page || (node.dataset.waits && !waits)) node.remove();
+    if ((node.dataset.chat === view.page && !screen) || (node.dataset.waits && !waits)) node.remove();
     else if (waits) node.dataset.waits = "true";
   }
 }
@@ -995,16 +1119,19 @@ const NOTICES_SHOWN = 3;
 
 function showNotice({ chat, title, text, level }) {
   // The open chat shows the same thing itself.
-  if (chat && chat === view?.page && document.hasFocus()) return;
+  if (chat && chat === view?.page && !screen && document.hasFocus()) return;
   const list = document.getElementById("notices");
   const node = element("div", { className: `notice ${level}`, dataset: { chat } });
+  const same = [...list.children].find((old) => old.dataset.chat === chat && old.querySelector(".notice-text").textContent === title + text);
+  same?.remove();
   const open = element("button", { type: "button", className: "notice-text" }, element("span", { className: "notice-title" }, title), element("span", { className: "muted" }, text));
-  open.addEventListener("click", () => { node.remove(); if (view.bots.some((bot) => bot.id === chat)) openPage(chat); });
+  open.addEventListener("click", () => { node.remove(); if (pageOf(chat)) openPage(chat); });
   const close = element("button", { type: "button", className: "close", ariaLabel: "Close" }, icon("close"));
   close.addEventListener("click", () => node.remove());
   node.append(open, close);
   list.append(node);
-  while (list.children.length > NOTICES_SHOWN) list.firstElementChild.remove();
+  // An urgent line stays longest.
+  while (list.children.length > NOTICES_SHOWN) (list.querySelector(".notice:not(.urgent)") ?? list.firstElementChild).remove();
   if (level !== "urgent") setTimeout(() => node.remove(), NOTICE_MS);
 }
 
@@ -1054,12 +1181,20 @@ function renderComposer(assistant, changedBot) {
   const turn = lastTurn(assistant);
   const asks = !isOpen(turn) && turn?.choices?.length > 0;
   document.getElementById("stop").hidden = !isBusy(assistant);
-  document.getElementById("stop").title = `Stop ${assistant.name}`;
-  box.placeholder = asks ? "Type your answer, or talk about something else"
-    : isBusy(assistant) ? `Add a message. ${assistant.name} reads it next.` : `Ask ${assistant.name} anything`;
+  document.getElementById("stop").title = isChat(assistant) ? `Stop the work in ${assistant.name}` : `Stop ${assistant.name}`;
+  box.placeholder = asks && !mentionFor(assistant, speakerOf(assistant, turn)) ? "Type your answer, or talk about something else" : promptHint(assistant);
   const dictate = document.getElementById("dictate");
   dictate.title = `Talk to ${assistant.name} now, with no wake word`;
   dictate.ariaLabel = dictate.title;
+}
+
+// In a group the hint says who answers a message with no mention.
+function promptHint(assistant) {
+  const busy = isBusy(assistant);
+  if (!isChat(assistant)) return busy ? `Add a message. ${assistant.name} reads it next.` : `Ask ${assistant.name} anything`;
+  const lead = nameOf(assistant.bots[0]);
+  const start = busy ? "Add a message." : `Message ${assistant.name}.`;
+  return assistant.bots.length > 1 ? `${start} With no @name, it goes to ${lead}.` : `${start} It goes to ${lead}.`;
 }
 
 async function send(assistant, text) {
@@ -1080,12 +1215,13 @@ async function send(assistant, text) {
   }
 }
 
-function currentAssistant() {
-  return view?.bots.find((a) => a.id === view.page);
+// The bot or the chat on screen.
+function currentChat() {
+  return view ? pageOf(view.page) : undefined;
 }
 
 async function sendTyped() {
-  const assistant = currentAssistant();
+  const assistant = currentChat();
   const box = promptBox();
   if (!assistant || (!box.value.trim() && !attached.files.length)) return;
   const typed = box.value;
@@ -1095,6 +1231,7 @@ async function sendTyped() {
   attached.files = [];
   renderAttachments();
   fitPrompt();
+  drawSuggestions();
   if (!(await send(assistant, text))) {
     box.value = typed;
     attached.files = files;
@@ -1102,6 +1239,75 @@ async function sendTyped() {
     fitPrompt();
     renderComposer(assistant, false);
   }
+}
+
+// The list above the text box: the bots of a group after @, and the skills of a bot after / at the start.
+const suggest = { list: document.getElementById("suggest"), items: [], active: 0, closed: false };
+
+// The skills that a prompt here can run. With no mention, a prompt in a group goes to the lead bot.
+function skillsFor(assistant) {
+  const bot = isChat(assistant) ? assistant.bots[0] : assistant.id;
+  return (listOf("list_skills", "") ?? []).filter((skill) => skill.on && (!skill.bots.length || skill.bots.includes(bot)));
+}
+
+function suggestions(assistant) {
+  const box = promptBox();
+  if (box.selectionStart !== box.selectionEnd) return [];
+  const before = box.value.slice(0, box.selectionStart);
+  const slash = before.match(/^\/(\S*)$/)?.[1];
+  if (slash !== undefined) {
+    if (!lists.has(listName("list_skills", ""))) loadList("list_skills", "", {});
+    const fill = (name) => () => replaceTyped(before.length, `/${name} `);
+    const found = skillsFor(assistant).filter((skill) => skill.name.startsWith(slash.toLowerCase()));
+    if (found.length || slash || !listOf("list_skills", "")) return found.map((skill) => ({ lead: element("span", { className: "lead" }, "/"), name: skill.name, hint: skill.description, run: fill(skill.name) }));
+    return [{ lead: element("span", { className: "lead" }, "/"), name: "No skills for this chat yet", hint: "Open Settings to make one", run: () => openSettings("Skills") }];
+  }
+  if (!isChat(assistant) || assistant.bots.length < 2) return [];
+  const typed = before.match(/(?:^|[\s(])@([^@\n]*)$/)?.[1];
+  if (typed === undefined) return [];
+  return assistant.bots.map(botOf).filter((bot) => bot?.name.toLowerCase().startsWith(typed.toLowerCase())).map((bot) => ({
+    lead: avatar(bot, "small"), name: bot.name, hint: bot.id === assistant.bots[0] ? "Lead bot" : bot.role, run: () => replaceTyped(typed.length + 1, `@${bot.name} `) }));
+}
+
+// Puts text in the place of the last typed letters before the caret.
+function replaceTyped(length, text) {
+  const box = promptBox();
+  box.setRangeText(text, box.selectionStart - length, box.selectionStart, "end");
+  box.dispatchEvent(new Event("input", { bubbles: true }));
+  box.focus();
+}
+
+function drawSuggestions() {
+  const assistant = currentChat();
+  const items = assistant && document.activeElement === promptBox() ? suggestions(assistant) : [];
+  // Escape closes the list for this word only.
+  if (!items.length) suggest.closed = false;
+  suggest.items = suggest.closed ? [] : items;
+  suggest.active = Math.min(suggest.active, Math.max(0, suggest.items.length - 1));
+  suggest.list.hidden = !suggest.items.length;
+  suggest.list.replaceChildren(...suggest.items.map((item, index) => {
+    const row = element("li", { id: `suggest-${index}`, role: "option", ariaSelected: String(index === suggest.active) },
+      item.lead, element("span", { className: "label" }, item.name), item.hint ? element("span", { className: "hint" }, item.hint) : "");
+    // mousedown would take the focus from the text box, and the list would close before the click.
+    row.addEventListener("mousedown", (event) => event.preventDefault());
+    row.addEventListener("click", item.run);
+    return row;
+  }));
+  promptBox().setAttribute("aria-activedescendant", suggest.items.length ? `suggest-${suggest.active}` : "");
+  document.getElementById(`suggest-${suggest.active}`)?.scrollIntoView({ block: "nearest" });
+}
+
+// Returns true when the list used the key.
+function suggestKey(event) {
+  if (!suggest.items.length || event.isComposing || event.shiftKey) return false;
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (step) suggest.active = (suggest.active + step + suggest.items.length) % suggest.items.length;
+  else if (event.key === "Escape") suggest.closed = true;
+  else if (event.key === "Enter" || event.key === "Tab") suggest.items[suggest.active].run();
+  else return false;
+  event.preventDefault();
+  drawSuggestions();
+  return true;
 }
 
 // Attach files: bots take text only, so Crewdy reads text files and puts them in the prompt.
@@ -1116,7 +1322,7 @@ function renderAttachments() {
     remove.addEventListener("click", () => {
       attached.files.splice(index, 1);
       renderAttachments();
-      const assistant = currentAssistant();
+      const assistant = currentChat();
       if (assistant) renderComposer(assistant, false);
     });
     return element("span", { className: "chip" }, element("span", { className: "chip-name" }, file.name), remove);
@@ -1132,7 +1338,7 @@ async function attachFiles(list) {
     attached.files.push({ name: file.name, text });
   }
   renderAttachments();
-  const assistant = currentAssistant();
+  const assistant = currentChat();
   if (assistant) renderComposer(assistant, false);
   promptBox().focus();
 }
@@ -1162,7 +1368,7 @@ document.getElementById("attach").addEventListener("click", () => { setPlusMenu(
 document.getElementById("attach-file").addEventListener("change", (event) => { attachFiles([...event.target.files]); event.target.value = ""; });
 document.getElementById("teach-task").addEventListener("click", async () => {
   setPlusMenu(false);
-  const assistant = currentAssistant();
+  const assistant = currentChat();
   if (!assistant) return;
   try {
     await invoke("dictate", { bot: assistant.id, task: true });
@@ -1177,10 +1383,14 @@ document.getElementById("composer").addEventListener("drop", (event) => {
   if (event.dataTransfer?.files.length) attachFiles([...event.dataTransfer.files]);
 });
 
-document.getElementById("stop").addEventListener("click", () => { const a = currentAssistant(); if (a) stopTurn(a); });
+document.getElementById("stop").addEventListener("click", () => { const a = currentChat(); if (a) stopTurn(a); });
 document.getElementById("composer").addEventListener("submit", (event) => { event.preventDefault(); sendTyped(); });
-promptBox().addEventListener("input", () => { fitPrompt(); const a = currentAssistant(); if (a) renderComposer(a, false); });
+promptBox().addEventListener("input", () => { fitPrompt(); const a = currentChat(); if (a) renderComposer(a, false); suggest.active = 0; drawSuggestions(); });
+promptBox().addEventListener("blur", drawSuggestions);
+promptBox().addEventListener("click", drawSuggestions);
+promptBox().addEventListener("keyup", (event) => { if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) drawSuggestions(); });
 promptBox().addEventListener("keydown", (event) => {
+  if (suggestKey(event)) return;
   // Return sends and Shift+Return starts a new line. A Return that ends an IME word does not send.
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
@@ -1193,18 +1403,18 @@ document.getElementById("voice").addEventListener("click", () => {
   else toggleListening().then(refresh);
 });
 document.getElementById("dictate").addEventListener("click", async () => {
-  const assistant = currentAssistant();
+  const assistant = currentChat();
   if (!assistant) return;
   try { await invoke("dictate", { bot: assistant.id }); toast(`Talk to ${assistant.name} now`); } catch (error) { toast(String(error)); }
 });
 document.getElementById("share").addEventListener("click", async () => {
-  const assistant = currentAssistant();
+  const assistant = currentChat();
   if (!assistant) return;
   try { await invoke("copy_chat", { bot: assistant.id }); toast("Chat copied as text"); } catch (error) { toast(String(error)); }
 });
 // With the focus outside a text field, the letter keys choose on the newest choice card.
 document.addEventListener("keydown", (event) => {
-  if (event.metaKey || event.ctrlKey || event.altKey || event.target.closest("input, textarea, select, [contenteditable], dialog")) return;
+  if (screen || event.metaKey || event.ctrlKey || event.altKey || event.target.closest("input, textarea, select, [contenteditable], dialog")) return;
   const key = event.key.length === 1 ? event.key.toUpperCase() : "";
   const choice = key && document.querySelector(`.ask-card .answer[data-key="${key}"]:not(:disabled)`);
   if (!choice) return;
@@ -1343,8 +1553,10 @@ function statusCard(assistant) {
   const [label, text] = STATES[state];
   const art = element("div", { className: `status-art ${state}`, ariaHidden: "true" }, avatar(assistant));
   if (state === "idle") art.append(element("span", { className: "zz" }, "z"), element("span", { className: "zz small" }, "z"));
-  const words = element("span", { className: "text" }, element("p", { className: "label" }, label), element("p", { className: "muted" }, text));
-  if (["working", "waiting"].includes(state)) {
+  // Stop ends the work in this chat only.
+  const elsewhere = ["working", "waiting"].includes(state) && !isBusy(assistant);
+  const words = element("span", { className: "text" }, element("p", { className: "label" }, label), element("p", { className: "muted" }, elsewhere ? "In a group or a channel" : text));
+  if (["working", "waiting"].includes(state) && !elsewhere) {
     const stop = element("button", { type: "button", className: "push stop-turn" }, "Stop");
     stop.addEventListener("click", () => stopTurn(assistant));
     words.append(stop);
@@ -1535,22 +1747,104 @@ function rulesGroup(assistant) {
 const headParts = (assistant) => [
   element("div", { className: "who" }, photoButton(assistant), nameLine(assistant)),
   element("p", { className: "section" }, "Status"),
-  statusCard(assistant)];
+  statusCard(assistant),
+  workLinks(assistant)];
+
+function wakeGroup(item, problem, fix) {
+  const teach = element("button", { type: "button", className: "push wide" }, "Teach wake name…");
+  teach.addEventListener("click", () => openTeach(item, item.name));
+  const taught = item.has_word && !problem;
+  return group("wake", "Configure wake", taught, "",
+    element("div", { className: "card wake" }, row("Wake name", taught, "Taught", problem ? fix : "Not taught")),
+    problem ? element("p", { className: "muted note" }, problem) : "",
+    teach);
+}
+
+// An urgent message is the only one that Crewdy can say in quiet hours, and only for a bot with this switch on.
+function noticesGroup(assistant) {
+  const breaks = element("input", { type: "checkbox", role: "switch", className: "switch", checked: assistant.breaks_quiet, dataset: { key: "breaks-quiet" } });
+  breaks.addEventListener("change", () => runCommand("set_breaks_quiet", { bot: assistant.id, on: breaks.checked }));
+  return group("notices", "Configure notices", true, assistant.breaks_quiet ? "Can break quiet hours" : "Keeps quiet hours",
+    element("div", { className: "card" }, element("label", { className: "row" }, element("span", {}, "Urgent messages can break quiet hours"), breaks)));
+}
 
 function moreParts(assistant) {
-  const teach = element("button", { type: "button", className: "push wide" }, "Teach wake name…");
-  teach.addEventListener("click", () => openTeach(assistant, assistant.name));
-  const taught = assistant.has_word && !assistant.name_problem;
   return [
     element("p", { className: "section" }, "Agent"),
     harnessCard(assistant),
     rulesGroup(assistant),
     group("voice", "Configure voice", true, `${assistant.voice ?? "System voice"}, ${assistant.speed.toFixed(1)}x`, voiceCard(assistant)),
-    group("wake", "Configure wake", taught, "",
-      element("div", { className: "card wake" },
-        row("Wake name", taught, "Taught", assistant.name_problem ? "Rename the bot" : "Not taught")),
-      ...(assistant.name_problem ? [element("p", { className: "muted note" }, assistant.name_problem)] : []),
-      teach)];
+    noticesGroup(assistant),
+    wakeGroup(assistant, assistant.name_problem, "Rename the bot")];
+}
+
+// The open tasks and the pages of a bot or a chat.
+const openTasks = (id) => (listOf("list_tasks", "") ?? []).filter((task) => task.state !== "resolved" && isFrom(id, task));
+const pagesFrom = (id) => (listOf("list_pages", "") ?? []).filter((page) => isPageFrom(id, page));
+
+function workLinks(assistant) {
+  const link = (name, label, amount, run) => {
+    const button = element("button", { type: "button", className: "push", ariaLabel: `${label} of ${assistant.name}`, dataset: { key: `work-${name}` } }, icon(name), label, element("span", { className: "muted" }, String(amount)));
+    button.addEventListener("click", run);
+    return button;
+  };
+  return element("div", { className: "work-links" },
+    link("task", "Tasks", openTasks(assistant.id).length + view.approvals.filter((approval) => isFrom(assistant.id, approval)).length, () => openTaskList(assistant.id)),
+    link("page", "Pages", pagesFrom(assistant.id).length, () => openLibrary(0, assistant.id)));
+}
+
+// The details of a group or a channel.
+const WORK_SHOWN = 3;
+const WAKE_NAME = /^[A-Za-z ]{2,20}$/;
+const KIND_NAMES = { group: "Group", channel: "Channel" };
+
+function lineButton(key, lead, name, hint, run) {
+  const button = element("button", { type: "button", className: "line-button", dataset: { key } }, lead, element("span", { className: "label" }, name), element("span", { className: "muted" }, hint));
+  button.addEventListener("click", run);
+  return button;
+}
+
+function chatParts(chat) {
+  const edit = element("button", { type: "button", className: "icon", title: "Edit", ariaLabel: `Edit ${chat.name}` });
+  edit.innerHTML = PENCIL;
+  edit.addEventListener("click", () => openChatSheet(chat));
+  const work = (title, all, line, showAll, none) => [element("p", { className: "section" }, title),
+    element("div", { className: "card lines" }, ...(all.length ? all.slice(0, WORK_SHOWN).map(line) : [element("p", { className: "muted" }, none)]),
+      all.length > WORK_SHOWN ? linkButton(`Show all ${all.length}`, showAll, `Show all ${title.toLowerCase()}`) : "")];
+  const kind = KIND_NAMES[chat.kind].toLowerCase();
+  const act = (label, run, tone = "") => {
+    const button = element("button", { type: "button", className: `push ${tone}`, dataset: { key: label } }, label);
+    button.addEventListener("click", run);
+    return button;
+  };
+  return [
+    element("div", { className: "who" }, face(chat, "large"),
+      element("div", { className: "name-line" }, element("h1", {}, chat.name), edit),
+      element("p", { className: "muted" }, chat.archived ? `Archived ${kind}` : KIND_NAMES[chat.kind])),
+    element("p", { className: "section" }, "Purpose"),
+    element("div", { className: "card purpose" }, chat.purpose ? element("p", {}, chat.purpose) : element("p", { className: "muted" }, `Click Edit to say what this ${kind} is for`)),
+    element("p", { className: "section" }, "Bots"),
+    element("div", { className: "card lines" }, ...chat.bots.map(botOf).filter(Boolean).map((bot, index) =>
+      lineButton(`member-${bot.id}`, avatar(bot, "small"), bot.name, index ? bot.role : ["Lead", bot.role].filter(Boolean).join(" · "), () => openPage(bot.id)))),
+    ...work("Tasks", openTasks(chat.id), (task) => lineButton(`task-${task.id}`, icon("task"), task.title, TASK_STATES[task.state], () => openTaskList(chat.id)), () => openTaskList(chat.id), "No open tasks here"),
+    ...work("Pages from these bots", pagesFrom(chat.id), (page) => lineButton(`page-${page.id}`, icon("page"), page.title, nameOf(page.bot), () => openLibrary(page.id)), () => openLibrary(0, chat.id), "No pages yet"),
+    wakeGroup(chat, WAKE_NAME.test(chat.name) ? "" : `A wake name has 2 to 20 English letters and spaces. Click Edit to give this ${kind} another name.`, "Needs another name"),
+    element("div", { className: "chat-acts" }, act("Edit…", () => openChatSheet(chat)),
+      act(chat.archived ? "Bring back" : "Archive", () => archiveChat(chat, !chat.archived)), act("Delete…", () => confirmRemoveChat(chat), "danger-text"))];
+}
+
+const chatSignature = (chat) => JSON.stringify([chat, view.bots.map((bot) => [bot.id, bot.name, bot.role, bot.mascot, bot.avatar, Boolean(photoOf(bot))]),
+  lists.get(listName("list_tasks", ""))?.json, lists.get(listName("list_pages", ""))?.json]);
+
+async function archiveChat(chat, archived) {
+  if (await runCommand("archive_chat", { chat: chat.id, archived })) toast(archived ? `${chat.name} is archived. A new message brings it back.` : `${chat.name} is back in the sidebar`);
+}
+
+async function confirmRemoveChat(chat) {
+  const kind = KIND_NAMES[chat.kind].toLowerCase();
+  const yes = await confirmSheet(`Delete ${chat.name}?`,
+    `Crewdy deletes this ${kind}, its messages, and its wake name from this computer. The bots, their pages, and the activity log stay. You cannot undo this.`, "Delete");
+  if (yes && await runCommand("remove_chat", { chat: chat.id })) { toast(`${chat.name} deleted`); promptBox().focus(); }
 }
 
 const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
@@ -1573,6 +1867,7 @@ const lists = new Map();
 const listName = (command, id) => `${command}|${id}`;
 const listOf = (command, id) => lists.get(listName(command, id))?.list;
 
+// Returns false when the core gives an error.
 async function loadList(command, id, args) {
   const name = listName(command, id);
   const entry = lists.get(name) ?? { asked: 0, json: "", list: null };
@@ -1582,19 +1877,29 @@ async function loadList(command, id, args) {
     const list = await invoke(command, args);
     const json = JSON.stringify(list);
     // An answer to an older question is of no use, and the same answer needs no redraw.
-    if (asked !== entry.asked || json === entry.json) return;
+    if (asked !== entry.asked || json === entry.json) return true;
     Object.assign(entry, { json, list });
     redraw();
+    if (command === "list_skills") drawSuggestions();
+    return true;
   } catch (error) {
     toast(String(error));
+    return false;
   }
 }
 
-// Loads again what the open tab shows. The chat also shows the names of the routines.
+const loadTasks = () => loadList("list_tasks", "", {});
+const loadPages = () => loadList("list_pages", "", { bot: null });
+
+// Loads again what the open screen or the open tab shows. The chat also shows the names of the routines.
 async function loadTab() {
-  const assistant = view && currentAssistant();
+  if (!view) return;
+  if (screen) return SCREENS[screen].load();
+  const assistant = currentChat();
   if (!assistant) return;
   const bot = assistant.id;
+  if (isChat(assistant) || detailsTab === "Profile") await Promise.all([loadTasks(), loadPages()]);
+  if (isChat(assistant)) return;
   await Promise.all([
     detailsTab === "Memories" && loadList("list_memories", bot, { bot }),
     (detailsTab === "Routines" || lists.has(listName("list_routines", bot))) && loadList("list_routines", bot, { bot }),
@@ -1641,9 +1946,11 @@ function memoryForm(assistant) {
   return add;
 }
 
+// A bot's own chat has the ID of the bot. Each other source is a group or a channel.
 function memoryFrom({ author, source }) {
-  const name = view.bots.find((bot) => bot.id === source)?.name ?? "a deleted bot";
-  return { you: "Added by you", bot: `Saved by ${name}`, learned: `Learned in your chat with ${name}` }[author];
+  const name = botOf(source)?.name;
+  const place = chatOf(source)?.name ?? "a deleted chat";
+  return { you: "Added by you", bot: name ? `Saved by ${name}` : `Saved in ${place}`, learned: name ? `Learned in your chat with ${name}` : `Learned in ${place}` }[author];
 }
 
 const toNewMemory = () => document.querySelector('[data-key="memory-new"]')?.focus();
@@ -1662,7 +1969,7 @@ function proposalCard(memory, next) {
   };
   return element("div", { className: "card item proposal", role: "group", ariaLabel: `Is this right? ${memory.text}`, dataset: { key: `memory-${memory.id}` } },
     element("p", { className: "item-text" }, memory.text),
-    element("p", { className: "muted" }, `For ${memory.bot ? "this bot only" : "all bots"}`),
+    element("p", { className: "muted" }, `For ${!memory.bot ? "all bots" : memory.bot === view.page ? "this bot only" : `${nameOf(memory.bot)} only`}`),
     memory.evidence ? element("p", { className: "muted said-line" }, `You said: “${memory.evidence}”`) : "",
     element("div", { className: "form-line end" }, answer("No", "delete_memory", ""), answer("Yes", "confirm_memory", "default")));
 }
@@ -1704,7 +2011,7 @@ function memoryCard(assistant, memory) {
     element("div", { className: "item-acts" }, linkButton("Edit", edit, `Edit: ${memory.text}`), linkButton("Delete", () => deleteMemory(memory), `Delete: ${memory.text}`)));
 }
 
-const memorySignature = (assistant) => JSON.stringify([lists.get(listName("list_memories", assistant.id))?.json, editing.id, view.bots.map((bot) => bot.name)]);
+const memorySignature = (assistant) => JSON.stringify([lists.get(listName("list_memories", assistant.id))?.json, editing.id, [...view.bots, ...view.chats].map((item) => item.name)]);
 
 function memoryParts(assistant) {
   const list = listOf("list_memories", assistant.id);
@@ -1775,24 +2082,25 @@ const scheduleText = (line) => planText(planOf(line));
 
 // Routines: work that the bot does on a schedule. One routine at a time shows its runs.
 let openRuns = 0;
-const RUN_STATUS = { queued: "Waits for its turn", working: "Working", waiting: "Needs your approval", paused: "Paused", done: "Done", failed: "Failed", interrupted: "Stopped" };
+const RUN_STATUS = { queued: "Waits for its turn", working: "Working", waiting: "Needs your approval", paused: "Paused", done: "Done", failed: "Failed", interrupted: "Stopped", quiet: "Nothing to report" };
 
 // A second try can repeat a step, so the person first sees the steps that ran.
-async function retryRun(routine, run) {
+async function retryTurn(name, chat, id) {
   let turn;
-  try { turn = (await invoke("history_page", { chat: routine.bot, before: run.turn + 1 })).at(-1); } catch (error) { return toast(String(error)); }
-  if (turn?.id !== run.turn) return toast("This run is not in the chat any more");
-  if (await confirmSheet(`Run “${routine.name}” again?`, ranText(turn), "Try again", "default")) await runCommand("retry", { turn: run.turn });
+  try { turn = (await invoke("history_page", { chat, before: id + 1 })).at(-1); } catch (error) { return toast(String(error)); }
+  if (turn?.id !== id) return toast("This run is not in the chat any more");
+  if (await confirmSheet(`Run “${name}” again?`, ranText(turn), "Try again", "default")) await runCommand("retry", { turn: id });
 }
 
 function runItem(routine, run) {
-  const bad = ["failed", "interrupted"].includes(run.status);
+  const bad = ENDED_BADLY.includes(run.status);
   const text = run.error || run.result;
   return element("li", { dataset: { key: `run-${run.turn}` } },
     element("div", { className: "item-head" }, element("p", {}, timeLabel(run.time)), element("span", { className: `run-status ${bad ? "no" : "muted"}` }, RUN_STATUS[run.status] ?? run.status)),
     run.note ? element("p", { className: "muted" }, run.note) : "",
     text ? element("p", { className: "clamp" }, text) : "",
-    element("div", { className: "item-acts" }, linkButton("Open in chat", () => openMessage(routine.bot, run.turn)), bad ? linkButton("Try again", () => retryRun(routine, run)) : ""));
+    // The chat does not keep a run with nothing to report.
+    run.status === "quiet" ? "" : element("div", { className: "item-acts" }, linkButton("Open in chat", () => openMessage(routine.bot, run.turn)), bad ? linkButton("Try again", () => retryTurn(routine.name, routine.bot, run.turn)) : ""));
 }
 
 function runList(routine) {
@@ -1807,6 +2115,23 @@ function showRuns(id) {
   return loadTab();
 }
 
+// The label in the chat and on the card, and the text of a new one in the sheet.
+const ROUTINE_KINDS = { routine: ["Routine", "Routine"], brief: ["Brief", "Morning brief"], tracker: ["Page tracker", "Page tracker"] };
+const kindOf = (routine) => (ROUTINE_KINDS[routine.kind] ? routine.kind : "routine");
+const LEVEL_NAMES = [["info", "Only mark the chat"], ["notice", "Show a notice"], ["urgent", "Say it aloud"]];
+
+// The core gives the words of the web tool, which most people cannot read.
+const PAGE_PROBLEMS = [
+  [/could not resolve/i, "Crewdy cannot find this web site. Check the address and your internet connection."],
+  [/timed? ?out/i, "The web site took too long to answer."],
+  [/failed to connect|couldn't connect|connection refused/i, "The web site does not answer."],
+  [/certificate|ssl|tls/i, "The web site has a security problem, so Crewdy does not read it."],
+  [/maximum file size/i, "This page is too large to read."],
+  [/error 40[134]/i, "The page is not there, or it needs a sign-in."],
+  [/error 5\d\d/i, "The web site has a problem of its own now."],
+];
+const problemText = (problem) => PAGE_PROBLEMS.find(([pattern]) => pattern.test(problem))?.[1] ?? problem;
+
 async function deleteRoutine(routine) {
   if (!await confirmSheet(`Delete “${routine.name}”?`, "Crewdy deletes the routine and its run history. The messages stay in the chat. You cannot undo this.", "Delete")) return;
   if (await runCommand("delete_routine", { id: routine.id })) document.querySelector('[data-key="new-routine"]')?.focus();
@@ -1819,11 +2144,16 @@ function routineCard(routine) {
   const runs = linkButton("Runs", () => showRuns(shown ? 0 : routine.id), `Runs of ${routine.name}`);
   runs.ariaExpanded = String(shown);
   const start = async () => { if (await runCommand("run_routine", { id: routine.id })) await showRuns(routine.id); };
+  const kind = kindOf(routine);
+  const level = LEVEL_NAMES.find(([value]) => value === routine.level)?.[1];
   return element("div", { className: `card item${routine.on ? "" : " is-off"}`, role: "group", ariaLabel: routine.name, dataset: { key: `routine-${routine.id}` } },
     element("div", { className: "item-head" }, element("p", { className: "item-text item-name" }, routine.name), on),
+    kind === "routine" || routine.name === ROUTINE_KINDS[kind][1] ? "" : element("p", { className: "muted" }, kind === "tracker" ? [ROUTINE_KINDS.tracker[0], level].filter(Boolean).join(" · ") : ROUTINE_KINDS.brief[1]),
     element("p", {}, scheduleText(routine.schedule)),
-    element("p", { className: "muted" }, routine.on ? `Next run: ${timeLabel(routine.next)}` : "Paused"),
-    element("p", { className: "muted clamp" }, routine.instruction),
+    element("p", { className: "muted" }, routine.on ? `Next ${kind === "tracker" ? "check" : "run"}: ${timeLabel(routine.next)}` : "Paused"),
+    kind === "tracker" ? element("p", { className: "muted one-line", title: routine.url }, routine.url) : "",
+    routine.instruction ? element("p", { className: "muted clamp" }, routine.instruction) : "",
+    routine.problem ? element("p", { className: "problem" }, icon("alert"), element("span", {}, `The last check failed. ${problemText(routine.problem)}`)) : "",
     element("div", { className: "item-acts" }, linkButton("Run now", start, `Run ${routine.name} now`), runs,
       linkButton("Edit", () => openRoutine(routine), `Edit ${routine.name}`), linkButton("Delete", () => deleteRoutine(routine), `Delete ${routine.name}`)),
     shown ? runList(routine) : "");
@@ -1835,9 +2165,9 @@ const routineSignature = (assistant) => JSON.stringify([lists.get(listName("list
 function routineParts(assistant) {
   const list = listOf("list_routines", assistant.id);
   const add = element("button", { type: "button", className: "push wide", dataset: { key: "new-routine" } }, "New routine…");
-  add.addEventListener("click", () => openRoutine({ id: 0, bot: assistant.id, name: "", instruction: "", schedule: "0 8 * * mon-fri", on: true }));
+  add.addEventListener("click", () => openRoutine({ id: 0, bot: assistant.id, name: "", instruction: "", schedule: "0 8 * * mon-fri", on: true, kind: "routine", url: "", level: "notice" }));
   if (!list) return [element("p", { className: "tab-empty" }, "Loading…")];
-  if (!list.length) return [add, element("p", { className: "tab-empty" }, `No routines yet. A routine is work that ${assistant.name} does on a schedule, such as a plan for your day at 8:00. You can also ask for one in the chat.`)];
+  if (!list.length) return [add, element("p", { className: "tab-empty" }, `No routines yet. A routine is work that ${assistant.name} does on a schedule, such as a plan for your day at 8:00, a morning brief, or a look at a web page. You can also ask for one in the chat.`)];
   return [add, ...list.map(routineCard), element("p", { className: "muted note" }, "Routines run only while this computer is awake and Crewdy is open.")];
 }
 
@@ -1848,6 +2178,9 @@ const routineSheet = {
   instruction: document.getElementById("routine-instruction"),
   when: document.getElementById("routine-when"),
   error: document.getElementById("routine-error"),
+  url: document.getElementById("routine-url"),
+  level: document.getElementById("routine-level"),
+  kind: "routine",
   routine: null,
   plan: null,
 };
@@ -1905,26 +2238,70 @@ function routineError(text) {
   routineSheet.error.hidden = !text;
 }
 
+// What the sheet says for each kind: the label and the example of the text, and the line above the buttons.
+const ROUTINE_TEXTS = {
+  routine: { label: "Instruction", example: "For example, Read my calendar and tell me what needs me today", note: "Routines run only while this computer is awake and Crewdy is open." },
+  brief: { label: "Anything to add (optional)", example: "For example, Start with my first meeting", note: "One brief a day, when you are at the computer after this time. It says what needs you and what can wait, and Crewdy reads the start of it aloud." },
+  tracker: { label: "What to look for", example: "For example, The price is under $300", note: "Crewdy reads the page, and the bot tells you only when there is something new. It can read public pages only, every 5 minutes or less often." },
+};
+const FIRST_SCHEDULE = { routine: "0 8 * * mon-fri", brief: "0 8 * * mon-fri", tracker: "0 * * * *" };
+
+function drawRoutineKind() {
+  const { kind } = routineSheet;
+  const { label, example, note } = ROUTINE_TEXTS[kind];
+  document.getElementById("routine-instruction-label").textContent = label;
+  routineSheet.instruction.placeholder = example;
+  routineSheet.instruction.rows = kind === "routine" ? 4 : 2;
+  routineSheet.name.placeholder = kind === "tracker" ? "For example, Flight price" : "For example, Morning plan";
+  document.getElementById("routine-note").textContent = note;
+  for (const node of routineSheet.dialog.querySelectorAll("[data-kind]")) node.hidden = node.dataset.kind !== kind;
+}
+
+// The kind of a saved routine does not change, so only a new one has the choice.
+function drawKindChoice() {
+  const box = document.getElementById("routine-kind");
+  box.parentElement.hidden = Boolean(routineSheet.routine.id);
+  box.replaceChildren(popup("Kind", Object.entries(ROUTINE_KINDS).map(([value, [, text]]) => [value, text]), routineSheet.kind, (value) => {
+    // A name and a schedule that Crewdy filled in follow the kind. What the person typed stays.
+    if (lineOf(routineSheet.plan) === FIRST_SCHEDULE[routineSheet.kind]) routineSheet.plan = planOf(FIRST_SCHEDULE[value]);
+    if (["", ROUTINE_KINDS.brief[1]].includes(routineSheet.name.value)) routineSheet.name.value = value === "brief" ? ROUTINE_KINDS.brief[1] : "";
+    routineSheet.kind = value;
+    drawRoutineKind();
+    drawWhen();
+  }));
+}
+
 function openRoutine(routine) {
-  Object.assign(routineSheet, { routine, plan: planOf(routine.schedule) });
-  document.getElementById("routine-title").textContent = routine.id ? "Edit routine" : `New routine for ${nameOf(routine.bot)}`;
+  const kind = kindOf(routine);
+  Object.assign(routineSheet, { routine, kind, plan: planOf(routine.schedule) });
+  document.getElementById("routine-title").textContent = routine.id ? `Edit ${ROUTINE_KINDS[kind][1].toLowerCase()}` : `New routine for ${nameOf(routine.bot)}`;
   routineSheet.name.value = routine.name;
   routineSheet.instruction.value = routine.instruction;
+  routineSheet.url.value = routine.url ?? "";
+  routineSheet.level.replaceChildren(popup("How to tell you", LEVEL_NAMES, routine.level || "notice", () => {}));
+  drawKindChoice();
+  drawRoutineKind();
   routineError("");
   drawWhen();
   routineSheet.dialog.showModal();
   routineSheet.name.focus();
 }
 
+// People leave out the start of an address, as in a browser.
+const webAddress = (text) => (/^[a-z]+:\/\//i.test(text.trim()) ? text.trim() : `https://${text.trim()}`);
+
 document.getElementById("routine-form").addEventListener("input", () => routineError(""));
 document.getElementById("routine-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const { name, instruction, plan, routine } = routineSheet;
-  const empty = [name, instruction].find((box) => !box.value.trim());
-  const problem = empty === name ? "Type a name" : empty ? "Type what the bot must do" : planProblem(plan);
+  const { name, instruction, url, level, kind, plan, routine } = routineSheet;
+  const needed = { routine: [[name, "Type a name"], [instruction, "Type what the bot must do"]], brief: [[name, "Type a name"]],
+    tracker: [[name, "Type a name"], [url, "Type the address of the page"], [instruction, "Type what to look for"]] }[kind];
+  const [empty, missing] = needed.find(([box]) => !box.value.trim()) ?? [];
+  const problem = missing ?? planProblem(plan);
   if (problem) { empty?.focus(); return routineError(problem); }
+  const tracker = kind === "tracker" ? { url: webAddress(url.value), level: level.querySelector("select").value } : {};
   try {
-    await invoke("save_routine", { routine: { ...routine, name: name.value.trim(), instruction: instruction.value.trim(), schedule: lineOf(plan) } });
+    await invoke("save_routine", { routine: { ...routine, name: name.value.trim(), instruction: instruction.value.trim(), schedule: lineOf(plan), kind, ...tracker } });
   } catch (error) {
     return routineError(String(error));
   }
@@ -1942,12 +2319,27 @@ const DETAIL_REGIONS = {
   Activity: (assistant, region) => [region("list")],
 };
 
+// The boxes of these parts keep their nodes while nothing in them changed, so a redraw does not take a text from the person.
+function drawChanged(box, signature, parts) {
+  if (drawn.get(box) === signature) return;
+  drawn.set(box, signature);
+  keepFocus(box, () => box.replaceChildren(...parts()));
+}
+
 function renderDetails(assistant) {
   const profile = document.getElementById("profile");
-  const key = `${detailsTab}|${assistant.id}`;
+  const key = isChat(assistant) ? assistant.id : `${detailsTab}|${assistant.id}`;
+  const region = (name) => element("div", { className: "region", dataset: { region: name } });
+  if (isChat(assistant)) {
+    if (key !== detailsKey) {
+      detailsKey = key;
+      profile.replaceChildren(region("chat"));
+      loadTab();
+    }
+    return drawChanged(profile.firstElementChild, chatSignature(assistant), () => chatParts(assistant));
+  }
   if (key !== detailsKey) {
     detailsKey = key;
-    const region = (name) => element("div", { className: "region", dataset: { region: name } });
     keepFocus(profile, () => profile.replaceChildren(region("tabs"), ...DETAIL_REGIONS[detailsTab](assistant, region)));
     loadTab();
   }
@@ -1961,15 +2353,96 @@ function renderDetails(assistant) {
     return fill("more", moreParts(assistant));
   }
   if (detailsTab === "Activity") return fill("list", activityParts(assistant));
-  // These lists have boxes that the person edits, so they draw again only when something in them changed.
-  const box = profile.querySelector('[data-region="list"]');
   const [parts, signature] = { Memories: [memoryParts, memorySignature], Routines: [routineParts, routineSignature] }[detailsTab];
-  const now = signature(assistant);
-  if (drawn.get(box) === now) return;
-  drawn.set(box, now);
-  fill("list", parts(assistant));
+  drawChanged(profile.querySelector('[data-region="list"]'), signature(assistant), () => parts(assistant));
 }
 const drawn = new WeakMap();
+
+// The sheet that makes or changes a group or a channel.
+const chatSheet = {
+  dialog: document.getElementById("chat-sheet"),
+  name: document.getElementById("chat-name"),
+  icon: document.getElementById("chat-icon"),
+  purpose: document.getElementById("chat-purpose"),
+  bots: document.getElementById("chat-bots"),
+  lead: document.getElementById("chat-lead"),
+  error: document.getElementById("chat-error"),
+  chat: null,
+  // The IDs of the chosen bots, the lead bot first.
+  chosen: [],
+};
+const CHAT_ICONS = ["💼", "✈️", "🏠", "📚", "🎨", "🛒", "🧾", "❤️"];
+const EMOJI = /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3/u;
+const CHAT_TEXTS = {
+  group: ["New group", "Two or more bots share one chat. Say the name of the group to talk to it.", "For example, Plan the summer trip"],
+  channel: ["New channel", "One place for one piece of work, with one bot or more.", "For example, Get the tax forms ready"],
+};
+
+function chatError(text) {
+  chatSheet.error.textContent = text;
+  chatSheet.error.hidden = !text;
+}
+
+function drawChatBots() {
+  const { chosen } = chatSheet;
+  keepFocus(chatSheet.bots, () => chatSheet.bots.replaceChildren(...view.bots.map((bot) => {
+    const input = element("input", { type: "checkbox", checked: chosen.includes(bot.id), dataset: { key: `in-${bot.id}` } });
+    input.addEventListener("change", () => {
+      chatSheet.chosen = input.checked ? [...chosen, bot.id] : chosen.filter((id) => id !== bot.id);
+      drawChatBots();
+    });
+    return element("label", { className: "pick" }, input, avatar(bot, "small"), element("span", { className: "label" }, bot.name), element("span", { className: "muted" }, bot.role));
+  })));
+  chatSheet.lead.parentElement.hidden = chosen.length < 2;
+  chatSheet.lead.replaceChildren(popup("Lead bot", chosen.map((id) => [id, nameOf(id)]), chosen[0], (id) => { chatSheet.chosen = [id, ...chatSheet.chosen.filter((other) => other !== id)]; }));
+}
+
+function openChatSheet(chat) {
+  Object.assign(chatSheet, { chat, chosen: chat.bots.filter(botOf) });
+  const [title, about, example] = CHAT_TEXTS[chat.kind];
+  document.getElementById("chat-title").textContent = chat.id ? `Edit ${chat.name}` : title;
+  document.getElementById("chat-about").textContent = chat.id && chat.has_word ? "With a new name, teach the wake name again." : about;
+  document.getElementById("chat-submit").textContent = chat.id ? "Save" : "Create";
+  chatSheet.name.value = chat.name;
+  chatSheet.icon.value = chat.icon;
+  chatSheet.purpose.value = chat.purpose;
+  chatSheet.purpose.placeholder = example;
+  chatError("");
+  drawChatBots();
+  chatSheet.dialog.showModal();
+  chatSheet.name.focus();
+}
+
+const newChat = (kind) => () => openChatSheet({ id: "", kind, name: "", icon: "", purpose: "", bots: kind === "channel" && botOf(view.page) ? [view.page] : [] });
+
+document.getElementById("chat-icons").append(...CHAT_ICONS.map((emoji) => {
+  const button = element("button", { type: "button", className: "idea", ariaLabel: `Icon ${emoji}` }, emoji);
+  button.addEventListener("click", () => { chatSheet.icon.value = emoji; chatError(""); });
+  return button;
+}));
+
+document.getElementById("chat-form").addEventListener("input", () => chatError(""));
+document.getElementById("chat-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const { chat, chosen, name, icon, purpose } = chatSheet;
+  const symbol = icon.value.trim();
+  const letters = [...new Intl.Segmenter().segment(symbol)].length;
+  const [box, problem] = !name.value.trim() ? [name, "Type a name"] : symbol && (letters > 1 || !EMOJI.test(symbol)) ? [icon, "Use one emoji for the icon"]
+    : chat.kind === "group" && chosen.length < 2 ? [chatSheet.bots.querySelector("input:not(:checked)") ?? name, view.bots.length < 2 ? "A group needs two bots. Add another bot first." : "Choose two bots or more"]
+    : !chosen.length ? [chatSheet.bots.querySelector("input") ?? name, "Choose one bot or more"] : [];
+  if (problem) { box.focus(); return chatError(problem); }
+  let id;
+  try {
+    id = await invoke("save_chat", { chat: { ...chat, name: name.value.trim(), icon: symbol, purpose: purpose.value.trim(), bots: chosen } });
+  } catch (error) {
+    return chatError(String(error));
+  }
+  chatSheet.dialog.close();
+  await refresh();
+  await openPage(id);
+  if (!chat.id) promptBox().focus();
+});
+document.getElementById("chat-cancel").addEventListener("click", () => chatSheet.dialog.close());
 
 // Teach wake name: the shown name is the wake word, so Crewdy hears it 5 times before it is saved.
 const sheet = {
@@ -2236,6 +2709,10 @@ const MENU_ICONS = {
   swap: "M7 7h13l-3-3M17 17H4l3 3",
   export: "M12 4v11m0 0-4-4m4 4 4-4M5 19h14",
   trash: "M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12",
+  archive: "M4 5h16v4H4zM6 9v10h12V9M10 13h4",
+  bot: "M6 9h12v10H6zM12 5v4M9.5 14h.01M14.5 14h.01",
+  group: "M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3.5 19a5.5 5.5 0 0 1 11 0M16 5.2a3 3 0 0 1 0 5.6M17.5 14a5.5 5.5 0 0 1 3 5",
+  channel: "M9.5 4.5 7.5 19.5M16.5 4.5l-2 15M5 9.5h15M4 14.5h15",
 };
 
 function menuIcon(name) {
@@ -2249,6 +2726,26 @@ function menuIcon(name) {
 }
 
 const botMenuNode = document.getElementById("bot-menu");
+const rowMenu = (event, item) => (isChat(item) ? groupMenu(event, item) : botMenu(event, item));
+
+// A right-click on a group or a channel.
+function groupMenu(event, chat) {
+  event.preventDefault();
+  hideHoverCard();
+  showMenu(event.clientX, event.clientY, [
+    [["name", "Edit…", () => openChatSheet(chat)],
+      WAKE_NAME.test(chat.name) ? ["wake", "Teach Wake Name…", () => openTeach(chat, chat.name)] : null],
+    [chat.archived ? ["show", "Bring Back", () => archiveChat(chat, false)] : ["archive", "Archive", () => archiveChat(chat, true)],
+      ["trash", "Delete…", () => confirmRemoveChat(chat), "danger"]],
+  ]);
+}
+
+// The plus button of the sidebar. A group needs a bot first, so with no bots it adds one.
+function addMenu(button) {
+  if (!view?.bots.length) return openAddBot();
+  const box = button.getBoundingClientRect();
+  showMenu(box.left, box.bottom + 6, [[["bot", "New Bot…", () => openAddBot()], ["group", "New Group…", newChat("group")], ["channel", "New Channel…", newChat("channel")]]]);
+}
 
 function closeBotMenu() {
   botMenuNode.hidden = true;
@@ -2293,8 +2790,8 @@ function chatMenu(button, assistant) {
   const box = button.getBoundingClientRect();
   const empty = !historyOf(assistant).length;
   showMenu(box.right, box.bottom + 6, [
-    [["export", "Export Chat", () => exportChat(assistant), "", empty]],
-    [["trash", "Delete Chat…", () => confirmDeleteChat(assistant), "danger", empty]],
+    [["export", "Export Chat", () => exportChat(assistant), "", empty], isChat(assistant) ? ["name", "Edit…", () => openChatSheet(assistant)] : null],
+    [["trash", isChat(assistant) ? "Delete Messages…" : "Delete Chat…", () => confirmDeleteChat(assistant), "danger", empty]],
   ], true);
 }
 
@@ -2303,12 +2800,13 @@ async function exportChat(assistant) {
 }
 
 async function confirmDeleteChat(assistant) {
-  const yes = await confirmSheet(`Delete the chat with ${assistant.name}?`,
-    `Crewdy deletes every message of this chat from this computer. ${assistant.name} and the activity log stay. You cannot undo this.`, "Delete Chat");
+  const [title, ok] = isChat(assistant) ? [`Delete all messages in ${assistant.name}?`, "Delete Messages"] : [`Delete the chat with ${assistant.name}?`, "Delete Chat"];
+  const yes = await confirmSheet(title,
+    `Crewdy deletes every message of this chat from this computer. ${assistant.name} and the activity log stay. You cannot undo this.`, ok);
   if (!yes) return;
   try {
     await invoke("delete_chat", { bot: assistant.id });
-    toast("Chat deleted");
+    toast(isChat(assistant) ? "Messages deleted" : "Chat deleted");
     await refresh();
   } catch (error) {
     toast(String(error));
@@ -2319,6 +2817,7 @@ async function confirmDeleteChat(assistant) {
 function showMenu(x, y, groups, fromRight = false) {
   const run = (action) => async () => { closeBotMenu(); await action(); };
   const nodes = [];
+  botMenuNode.opener = document.activeElement;
   for (const group of groups.map((items) => items.filter(Boolean)).filter((items) => items.length)) {
     if (nodes.length) nodes.push(element("hr", { role: "separator" }));
     for (const [iconName, label, action, tone = "", disabled = false] of group) {
@@ -2338,7 +2837,7 @@ function showMenu(x, y, groups, fromRight = false) {
 botMenuNode.addEventListener("keydown", (event) => {
   const items = [...botMenuNode.querySelectorAll("button:not(:disabled)")];
   const index = items.indexOf(document.activeElement);
-  if (event.key === "Escape") { event.stopPropagation(); closeBotMenu(); }
+  if (event.key === "Escape") { event.stopPropagation(); closeBotMenu(); botMenuNode.opener?.focus(); }
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
     event.preventDefault();
     items[(index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
@@ -2360,7 +2859,7 @@ function confirmSheet(title, text, ok, tone = "danger") {
 
 async function confirmDelete(assistant) {
   const yes = await confirmSheet(`Delete ${assistant.name}?`,
-    `Crewdy removes ${assistant.name}, its wake name, avatar, chat, routines, and own memories from this computer. You cannot undo this.`, "Delete");
+    `Crewdy removes ${assistant.name}, its wake name, avatar, chat, tasks, routines, and own memories from this computer. Its pages stay. You cannot undo this.`, "Delete");
   if (!yes) return;
   try {
     await invoke("delete_bot", { bot: assistant.id });
@@ -2381,10 +2880,13 @@ function choosePrimary(current) {
 }
 
 async function readView() {
+  const before = view?.page;
   view = await invoke("view");
+  // A wake name or a new bot opens its chat over Tasks and Pages.
+  if (before !== undefined && view.page !== before) screen = "";
   mergeLog();
   for (const turns of Object.values(view.history)) for (const turn of turns) if (!isOpen(turn)) live.delete(turn.id);
-  follow(view.page);
+  follow(screen || view.page);
   // Draw again only on change, so hover and clicks are not lost every few seconds.
   const json = JSON.stringify(view);
   if (json === shown) return;
@@ -2415,17 +2917,25 @@ function renderListenPill() {
 function redraw() {
   renderListenPill();
   if (setupSheet.open) renderSetup();
-  const assistant = view.bots.find((a) => a.id === view.page);
+  const assistant = currentChat();
   renderSidebar();
   renderNeedsBar();
   // With no bot open, the page shows the welcome, and the details panel has nothing to show.
-  document.body.classList.toggle("no-bot", !assistant);
+  document.body.classList.toggle("no-bot", !assistant || screen !== "");
+  document.body.classList.toggle("on-screen", screen !== "");
+  screenBox.hidden = !screen;
   applyWidth("details");
+  // The chat has no size under a screen, so it waits until the person comes back.
+  if (screen) return SCREENS[screen].render(screenBox);
   if (!assistant) return renderWelcome();
   renderChat(assistant);
   // A rename in progress keeps its text box until the person ends it.
   if (!document.querySelector(".rename-box")) renderDetails(assistant);
 }
+
+// Tasks or Pages in the place of the chat, or empty. The core does not know these two, so Back and Forward hold their names
+// next to the IDs of bots and chats.
+let screen = "";
 
 // The wake word can change the page too, so the history follows each page change that refresh sees.
 const history = { back: [], forward: [], current: null, moving: false };
@@ -2435,9 +2945,26 @@ function renderHistory() {
   document.getElementById("forward").disabled = history.forward.length === 0;
 }
 
-async function showPage(bot) {
-  await invoke("open_page", { bot });
+async function showPage(page) {
+  if (Object.hasOwn(SCREENS, page)) {
+    screen = page;
+    // No chat is in view now, so a new reply counts as unread.
+    await invoke("open_page", { bot: null });
+    follow(page);
+    redraw();
+    if (!document.activeElement?.closest("#places")) toScreenHead();
+    return SCREENS[page].load();
+  }
+  const covered = screen !== "";
+  const inside = screenBox.contains(document.activeElement);
+  screen = "";
+  await invoke("open_page", { bot: page });
   await refresh();
+  if (!covered) return;
+  redraw();
+  const box = document.getElementById("messages");
+  if (stickToEnd) box.scrollTop = box.scrollHeight;
+  if (inside) promptBox().focus();
 }
 
 async function openPage(bot) {
@@ -2569,8 +3096,8 @@ applyWidths();
 window.addEventListener("resize", applyWidths);
 
 function openBot(index) {
-  const assistant = sidebarBots()[index];
-  if (assistant) openPage(assistant.id);
+  const item = sidebarItems()[index];
+  if (item) openPage(item.id);
 }
 
 // The same commands come from the macOS menu bar, the keyboard, and the top bar.
@@ -2582,6 +3109,10 @@ const COMMANDS = {
   setup: openSetup,
   quit: () => invoke("quit_app"),
   "add-bot": () => openAddBot(),
+  "new-group": () => newChat("group")(),
+  "new-channel": () => newChat("channel")(),
+  tasks: () => openTaskList(),
+  pages: () => openLibrary(),
   settings: () => openSettings(),
   help: () => invoke("open_link", { name: "help" }).catch((error) => toast(String(error))),
   feedback: () => invoke("open_link", { name: "feedback" }).catch((error) => toast(String(error))),
@@ -2773,7 +3304,7 @@ function openSetup() {
 }
 
 // Settings, in the sections that the Claude, Codex, and Grok desktop apps use and that apply to Crewdy.
-const SECTIONS = ["General", "Appearance", "Voice", "Listening", "Rules", "Activity log", "Privacy"];
+const SECTIONS = ["General", "Appearance", "Voice", "Listening", "Notices", "Skills", "Rules", "Activity log", "Privacy"];
 const settingsSheet = { dialog: document.getElementById("settings"), section: "General", values: null };
 
 function toggle(label, key, hint = "") {
@@ -2831,6 +3362,8 @@ const SECTION_BODY = {
     toggle("Listen for wake names", "listening", "Off: Crewdy does not use the microphone."),
     toggle("Play the wake sound", "wake_sound", "A short tone when Crewdy hears a wake name."),
   ],
+  Notices: () => noticesSection(),
+  Skills: () => skillsSection(),
   Rules: () => rulesSection(),
   "Activity log": () => logSection(),
   Privacy: () => [
@@ -2842,6 +3375,124 @@ const SECTION_BODY = {
   ],
 };
 
+const FIRST_QUIET = { quiet_from: "22:00", quiet_to: "07:00" };
+const SPOKEN_CHOICES = [0, 1, 3, 6, 12, 20];
+
+function noticesSection() {
+  const values = settingsSheet.values;
+  const on = values.quiet_from !== "";
+  const quiet = element("input", { type: "checkbox", role: "switch", className: "switch", checked: on });
+  quiet.addEventListener("change", () => saveSettings(quiet.checked ? FIRST_QUIET : { quiet_from: "", quiet_to: "" }));
+  // Each typed digit is a change. A new box at each one would take the caret back to the hour, so the boxes stay.
+  const time = (key, label) => {
+    const input = element("input", { type: "time", value: values[key], ariaLabel: label, required: true });
+    input.addEventListener("change", async () => {
+      if (!input.value) return;
+      await saveSettings({ [key]: input.value }, false);
+      if (settingsSheet.values.quiet_from === settingsSheet.values.quiet_to) settingsStatus("Choose two different times", "no");
+    });
+    return input;
+  };
+  const spoken = [...new Set([...SPOKEN_CHOICES, values.spoken_per_hour])].sort((a, b) => a - b).map((value) => [String(value), value ? String(value) : "None"]);
+  return [
+    element("label", { className: "setting" }, element("span", { className: "text" }, element("p", {}, "Quiet hours"),
+      element("p", { className: "muted" }, "Your bots make no sound in this time. Urgent messages still show on screen.")), quiet),
+    on ? setting("From and to", element("div", { className: "times" }, time("quiet_from", "Quiet hours start"), element("span", { className: "muted" }, "to"), time("quiet_to", "Quiet hours end")),
+      "A bot can break quiet hours when you allow it in its details.") : "",
+    setting("Spoken messages an hour", popup("Spoken messages an hour", spoken, String(values.spoken_per_hour), (value) => saveSettings({ spoken_per_hour: Number(value) })),
+      "The most messages that your bots say aloud before you ask. The rest show on screen."),
+  ];
+}
+
+// Skills: instructions that the person runs by name. Each one is a file, so the list loads again each time it shows.
+const loadSkills = () => loadList("list_skills", "", {}).then(() => { if (settingsSheet.section === "Skills") renderSettings(); });
+const botsOf = (skill) => (skill.bots.length ? skill.bots.filter(botOf).map(nameOf).join(", ") || "No bot" : "All bots");
+
+function skillRow(skill) {
+  const on = element("input", { type: "checkbox", role: "switch", className: "switch", checked: skill.on, ariaLabel: `Turn on ${skill.name}`, dataset: { key: "on" } });
+  on.addEventListener("change", async () => {
+    try { await invoke("save_skill", { skill: { ...skill, on: on.checked } }); settingsStatus(""); } catch (error) { settingsStatus(String(error), "no"); }
+    await loadSkills();
+  });
+  return element("div", { className: `skill${skill.on ? "" : " is-off"}`, dataset: { key: `skill-${skill.name}` } },
+    element("div", { className: "item-head" }, element("p", { className: "item-name" }, `/${skill.name}`), on),
+    skill.description ? element("p", {}, skill.description) : "",
+    element("p", { className: "muted" }, skill.on ? botsOf(skill) : "Off, so no bot can run it"),
+    element("div", { className: "item-acts" }, linkButton("Edit", () => openSkill(skill), `Edit ${skill.name}`), linkButton("Delete", () => deleteSkill(skill), `Delete ${skill.name}`)));
+}
+
+function skillsSection() {
+  const list = listOf("list_skills", "");
+  const add = action("New skill…", () => openSkill({ name: "", description: "", instructions: "", bots: [], on: true }));
+  add.dataset.key = "new-skill";
+  return [
+    setting("Your skills", add, "A skill saves a long request once. Type / and its name in a chat, or say “run” and its name."),
+    element("div", { className: "skills" }, ...(list?.length ? list.map(skillRow) : [element("p", { className: "muted log-empty" }, list ? "No skills yet" : "Loading…")])),
+    element("p", { className: "setting muted" }, "Each skill is a file in the skills folder of Crewdy, and you can edit it there. A skill that is new or changed in this folder is off until you turn it on."),
+  ];
+}
+
+async function deleteSkill(skill) {
+  if (!await confirmSheet(`Delete /${skill.name}?`, "Crewdy deletes the file of this skill from this computer. You cannot undo this.", "Delete")) return;
+  try { await invoke("delete_skill", { name: skill.name }); } catch (error) { settingsStatus(String(error), "no"); }
+  await loadSkills();
+  document.querySelector('[data-key="new-skill"]')?.focus();
+}
+
+const skillSheet = {
+  dialog: document.getElementById("skill"),
+  name: document.getElementById("skill-name"),
+  description: document.getElementById("skill-description"),
+  instructions: document.getElementById("skill-instructions"),
+  who: document.getElementById("skill-who"),
+  bots: document.getElementById("skill-bots"),
+  error: document.getElementById("skill-error"),
+  skill: null,
+};
+
+function skillError(text) {
+  skillSheet.error.textContent = text;
+  skillSheet.error.hidden = !text;
+}
+
+function openSkill(skill) {
+  skillSheet.skill = skill;
+  document.getElementById("skill-title").textContent = skill.name ? `Edit /${skill.name}` : "New skill";
+  for (const key of ["name", "description", "instructions"]) skillSheet[key].value = skill[key];
+  const some = skill.bots.length > 0;
+  skillSheet.who.replaceChildren(popup("Who can run it", [["all", "All bots"], ["some", "Only these bots"]], some ? "some" : "all", (value) => { skillSheet.bots.hidden = value === "all"; }));
+  skillSheet.bots.hidden = !some;
+  skillSheet.bots.replaceChildren(...view.bots.map((bot) => element("label", { className: "pick" },
+    element("input", { type: "checkbox", value: bot.id, checked: skill.bots.includes(bot.id) }), avatar(bot, "small"), element("span", { className: "label" }, bot.name))));
+  skillError("");
+  skillSheet.dialog.showModal();
+  skillSheet.name.focus();
+}
+
+document.getElementById("skill-form").addEventListener("input", () => skillError(""));
+document.getElementById("skill-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const { skill, description, instructions } = skillSheet;
+  const name = skillSheet.name.value.trim().toLowerCase().replace(/^\//, "").replace(/\s+/g, "-");
+  const all = skillSheet.bots.hidden;
+  const bots = all ? [] : [...skillSheet.bots.querySelectorAll("input:checked")].map((input) => input.value);
+  // A save under the name of another skill would replace that skill.
+  const taken = name !== skill.name && listOf("list_skills", "")?.some((other) => other.name === name);
+  const [box, problem] = !name ? [skillSheet.name, "Type a name"] : taken ? [skillSheet.name, `You already have the skill ${name}`]
+    : !instructions.value.trim() ? [instructions, "Type what the bot must do"] : !all && !bots.length ? [skillSheet.bots.querySelector("input"), "Choose one bot or more"] : [];
+  if (problem) { box.focus(); return skillError(problem); }
+  try {
+    await invoke("save_skill", { skill: { ...skill, name, description: description.value.trim(), instructions: instructions.value.trim(), bots } });
+    if (skill.name && skill.name !== name) await invoke("delete_skill", { name: skill.name });
+  } catch (error) {
+    return skillError(String(error));
+  }
+  skillSheet.dialog.close();
+  await loadSkills();
+  document.querySelector(`[data-key="skill-${name}"] button`)?.focus();
+});
+document.getElementById("skill-cancel").addEventListener("click", () => skillSheet.dialog.close());
+
 const DAY_NAMES = { 0: "Forever" };
 
 function daysPopup(label, key, choices) {
@@ -2849,8 +3500,6 @@ function daysPopup(label, key, choices) {
   const days = choices.includes(now) ? choices : [...choices, now].sort((a, b) => a - b);
   return popup(label, days.map((value) => [String(value), DAY_NAMES[value] ?? `${value} days`]), String(now), (value) => saveSettings({ [key]: Number(value) }));
 }
-
-const nameOf = (id) => view.bots.find((bot) => bot.id === id)?.name ?? "Deleted bot";
 
 function rulesSection() {
   const list = settingsSheet.rules;
@@ -2918,6 +3567,7 @@ function logSection() {
 // The data that a section reads when it opens.
 async function loadSection() {
   if (settingsSheet.section === "Activity log") return loadAudit(false);
+  if (settingsSheet.section === "Skills") return loadSkills();
   if (settingsSheet.section !== "Rules") return;
   try { settingsSheet.rules = await invoke("list_rules", { bot: null }); } catch (error) { return settingsStatus(String(error), "no"); }
   renderSettings();
@@ -2952,7 +3602,8 @@ function renderSettings() {
   keepFocus(body, () => body.replaceChildren(...SECTION_BODY[settingsSheet.section]()));
 }
 
-async function saveSettings(change) {
+// draws is false for a control that must keep its node after a change.
+async function saveSettings(change, draws = true) {
   const next = { ...settingsSheet.values, ...change };
   try {
     await invoke("set_settings", { settings: next });
@@ -2961,7 +3612,7 @@ async function saveSettings(change) {
   } catch (error) {
     settingsStatus(String(error), "no");
   }
-  renderSettings();
+  if (draws) renderSettings();
 }
 
 async function openSettings(section) {
@@ -3021,10 +3672,10 @@ function stepZoom(step) {
 }
 
 function stepBot(step) {
-  const bots = sidebarBots();
-  if (!bots.length) return;
-  const index = bots.findIndex((bot) => bot.id === view.page);
-  openBot((index + step + bots.length) % bots.length);
+  const items = sidebarItems();
+  if (!items.length) return;
+  const index = items.findIndex((item) => item.id === view.page);
+  openBot((index + step + items.length) % items.length);
 }
 
 async function toggleListening() {
@@ -3119,7 +3770,7 @@ document.addEventListener("contextmenu", (event) => {
 // The palette: one box to open any bot or run any command, as ⌘K does in Claude, Codex, and T3 Code.
 const palette = { dialog: document.getElementById("palette"), input: document.getElementById("palette-input"), list: document.getElementById("palette-list"), items: [], hits: [], active: 0 };
 const PALETTE_COMMANDS = [
-  ["Add a bot", "add-bot"], ["Settings", "settings"], ["Keyboard shortcuts", "shortcuts"],
+  ["Add a bot", "add-bot"], ["New group", "new-group"], ["New channel", "new-channel"], ["Tasks", "tasks"], ["Pages", "pages"], ["Settings", "settings"], ["Keyboard shortcuts", "shortcuts"],
   ["Pause or resume listening", "toggle-listening"], ["Copy last reply", "copy-reply"], ["Share this chat", "share"],
   ["Show or hide the sidebar", "toggle-sidebar"], ["Show or hide the details", "toggle-details"], ["Help Center", "help"], ["Send feedback", "feedback"], ["About Crewdy", "about"],
 ];
@@ -3143,9 +3794,11 @@ function paletteEntries() {
   if (palette.mode) return palette.mode.entries();
   const bots = view.bots.map((assistant) => ({
     group: "Bots", label: assistant.name, hint: assistant.hidden ? "Hidden" : assistant.harness_name, lead: avatar(assistant, "small"), run: () => openPage(assistant.id) }));
+  const chats = view.chats.map((chat) => ({
+    group: "Groups and channels", label: chat.name, hint: chat.archived ? "Archived" : KIND_NAMES[chat.kind], lead: face(chat, "small"), run: () => openPage(chat.id) }));
   const commands = PALETTE_COMMANDS.map(([label, command]) => ({
     group: "Commands", label, hint: KEYS[command] ?? "", lead: null, run: command === "share" ? () => document.getElementById("share").click() : COMMANDS[command] }));
-  return [...bots, ...commands];
+  return [...bots, ...chats, ...commands];
 }
 
 // Messages of any chat that hold the typed text. They come a moment later, under the bots and commands.
@@ -3167,8 +3820,9 @@ function searchMessages() {
 }
 
 function messageEntry(hit) {
-  const assistant = view.bots.find((a) => a.id === hit.bot);
-  return { group: "Messages", label: hit.line, hint: `${assistant?.name ?? "Deleted bot"} · ${age(hit.time)}`,
+  const assistant = botOf(hit.bot);
+  const place = chatOf(hit.chat);
+  return { group: "Messages", label: hit.line, hint: `${nameOf(hit.bot)}${place ? ` in ${place.name}` : ""} · ${age(hit.time)}`,
     lead: assistant ? avatar(assistant, "small") : null, run: () => openMessage(hit.chat, hit.id) };
 }
 
@@ -3228,7 +3882,7 @@ palette.input.addEventListener("keydown", (event) => {
 palette.dialog.addEventListener("click", (event) => { if (event.target === palette.dialog) palette.dialog.close(); });
 
 function copyLastReply() {
-  const assistant = currentAssistant();
+  const assistant = currentChat();
   const reply = assistant && historyOf(assistant).findLast((exchange) => exchange.answer)?.answer;
   if (!reply) return toast("No reply to copy");
   copyText(reply).then((copied) => copied && toast("Last reply copied"));
@@ -3238,7 +3892,7 @@ function copyLastReply() {
 promptBox().addEventListener("keydown", (event) => {
   const box = promptBox();
   if (event.key !== "ArrowUp" || box.value || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
-  const assistant = currentAssistant();
+  const assistant = currentChat();
   const last = assistant && historyOf(assistant).findLast((exchange) => exchange.prompt && !isRoutine(exchange))?.prompt;
   if (!last) return;
   event.preventDefault();
@@ -3249,9 +3903,11 @@ promptBox().addEventListener("keydown", (event) => {
 });
 
 document.getElementById("side-search").addEventListener("click", () => openPalette());
-document.getElementById("side-add").addEventListener("click", () => openAddBot());
+document.getElementById("side-add").addEventListener("click", (event) => addMenu(event.currentTarget));
+document.getElementById("open-tasks").addEventListener("click", COMMANDS.tasks);
+document.getElementById("open-pages").addEventListener("click", COMMANDS.pages);
 
-document.getElementById("chat-menu").addEventListener("click", (event) => { const a = currentAssistant(); if (a) chatMenu(event.currentTarget, a); });
+document.getElementById("chat-menu").addEventListener("click", (event) => { const a = currentChat(); if (a) chatMenu(event.currentTarget, a); });
 
 listen("stream", ({ payload }) => showStream(payload));
 listen("notice", ({ payload }) => showNotice(payload));

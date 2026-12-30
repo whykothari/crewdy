@@ -161,6 +161,19 @@ pub fn notify(title: &str, text: &str) {
     }
 }
 
+/// True when the person is not there: the screen is locked. False when the system does not say.
+pub fn screen_locked() -> bool {
+    let (program, args, locked) = if cfg!(target_os = "macos") {
+        ("/usr/sbin/ioreg", ["-n", "Root", "-d1", "-a"].as_slice(), "<key>IOConsoleLocked</key><true/>")
+    } else {
+        ("loginctl", ["show-session", "self", "-p", "LockedHint"].as_slice(), "LockedHint=yes")
+    };
+    let Ok(output) = Command::new(program).args(args).stderr(Stdio::null()).output() else {
+        return false;
+    };
+    String::from_utf8_lossy(&output.stdout).split_whitespace().collect::<String>().contains(locked)
+}
+
 /// The Downloads folder of the person.
 pub fn downloads() -> PathBuf {
     std::env::home_dir().unwrap_or_default().join("Downloads")

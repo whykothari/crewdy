@@ -41,6 +41,8 @@ pub struct Bot {
     pub hidden: bool,
     /// A reply came while the person was not on this bot's page.
     pub unread: bool,
+    /// The bot can speak an urgent message in quiet hours too.
+    pub breaks_quiet: bool,
 }
 
 /// A bot as the file holds it. Files from before own bots have a host name in `name` and the Crewdy name in
@@ -69,6 +71,8 @@ struct StoredBot {
     hidden: bool,
     #[serde(default)]
     unread: bool,
+    #[serde(default)]
+    breaks_quiet: bool,
 }
 
 impl From<StoredBot> for Bot {
@@ -88,6 +92,7 @@ impl From<StoredBot> for Bot {
             pinned: stored.pinned,
             hidden: stored.hidden,
             unread: stored.unread,
+            breaks_quiet: stored.breaks_quiet,
         }
     }
 }
@@ -106,12 +111,18 @@ impl Bot {
             pinned: false,
             hidden: false,
             unread: false,
+            breaks_quiet: false,
         }
     }
 
     pub fn word(&self) -> String {
-        self.name.trim().to_uppercase()
+        word(&self.name)
     }
+}
+
+/// The wake word of a bot or a chat with this name.
+pub fn word(name: &str) -> String {
+    name.trim().to_uppercase()
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -173,8 +184,8 @@ impl State {
         self.bots.iter().find(|bot| bot.word() == word)
     }
 
-    pub fn has_word(&self, bot: &Bot) -> bool {
-        self.words.iter().any(|w| w.name == bot.word())
+    pub fn has_word(&self, name: &str) -> bool {
+        self.words.iter().any(|w| w.name == word(name))
     }
 
     /// Cleans a name for the bot `id`, or says why it cannot be a wake word. Use an empty `id` for a new bot.
@@ -227,12 +238,14 @@ impl State {
 
     /// Gives a bot a new name and the wake word that was trained for it.
     pub fn rename(&mut self, id: &str, name: &str, word: Word, voice: Vec<f32>) -> Result<()> {
-        let bot = self.bot_mut(id)?;
-        let old = bot.word();
-        bot.name = name.into();
-        self.words.retain(|w| w.name != old);
+        let old = std::mem::replace(&mut self.bot_mut(id)?.name, name.into());
+        self.forget_word(&old);
         self.add_word(word, voice);
         Ok(())
+    }
+
+    pub fn forget_word(&mut self, name: &str) {
+        self.words.retain(|w| w.name != word(name));
     }
 
     /// Removes a bot and the wake word that only it used.

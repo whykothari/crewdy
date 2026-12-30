@@ -64,7 +64,11 @@ impl Host for AppHost {
         }
     }
 
-    fn view_read(&self, state: &State) {
+    fn view_read(&self, state: &State, needs: usize) {
+        if let Some(tray) = self.app.tray_by_id(TRAY) {
+            // The menu bar shows how much waits for the person.
+            let _ = tray.set_title((needs > 0).then(|| needs.to_string()));
+        }
         if let Some(item) = self.app.try_state::<TalkItem>() {
             let _ = item.0.set_text(api::talk_label(state));
         }
@@ -126,6 +130,10 @@ impl Host for TestHost {
 
     fn voices(&self) -> Vec<String> {
         vec!["Daniel".into(), "Samantha".into()]
+    }
+
+    fn screen_locked(&self) -> bool {
+        false
     }
 
     fn notify(&self, title: &str, text: &str) {
