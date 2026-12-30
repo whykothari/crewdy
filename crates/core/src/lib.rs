@@ -2,17 +2,35 @@
 //! so `cargo test -p crewdy-core` tests it alone, and a server can use it later.
 
 pub mod api;
+mod approvals;
+mod audit;
 pub mod bpe;
-pub mod harness;
-pub mod history;
+mod db;
+mod harness;
+mod history;
 pub mod platform;
+mod profile;
+mod redact;
 pub mod settings;
+mod shell;
 pub mod speech;
 pub mod state;
+mod turns;
 
 use std::path::PathBuf;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// Makes a file or folder that only this user can open, because chats and instructions are private.
+fn only_mine(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if path.is_dir() { 0o700 } else { 0o600 };
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
+}
 
 fn data_dir_named(mac: &str, linux: &str) -> PathBuf {
     let home = std::env::home_dir().expect("home directory");
@@ -85,6 +103,11 @@ fn remove_bridge_files(dir: &std::path::Path) -> std::io::Result<()> {
 
 pub fn avatars_dir() -> PathBuf {
     data_dir().join("avatars")
+}
+
+/// The folder of one bot: its instructions, and `files`, where its agent works.
+pub fn bot_dir(id: &str) -> PathBuf {
+    data_dir().join("bots").join(id)
 }
 
 #[cfg(test)]

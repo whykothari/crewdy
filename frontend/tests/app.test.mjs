@@ -152,7 +152,7 @@ await test("the corner menu works by keyboard and opens the Setup Checklist", as
   await page.hover("#support-item");
   await page.click("#support-menu >> text=Setup Checklist");
   await page.waitForSelector("#setup[open]");
-  assert.equal(await page.textContent("#setup-list"), "Speech modelsInstalledVoice printReadyWake names1 of 2 taught");
+  assert.equal(await page.textContent("#setup-list"), "AgentsClaude Code readySpeech modelsInstalledVoice printReadyWake names1 of 2 taught");
   await page.evaluate(() => { mockState().models = false; mockEmit("changed"); });
   await page.waitForFunction(() => document.getElementById("setup-list").textContent.includes("Not installed"));
   await page.click("#setup >> text=Done");
@@ -161,30 +161,33 @@ await test("the corner menu works by keyboard and opens the Setup Checklist", as
   assert.equal(await page.isVisible("#corner-menu"), false);
 });
 
-await test("Add Bot adds a bot on the chosen harness, opens its page, then opens Teach", async (page) => {
+const chosenAgent = (page) => page.$eval("#profile .agent input:checked", (node) => node.value);
+
+await test("Add Bot adds a bot on the chosen agent, opens its page, then opens Teach", async (page) => {
   await page.click("#corner");
   await page.click("text=Add Bot…");
   await page.waitForSelector("#add-bot[open]");
   assert.equal(await page.evaluate(() => document.activeElement.id), "add-name");
-  assert.deepEqual(await page.$$eval("#add-harness option", (n) => n.map((o) => o.textContent)), ["No agent yet", "Test Harness"]);
+  assert.deepEqual(await page.$$eval("#add-agents .agent-name", (n) => n.map((o) => o.textContent)), ["Claude Code", "Codex", "Antigravity"]);
+  await shot(page, "add-bot");
   const ideas = await page.$$eval("#add-ideas .idea:not(.more)", (n) => n.map((x) => x.textContent));
   assert.equal(ideas.length, 4);
   assert.ok(ideas.every((name) => !/^(No|Gr)/.test(name)), `ideas start like a bot name: ${ideas}`);
   await page.click(`#add-ideas .idea:has-text('${ideas[0]}')`);
   assert.equal(await page.inputValue("#add-name"), ideas[0]);
   await page.fill("#add-name", "Rex");
-  await page.selectOption("#add-harness", "test");
+  await page.click("#add-agents .agent:has-text('Codex')");
   await page.click("#add-submit");
   await page.waitForSelector("#teach[open]");
   assert.equal(await page.isVisible("#add-bot"), false);
   assert.equal(await page.textContent("#teach-title"), "Teach “Rex”");
-  assert.deepEqual(await page.evaluate(() => calls.find(([cmd]) => cmd === "add_bot")[1]), { name: "Rex", harness: "test" });
+  assert.deepEqual(await page.evaluate(() => calls.find(([cmd]) => cmd === "add_bot")[1]), { name: "Rex", harness: "codex" });
   assert.equal(await title(page), "Rex");
   assert.deepEqual(await page.$$eval("nav .name", (nodes) => nodes.map((node) => node.textContent)), ["Nova", "Grok", "Rex"]);
   await page.click("#teach-start");
   await page.waitForFunction(() => document.getElementById("teach-start").textContent === "Done");
   await page.click("#teach-start");
-  assert.equal(await page.inputValue("select[aria-label=Harness]"), "test");
+  assert.equal(await chosenAgent(page), "codex");
   assert.match(await page.textContent(".card.wake"), /Taught/);
 });
 
@@ -209,18 +212,36 @@ await test("Add Bot shows a name error under the field and keeps the sheet open"
   assert.equal(await page.locator("nav .row").count(), 2);
 });
 
-await test("the harness select in the details panel changes the harness", async (page) => {
-  assert.deepEqual(await page.$$eval("select[aria-label=Harness] option", (n) => n.map((o) => o.textContent)), ["No agent yet", "Test Harness"]);
-  assert.equal(await page.inputValue("select[aria-label=Harness]"), "stub");
-  await page.selectOption("select[aria-label=Harness]", "test");
+await test("the details panel lists the agents with their state, and a click changes the agent", async (page) => {
+  assert.deepEqual(await page.$$eval("#profile .agent", (n) => n.map((o) => o.textContent)), ["Claude CodeReady",
+    "CodexSigned outRun codex login in a terminal, then check again.",
+    "AntigravityNot installedInstall Antigravity from antigravity.google, then check again."]);
+  assert.equal(await chosenAgent(page), "claude");
+  await page.click("#profile .agent:has-text('Codex')");
   await page.waitForFunction(() => calls.some(([cmd]) => cmd === "set_harness"));
-  assert.deepEqual(await page.evaluate(() => calls.find(([cmd]) => cmd === "set_harness")[1]), { bot: "NOVA", harness: "test" });
+  assert.deepEqual(await page.evaluate(() => calls.find(([cmd]) => cmd === "set_harness")[1]), { bot: "NOVA", harness: "codex" });
   await page.evaluate(() => mockEmit("changed"));
   await page.waitForTimeout(100);
-  assert.equal(await page.inputValue("select[aria-label=Harness]"), "test");
+  assert.equal(await chosenAgent(page), "codex");
+  await page.evaluate(() => Object.assign(mockState().harnesses[1], { status: "ready", fix: "" }));
+  await page.click("#profile >> text=Check again");
+  await page.waitForFunction(() => document.querySelectorAll("#profile .agent")[1].textContent === "CodexReady");
   await page.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
   await page.keyboard.type("nova");
-  assert.equal(await page.textContent("#palette-list li[aria-selected=true] .hint"), "Test Harness");
+  assert.equal(await page.textContent("#palette-list li[aria-selected=true] .hint"), "Codex");
+});
+
+await test("Add Bot picks the first agent that is ready", async (page) => {
+  await page.evaluate(() => { const [claude, codex] = mockState().harnesses; claude.status = "missing"; codex.status = "ready"; });
+  await page.click("#side-add");
+  await page.waitForFunction(() => document.querySelector("#add-agents input:checked")?.value === "codex");
+});
+
+await test("a bot from an old Crewdy shows that it has no agent, beside the agents to choose", async (page) => {
+  await page.evaluate(() => { Object.assign(mockState().bots[0], { harness: "stub", harness_name: "No agent yet" }); mockEmit("changed"); });
+  await page.waitForFunction(() => document.querySelector("#profile .agent").textContent.startsWith("No agent yet"));
+  assert.equal(await chosenAgent(page), "stub");
+  assert.equal(await page.locator("#profile .agent").count(), 4);
 });
 
 await test("Settings saves each change and Cmd+comma opens it", async (page) => {
@@ -236,11 +257,11 @@ await test("Settings saves each change and Cmd+comma opens it", async (page) => 
   await page.click("text=Listen for wake names");
   assert.equal((await page.evaluate(() => mockSettings())).listening, false);
   await page.click("#settings-nav >> text=Privacy");
-  await page.click("text=Clear Activity");
+  await page.click("text=Clear All Chats");
   assert.equal(await page.evaluate(() => calls.some(([cmd]) => cmd === "clear_history")), false);
   await page.click("text=Click Again to Clear");
-  await page.waitForFunction(() => document.getElementById("settings-status").textContent === "Activity cleared");
-  assert.deepEqual(await page.$$eval("#settings-nav button", (n) => n.map((b) => b.textContent)), ["General", "Appearance", "Voice", "Listening", "Privacy"]);
+  await page.waitForFunction(() => document.getElementById("settings-status").textContent === "Chats cleared");
+  assert.deepEqual(await page.$$eval("#settings-nav button", (n) => n.map((b) => b.textContent)), ["General", "Appearance", "Voice", "Listening", "Rules", "Activity log", "Privacy"]);
   await page.click("#settings-done");
   assert.equal(await page.isVisible("#settings"), false);
 });
@@ -268,10 +289,10 @@ await test("the details panel flags a name that cannot be a wake word", async (p
   assert.equal(await page.textContent("[data-group=wake] .note"), "Use English letters and spaces only");
 });
 
-await test("the details panel shows status, harness, voice, and an Activity tab", async (page) => {
+await test("the details panel shows status, agent, voice, and an Activity tab", async (page) => {
   assert.deepEqual(await page.$$eval(".tabs [role=tab]", (nodes) => nodes.map((node) => node.textContent)), ["Profile", "Activity"]);
   assert.match(await page.textContent(".status-card"), /Asleep/);
-  assert.deepEqual(await page.$$eval("#profile .section", (n) => n.map((x) => x.textContent)), ["Status", "Harness"]);
+  assert.deepEqual(await page.$$eval("#profile .section", (n) => n.map((x) => x.textContent)), ["Status", "Agent"]);
   await page.click("[data-group=voice] summary");
   assert.equal(await page.inputValue("select[aria-label=Voice]"), "");
   await page.waitForFunction(() => document.querySelectorAll("select[aria-label=Voice] option").length === 3);
@@ -292,7 +313,7 @@ await test("the details panel shows status, harness, voice, and an Activity tab"
 await test("Configure voice and Configure wake collapse and keep their state", async (page) => {
   await page.click("nav button:has-text('Grok')");
   await page.waitForFunction(() => document.querySelector(".who h1")?.textContent === "Grok");
-  assert.deepEqual(await page.$$eval(".group .group-title", (nodes) => nodes.map((node) => node.textContent)), ["Configure voice", "Configure wake"]);
+  assert.deepEqual(await page.$$eval(".group .group-title", (nodes) => nodes.map((node) => node.textContent)), ["Rules", "Configure voice", "Configure wake"]);
   assert.match(await page.textContent("[data-group=voice] summary"), /System voice, 1.0x/);
   assert.equal(await page.evaluate(() => document.querySelector("[data-group=voice]").open), false);
   assert.match(await page.textContent("[data-group=wake] summary"), /Not ready/);
@@ -827,7 +848,7 @@ await test("Cmd+K finds bots and commands by keyboard", async (page) => {
   await page.keyboard.press("Escape");
   await page.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
   await page.keyboard.type("zzzz");
-  assert.equal(await page.textContent("#palette-list"), "No bot or command matches");
+  assert.equal(await page.textContent("#palette-list"), "No bot, command, or message matches");
 });
 
 await test("Up recalls the last prompt and Shift+Cmd+C copies the last reply", async (page) => {
@@ -959,6 +980,351 @@ await test("an open bot brings back the chat and the details panel", async (page
   await page.click("nav .row >> nth=0");
   assert.ok(await page.isVisible("#composer"));
   assert.ok((await width(page, ".details")) > 0);
+});
+
+const messages = (page) => page.locator("#messages");
+const ask = (page, text) => page.fill("#prompt", text).then(() => page.press("#prompt", "Enter"));
+const atBottom = (page) => messages(page).evaluate((n) => n.scrollHeight - n.scrollTop - n.clientHeight < 80);
+
+await test("a reply streams in with no redraw, and Stop ends the turn", async (page) => {
+  assert.ok(await page.isHidden("#stop"));
+  await ask(page, "Write the plan");
+  await page.waitForSelector("#stop:not([hidden])");
+  assert.equal(await page.getAttribute("#prompt", "placeholder"), "Add a message. Nova reads it next.");
+  await page.waitForFunction(() => document.querySelector(".status-card").textContent.includes("Working"));
+  assert.ok(await page.isVisible(".status-card >> text=Stop"));
+  await page.evaluate(() => { window.firstTurn = document.querySelector(".turn"); mockStream("NOVA", "First part.\n\nSecond"); });
+  await page.waitForFunction(() => document.querySelector(".live .reply")?.textContent === "First part.Second");
+  await page.evaluate(() => { window.firstBlock = document.querySelector(".live .reply p"); getSelection().selectAllChildren(firstBlock); });
+  const views = await page.evaluate(() => calls.filter(([cmd]) => cmd === "view").length);
+  await page.evaluate(() => mockStream("NOVA", "First part.\n\nSecond part with **bold**."));
+  await page.waitForSelector(".live strong");
+  assert.ok(await page.evaluate(() => firstBlock.isConnected && firstTurn.isConnected), "the first block stays");
+  assert.equal(await page.evaluate(() => getSelection().toString().trim()), "First part.");
+  assert.ok(await page.evaluate(() => calls.filter(([cmd]) => cmd === "view").length) <= views + 1, "a stream event reads no view");
+  await shot(page, "stream");
+  await page.click("#stop");
+  await page.waitForSelector(".turn-error >> text=You stopped this turn");
+  assert.ok(await page.isHidden("#stop"));
+  assert.match(await page.textContent(".status-card"), /Interrupted/);
+});
+
+await test("a prompt sent while the bot works waits as Queued", async (page) => {
+  await ask(page, "First job");
+  await page.waitForSelector("#stop:not([hidden])");
+  await ask(page, "Second job");
+  await page.waitForSelector(".queued");
+  assert.equal(await page.locator(".reply.waiting").count(), 1);
+  await page.evaluate(() => mockReply("NOVA", "First is ready."));
+  await page.waitForFunction(() => !document.querySelector(".queued"));
+  assert.equal(await page.locator(".reply.waiting").count(), 1);
+  assert.equal(await page.locator(".bubble.you").count(), 4);
+});
+
+await test("a stream keeps the place of a person who scrolled up", async (page) => {
+  await page.evaluate(() => { for (let i = 0; i < 20; i += 1) mockReply("NOVA", `Answer ${i}`); });
+  await ask(page, "Go");
+  await page.waitForSelector(".reply.waiting");
+  await messages(page).evaluate((n) => { n.scrollTop = 200; });
+  await page.waitForSelector("#jump:not([hidden])");
+  await page.evaluate(() => mockStream("NOVA", "Line\n\n".repeat(40)));
+  await page.waitForFunction(() => document.querySelectorAll(".live p").length === 40);
+  assert.equal(await messages(page).evaluate((n) => n.scrollTop), 200);
+  await page.click("#jump");
+  await page.waitForFunction(() => document.getElementById("jump").hidden);
+  await page.evaluate(() => mockStream("NOVA", "Line\n\n".repeat(80)));
+  await page.waitForFunction(() => document.querySelectorAll(".live p").length === 80);
+  assert.ok(await atBottom(page));
+});
+
+await test("a tool shows as one closed line that opens to its input, output, and who approved it", async (page) => {
+  await ask(page, "Check the build");
+  await page.waitForSelector(".reply.waiting");
+  await page.evaluate(() => { mockTool("NOVA", { input: "npm test\nnpm run lint" }); });
+  await page.waitForSelector(".call");
+  assert.equal(await page.$eval(".call", (n) => n.open), false);
+  assert.equal(await page.textContent(".call summary"), "Shellnpm testRunning");
+  await page.evaluate(() => mockTool("NOVA", { id: "call-1", status: "done", output: "12 passed", who: "rule" }));
+  await page.waitForFunction(() => document.querySelector(".call-status").textContent === "Done");
+  await page.click(".call summary");
+  assert.match(await page.textContent(".call-body"), /npm run lint.*12 passed.*Allowed by a rule/s);
+  await page.evaluate(() => { for (const [id, who, status] of [["call-2", "sandbox", "done"], ["call-3", "agent review", "done"], ["call-4", "no answer", "refused"], ["call-5", "you", "failed"], ["call-6", "you", "done"]]) mockTool("NOVA", { id, who, status, input: `step ${id}`, output: "ok" }); });
+  await page.waitForSelector(".calls-more");
+  assert.equal(await page.locator(".call").count(), 5);
+  await page.click(".calls-more");
+  assert.equal(await page.locator(".call").count(), 6);
+  assert.equal(await page.$eval(".call", (n) => n.open), true, "an open card stays open");
+  assert.deepEqual(await page.$$eval(".call-who", (n) => n.map((w) => w.textContent)), ["Allowed by a rule", "Ran in the sandbox", "Checked by the agent",
+    "Refused, because no answer came in time", "Allowed by you", "Allowed by you"]);
+  await shot(page, "tools");
+});
+
+async function approvals(page, name) {
+  await ask(page, "Tidy the folder");
+  await page.waitForSelector(".reply.waiting");
+  await page.focus("#prompt");
+  await page.evaluate(() => mockAsk("NOVA", "touch notes.txt\nls -la"));
+  await page.waitForSelector(".approval");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "prompt", "the card does not take the focus");
+  assert.equal(await page.textContent(".approval-title"), "Run a command");
+  assert.equal(await page.textContent(".approval-detail"), "touch notes.txt\nls -la");
+  assert.match(await page.textContent(".approval .expires"), /^Expires in 10 min$/);
+  assert.deepEqual(await page.$$eval(".approval button", (n) => n.map((b) => b.textContent)), ["Refuse", "Always allow this command", "Allow once"]);
+  assert.match(await page.textContent(".status-card"), /Needs your approval/);
+  assert.equal(await page.textContent(".call-status"), "Waiting");
+  assert.equal(await page.textContent("nav [data-bot=NOVA] .badge.needs"), "1");
+  assert.ok(await atBottom(page), "the whole card is in view");
+  await shot(page, name);
+  await page.click(".approval >> text=Always allow");
+  await page.waitForFunction(() => !document.querySelector(".approval"));
+  assert.deepEqual(await page.evaluate(() => calls.find(([cmd]) => cmd === "decide_approval")[1].decision), "always");
+  await page.waitForFunction(() => document.querySelector("[data-group=rules] summary").textContent === "Rules1");
+  await page.evaluate(() => { mockTool("NOVA", { id: "call-1", status: "done" }); mockAsk("NOVA", "rm -r build", { sensitive: "delete", title: "Delete files" }); });
+  await page.waitForSelector(".approval-why");
+  assert.equal(await page.textContent(".approval-why"), "This deletes something, so Crewdy asks you each time.");
+  assert.deepEqual(await page.$$eval(".approval button", (n) => n.map((b) => b.textContent)), ["Refuse", "Allow once"]);
+  await shot(page, `${name}-delete`);
+  await page.click(".approval >> text=Refuse");
+  await page.waitForFunction(() => document.querySelectorAll(".call-status")[1].textContent === "Refused");
+  assert.equal(await page.locator(".call-who").nth(1).textContent(), "Refused by you");
+}
+await test("a bot asks before it acts, and the tool card is the receipt", (page) => approvals(page, "approval"));
+const darkApproval = (page) => approvals(page, "approval-dark");
+darkApproval.size = { width: 820, height: 640 };
+darkApproval.scheme = "dark";
+await test("the approval card fits a narrow dark window", darkApproval);
+
+await test("an approval of another bot shows a badge and a bar that opens its chat", async (page) => {
+  await page.evaluate(() => { mockState().history.GROK = [{ time: 1762884000, prompt: "Send the mail" }]; mockAsk("GROK", "mail sam", { sensitive: "message", title: "Send a message" }); });
+  await page.waitForSelector("#needs-bar:not([hidden])");
+  assert.equal(await page.textContent("#needs-bar .label"), "Grok waits for your approval: Send a message");
+  assert.equal(await page.textContent("nav [data-bot=GROK] .preview"), "Needs your approval");
+  await shot(page, "needs-bar");
+  await page.click("#needs-bar");
+  await page.waitForSelector(".approval");
+  assert.equal(await title(page), "Grok");
+  assert.ok(await page.isHidden("#needs-bar"));
+});
+
+await test("a failed turn shows the error and its fix, and Try again sends it again", async (page) => {
+  await page.evaluate(() => { mockState().bots[0].harness = "codex"; });
+  await ask(page, "Book a table");
+  await page.waitForSelector(".reply.waiting");
+  await page.evaluate(() => { mockTool("NOVA", { input: "open the site", status: "done", who: "you" }); mockFail("NOVA", "Codex is signed out"); });
+  await page.waitForSelector(".turn-error");
+  assert.equal(await page.textContent(".turn-error"), "Codex is signed outRun codex login in a terminal, then check again.");
+  assert.equal(await page.textContent("#retry .text"), "Nova could not finish your last prompt.Already done: Shell (open the site).");
+  await page.fill("#prompt", "My draft");
+  await shot(page, "failed");
+  await page.click("#retry >> text=Try again");
+  await page.waitForSelector(".reply.waiting");
+  assert.ok(await page.isHidden("#retry"));
+  assert.equal(await page.inputValue("#prompt"), "My draft", "the draft stays");
+  assert.equal(await page.locator(".bubble.you").last().textContent(), "Book a table");
+  await page.click("nav button[data-bot=GROK]");
+  assert.equal(await page.inputValue("#prompt"), "");
+  await page.click("nav button[data-bot=NOVA]");
+  assert.equal(await page.inputValue("#prompt"), "My draft");
+});
+
+await test("a reply shows its agent, model, time, and tokens on hover and on focus, and a note is a quiet line", async (page) => {
+  const meta = page.locator(".meta").first();
+  assert.match(await meta.textContent(), /^Claude Code · claude-opus-5-6 · .+ · 1,200 tokens in, 80 out$/);
+  const opacity = () => meta.evaluate((n) => getComputedStyle(n).opacity);
+  assert.equal(await opacity(), "0");
+  await page.locator(".message.them").first().hover();
+  await page.waitForFunction(() => getComputedStyle(document.querySelector(".meta")).opacity === "1");
+  await shot(page, "meta");
+  await page.mouse.move(5, 300);
+  await page.waitForFunction(() => getComputedStyle(document.querySelector(".meta")).opacity === "0");
+  await page.locator(".message.them .act").first().focus();
+  await page.waitForFunction(() => getComputedStyle(document.querySelector(".meta")).opacity === "1");
+  await page.evaluate(() => { mockState().history.NOVA.push({ time: 1762884100, answer: "Switched to Codex", status: "note" }); mockEmit("changed"); });
+  await page.waitForSelector(".note-line");
+  assert.equal(await page.textContent(".note-line"), "Switched to Codex");
+  assert.match(await page.textContent("nav [data-bot=NOVA] .preview"), /two meetings/);
+});
+
+const fill = (page, chat, count) => page.evaluate(([chat, count]) => {
+  mockState().history[chat] = Array.from({ length: count }, (_, i) => ({ time: 1762000000 + i * 60, prompt: `Question ${i}`, answer: `Answer ${i} with **bold** text.`, answered: 1762000005 + i * 60 }));
+  mockEmit("changed");
+}, [chat, count]);
+
+await test("older messages load at the top and the place stays, in a chat of 5,000 messages", async (page) => {
+  await fill(page, "NOVA", 2500);
+  await page.waitForFunction(() => document.querySelectorAll(".turn").length === 100);
+  assert.ok(await atBottom(page));
+  // Each round goes to the top. The turn that was first must stay where it was on screen.
+  for (let loaded = 200; loaded <= 2500; loaded += 100) {
+    const moved = await page.evaluate(async (loaded) => {
+      const box = document.getElementById("messages");
+      const turn = box.querySelector(".turn");
+      const top = () => turn.querySelector(".bubble").getBoundingClientRect().top;
+      box.scrollTop = 0;
+      const before = top();
+      while (document.querySelectorAll(".turn").length < loaded) await new Promise((next) => setTimeout(next, 5));
+      return Math.abs(top() - before);
+    }, loaded);
+    assert.ok(moved < 2, `the place moved ${moved} px at ${loaded} turns`);
+  }
+  await messages(page).evaluate((n) => { n.scrollTop = 0; });
+  await page.waitForFunction(() => !document.querySelector(".older"));
+  const ms = await page.evaluate(async () => {
+    const start = performance.now();
+    mockReply("NOVA", "One more");
+    while (!document.querySelector(".turn:last-child")?.textContent.includes("One more")) await new Promise((next) => setTimeout(next, 1));
+    return performance.now() - start;
+  });
+  assert.equal(await page.locator(".turn").count(), 2501);
+  assert.ok(ms < 500, `a new reply took ${Math.round(ms)} ms with every message on the page`);
+  await ask(page, "Go");
+  await page.waitForSelector(".reply.waiting");
+  const line = await page.evaluate(async () => {
+    const start = performance.now();
+    mockStream("NOVA", "A new line");
+    while (document.querySelector(".live .reply")?.textContent !== "A new line") await new Promise((next) => requestAnimationFrame(next));
+    document.getElementById("messages").scrollHeight;
+    return performance.now() - start;
+  });
+  assert.ok(line < 150, `a line of a reply took ${Math.round(line)} ms with every message on the page`);
+});
+
+await test("Search finds messages in every chat, and a click opens the chat at the message", async (page) => {
+  await fill(page, "GROK", 250);
+  await page.click("#side-search");
+  await page.keyboard.type("question 37");
+  await page.waitForSelector(".palette-group >> text=Messages");
+  assert.equal(await page.textContent("#palette-list li[aria-selected=true] .label"), "Question 37");
+  await shot(page, "search");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".turn.found");
+  assert.equal(await title(page), "Grok");
+  assert.equal(await page.textContent(".turn.found .bubble.you"), "Question 37");
+  const [turn, box] = await Promise.all([page.locator(".turn.found").boundingBox(), messages(page).boundingBox()]);
+  assert.ok(turn.y >= box.y && turn.y + turn.height <= box.y + box.height, "the message is on screen");
+});
+
+await test("the role and the instructions save when the person leaves the box, and a refresh keeps the typed text", async (page) => {
+  const role = page.getByLabel("Role");
+  const instructions = page.getByLabel("Instructions");
+  await page.waitForFunction(() => !document.querySelector(".profile-editor textarea").disabled);
+  await role.fill("Travel planner");
+  await instructions.click();
+  await page.waitForFunction(() => document.querySelector(".profile-state").textContent === "Saved");
+  assert.deepEqual(await page.evaluate(() => calls.find(([cmd]) => cmd === "set_bot_profile")[1]), { bot: "NOVA", role: "Travel planner", instructions: "" });
+  await instructions.type("Ask before you book");
+  assert.match(await page.textContent(".profile-state"), /Not saved yet/);
+  await page.evaluate(() => { mockState().lines[0] = "Something changed"; mockEmit("changed"); });
+  await page.waitForFunction(() => document.getElementById("status").textContent === "Something changed");
+  await page.keyboard.type(".");
+  assert.equal(await instructions.inputValue(), "Ask before you book.");
+  await page.evaluate(() => { window.mockProfileError = "The instructions are too long"; });
+  await role.click();
+  await page.waitForFunction(() => document.querySelector(".profile-state").textContent === "The instructions are too long");
+  await page.evaluate(() => { window.mockProfileError = ""; });
+  await instructions.click();
+  await role.click();
+  await page.waitForFunction(() => document.querySelector(".profile-state").textContent === "Saved");
+  await shot(page, "profile");
+  await page.click("nav button[data-bot=GROK]");
+  await page.click("nav button[data-bot=NOVA]");
+  await page.waitForFunction(() => document.querySelector(".profile-editor textarea").value === "Ask before you book.");
+});
+
+await test("rules show in plain words, change their level, and go away", async (page) => {
+  await page.evaluate(async () => {
+    for (const [bot, tool, level] of [["NOVA", "Shell: git status", "allow"], ["NOVA", "Shell: npm test && ls", "allow"], ["GROK", "WebSearch", "never"]]) await window.__TAURI__.core.invoke("set_rule", { bot, tool, level });
+  });
+  await page.click("nav button[data-bot=GROK]");
+  await page.click("nav button[data-bot=NOVA]");
+  await page.waitForFunction(() => document.querySelector("[data-group=rules] summary").textContent === "Rules2");
+  await page.click("[data-group=rules] summary");
+  assert.deepEqual(await page.$$eval(".rule-text", (n) => n.map((t) => t.textContent)), ["Run this command: git status", "Run this command: npm test && ls"]);
+  await shot(page, "rules");
+  await page.selectOption("select[aria-label='Rule for Run this command: git status']", "ask");
+  await page.waitForFunction(() => calls.some(([cmd, a]) => cmd === "set_rule" && a.level === "ask"));
+  await page.click("[aria-label='Remove the rule Run this command: git status']");
+  await page.waitForFunction(() => document.querySelectorAll(".rule").length === 1);
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+Comma" : "Control+Comma");
+  await page.click("#settings-nav >> text=Rules");
+  await page.waitForSelector(".rules-of");
+  assert.deepEqual(await page.$$eval(".rules-of", (n) => n.map((b) => [b.querySelector(".rules-name").textContent, b.querySelector(".rule-text").textContent])),
+    [["Nova", "Run this command: npm test && ls"], ["Grok", "WebSearch"]]);
+  await shot(page, "settings-rules");
+});
+
+await test("the chat menu exports the chat and deletes it after a question", async (page) => {
+  await page.click("#chat-menu");
+  assert.deepEqual(await page.$$eval("#bot-menu button", (n) => n.map((b) => b.textContent)), ["Export Chat", "Delete Chat…"]);
+  const [menu, button] = await Promise.all(["#bot-menu", "#chat-menu"].map((s) => page.locator(s).boundingBox()));
+  assert.equal(Math.round(menu.x + menu.width), Math.round(button.x + button.width), "the menu ends at its button");
+  await shot(page, "chat-menu");
+  await page.click("#bot-menu >> text=Export Chat");
+  await page.waitForFunction(() => document.getElementById("toast").textContent === "Chat saved to /Users/me/Downloads/Nova chat.md");
+  await page.click("#chat-menu");
+  await page.click("#bot-menu >> text=Delete Chat…");
+  await page.waitForSelector("#confirm[open]");
+  await page.click("#confirm >> text=Cancel");
+  assert.equal(await page.locator(".turn").count(), 2);
+  await page.click("#chat-menu");
+  await page.click("#bot-menu >> text=Delete Chat…");
+  await page.click("#confirm-ok");
+  await page.waitForSelector(".empty");
+  await page.click("#chat-menu");
+  assert.ok(await page.isDisabled("#bot-menu >> text=Export Chat"));
+});
+
+async function activityLog(page) {
+  await page.evaluate(() => {
+    mockAudit(Array.from({ length: 150 }, (_, i) => ({ id: 150 - i, time: 1762884000 - i * 60, bot: i % 3 ? "NOVA" : "GROK", tool: i % 2 ? "Shell" : "WebSearch", kind: i % 2 ? "decision" : "result",
+      input: i % 2 ? "git push origin main --force-with-lease --tags" : "weather in Pune", result: i % 5 ? "allowed" : "refused", who: ["you", "rule", "sandbox", "agent review", "no answer"][i % 5] })));
+  });
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+Comma" : "Control+Comma");
+  await page.click("#settings-nav >> text=Activity log");
+  await page.waitForSelector(".log tbody tr");
+  assert.equal(await page.locator(".log tbody tr").count(), 100);
+  assert.deepEqual(await page.$$eval(".log th", (n) => n.map((h) => h.textContent)), ["Time", "Bot", "Tool", "What", "Result", "Who"]);
+  await shot(page, `log-${page.viewportSize().width}`);
+  await page.click("#settings >> text=Load more");
+  await page.waitForFunction(() => document.querySelectorAll(".log tbody tr").length === 150);
+  assert.ok(!(await page.isVisible("#settings >> text=Load more")));
+  await page.selectOption("select[aria-label=Bot]", "GROK");
+  await page.waitForFunction(() => document.querySelectorAll(".log tbody tr").length === 50);
+  await page.selectOption("select[aria-label=Tool]", "Shell");
+  await page.waitForFunction(() => document.querySelectorAll(".log tbody tr").length === 25);
+  await page.click("#settings >> text=Export CSV");
+  await page.waitForFunction(() => document.getElementById("settings-status").textContent === "Saved to /Users/me/Downloads/Crewdy activity log.csv");
+  await page.selectOption("select[aria-label='Keep the log']", "30");
+  await page.click("#settings-nav >> text=Privacy");
+  await page.selectOption("select[aria-label='Keep chats']", "90");
+  await page.waitForFunction(() => mockSettings().audit_days === 30 && mockSettings().history_days === 90);
+  await inside(page, "#settings");
+}
+await test("the activity log filters, loads more, exports, and keeps the days", activityLog);
+const smallLog = (page) => activityLog(page);
+smallLog.size = { width: 820, height: 520 };
+smallLog.scheme = "dark";
+await test("the activity log fits the smallest window in dark mode", smallLog);
+
+await test("a notice from another chat opens that chat, and an urgent one stays until its approval ends", async (page) => {
+  await page.evaluate(() => mockEmit("notice", { chat: "GROK", title: "Grok", text: "The report is ready.", level: "info" }));
+  await page.waitForSelector(".notice");
+  await page.evaluate(() => mockEmit("notice", { chat: "GROK", title: "Grok asks: run a command", text: "rm x", level: "urgent" }));
+  await shot(page, "notices");
+  await page.click(".notice.info .notice-text");
+  await page.waitForFunction(() => document.getElementById("title").textContent.endsWith("Grok"));
+  await page.waitForFunction(() => !document.querySelector(".notice"));
+});
+
+await test("a screen reader hears one line when a reply ends, and not each word", async (page) => {
+  assert.equal(await page.getAttribute("#messages", "aria-live"), "off");
+  await ask(page, "Hello");
+  await page.waitForSelector(".reply.waiting");
+  await page.evaluate(() => mockStream("NOVA", "Hi the"));
+  await page.waitForSelector(".live:not([hidden])");
+  assert.equal(await page.textContent("#announcer"), "");
+  await page.evaluate(() => mockReply("NOVA", "Hi there."));
+  await page.waitForFunction(() => document.getElementById("announcer").textContent === "Nova replied: Hi there.");
 });
 
 await browser.close();

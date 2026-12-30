@@ -25,6 +25,8 @@ pub struct Bot {
     pub name: String,
     /// The ID of the harness that answers for this bot.
     pub harness: String,
+    /// The bot's job in one line. Its longer instructions are in bots/<id>/instructions.md.
+    pub role: String,
     /// The time of the last avatar change. The image is avatars/<id>.png.
     pub avatar: Option<u64>,
     /// The voice that reads the replies. None is the voice in the settings.
@@ -49,6 +51,8 @@ struct StoredBot {
     alias_name: Option<String>,
     #[serde(default)]
     harness: Option<String>,
+    #[serde(default)]
+    role: String,
     #[serde(default, alias = "alias_icon")]
     avatar: Option<u64>,
     #[serde(default)]
@@ -72,6 +76,7 @@ impl From<StoredBot> for Bot {
                 .harness
                 .filter(|id| harness::find(id).is_some())
                 .unwrap_or_else(|| harness::DEFAULT.into()),
+            role: stored.role,
             avatar: stored.avatar,
             voice: stored.voice,
             speed: stored.speed,
@@ -88,6 +93,7 @@ impl Bot {
             id: id.into(),
             name: name.into(),
             harness: harness.into(),
+            role: String::new(),
             avatar: None,
             voice: None,
             speed: None,

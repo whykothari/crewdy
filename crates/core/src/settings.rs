@@ -26,6 +26,9 @@ pub fn check(settings: &Settings) -> Result<()> {
     if !SPEEDS.contains(&settings.speed) {
         return Err("Use a speed from 0.5x to 2x".into());
     }
+    if settings.audit_days == 0 {
+        return Err("Keep the activity log for 1 day or more".into());
+    }
     Ok(())
 }
 

@@ -1,0 +1,371 @@
+//! Decides which actions need the person, and holds the ones that wait. A money, password, delete, or message action
+//! always asks, and no rule can change that. An approval is for one action with its exact input. It works once and
+//! expires.
+
+use crate::Result;
+use crate::db::Db;
+use crate::harness::Stop;
+use crate::redact::redact;
+use crate::shell;
+use crate::state::now;
+use crewdy_protocol::{Approval, Rule};
+use rusqlite::params;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
+
+/// How long an approval waits for the person.
+const WAIT_SECONDS: u64 = 30 * 60;
+const TICK: Duration = Duration::from_millis(100);
+pub const LEVELS: [&str; 3] = ["allow", "ask", "never"];
+
+pub const SHELL: &str = "Shell";
+pub const EDIT: &str = "Edit files";
+const FETCH: &str = "WebFetch";
+/// The longest action that a rule can hold.
+const RULE_LIMIT: usize = 500;
+
+/// One action that an agent wants to take.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ask {
+    /// The agent's ID of the tool call.
+    pub call: String,
+    /// The tool, such as "Shell".
+    pub tool: String,
+    /// The exact input: the command, the file, or the address.
+    pub input: String,
+    /// The files that the action names, when the tool is not the shell.
+    pub paths: Vec<String>,
+    /// The agent's own review, or its sandbox, sent this action to the person.
+    pub flagged: bool,
+    /// The agent says that this action deletes something.
+    pub deletes: bool,
+    /// The agent reviews the action itself after Crewdy lets it through. An agent that has only a sandbox does not.
+    pub reviewed: bool,
+}
+
+/// What Crewdy does with an action before it asks anyone.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Verdict {
+    /// A rule of the person allows it.
+    Allow,
+    /// The agent's own review or sandbox decides.
+    Pass,
+    Ask(Option<&'static str>),
+    Refuse,
+}
+
+/// "delete", "message", "money", "password", or none for a routine action.
+fn sensitive(ask: &Ask, data: &Path, folder: &Path) -> Option<&'static str> {
+    if ask.deletes {
+        return Some("delete");
+    }
+    match ask.tool.as_str() {
+        SHELL => shell::kind(&ask.input).or_else(|| shell::reaches(&ask.input, data, folder).then_some("password")),
+        // A web search for ".env" reads no file.
+        "WebSearch" | "Web search" => None,
+        tool => {
+            // The text of an edit can speak about any file, so only its paths count.
+            let named = tool != EDIT && shell::is_secret_path(&ask.input);
+            let secret = |path: &String| shell::is_secret_path(path) || shell::is_private(path, data, folder);
+            (named || ask.paths.iter().any(secret)).then_some("password")
+        }
+    }
+}
+
+/// The site of a web address in a text.
+fn site(input: &str) -> Option<&str> {
+    let (_, rest) = input.split_once("://")?;
+    rest.split(|c: char| c == '/' || c == '?' || c == '#' || c.is_whitespace()).next().filter(|site| !site.is_empty())
+}
+
+/// The rule that "Always allow" makes. It covers exactly this action, or one web site, so it cannot cover a worse one.
+/// None when no rule can hold the action: a file change shows other text each time, and a masked key must not be saved.
+fn rule_name(ask: &Ask) -> Option<String> {
+    let input = ask.input.trim();
+    if ask.tool == EDIT || input.is_empty() || input.len() > RULE_LIMIT || redact(input) != input {
+        return None;
+    }
+    let what = if ask.tool == FETCH { site(input)? } else { input };
+    // A yes to a line in the sandbox is no yes to the same line outside it.
+    let place = if ask.flagged && !ask.reviewed { OUTSIDE } else { "" };
+    Some(format!("{}{place}: {what}", ask.tool))
+}
+
+const OUTSIDE: &str = " (outside the sandbox)";
+
+/// True when a "never" or "ask" rule holds this action. Its text is a tool, or a tool and the start of its input.
+fn holds(rule: &str, ask: &Ask) -> bool {
+    let Some(rest) = rule.strip_prefix(&ask.tool) else {
+        return false;
+    };
+    let rest = rest.strip_prefix(OUTSIDE).unwrap_or(rest);
+    let Some(start) = rest.strip_prefix(": ") else {
+        return rest.is_empty();
+    };
+    let input = ask.input.trim();
+    input == start
+        || match ask.tool.as_str() {
+            SHELL => shell::runs(input, start),
+            FETCH => site(input) == Some(start),
+            _ => false,
+        }
+}
+
+/// One plain line for the card.
+fn title(ask: &Ask) -> String {
+    match ask.tool.as_str() {
+        SHELL if ask.flagged && !ask.reviewed => "Run a command outside the sandbox".into(),
+        SHELL => "Run a command".into(),
+        EDIT => "Change files".into(),
+        FETCH => "Open a web page".into(),
+        "Read" => "Read a file".into(),
+        tool => format!("Use {tool}"),
+    }
+}
+
+/// Decides about an action of a bot that works in `folder`. `data` is Crewdy's own folder.
+pub fn judge(db: &Db, bot: &str, ask: &Ask, data: &Path, folder: &Path) -> Result<Verdict> {
+    let rules = rules(db, Some(bot))?;
+    let held = |level: &str| rules.iter().any(|rule| rule.level == level && holds(&rule.tool, ask));
+    if held("never") {
+        return Ok(Verdict::Refuse);
+    }
+    if let Some(kind) = sensitive(ask, data, folder) {
+        return Ok(Verdict::Ask(Some(kind)));
+    }
+    if held("ask") {
+        return Ok(Verdict::Ask(None));
+    }
+    if rule_name(ask).is_some_and(|name| rules.iter().any(|rule| rule.level == "allow" && rule.tool == name)) {
+        return Ok(Verdict::Allow);
+    }
+    // With no review behind it, a command runs only when Crewdy knows that it is harmless.
+    let unknown = ask.tool == SHELL && !ask.reviewed && !shell::is_plain(&ask.input, folder);
+    Ok(if ask.flagged || unknown { Verdict::Ask(None) } else { Verdict::Pass })
+}
+
+pub fn set_rule(db: &Db, bot: &str, tool: &str, level: &str) -> Result<()> {
+    if !LEVELS.contains(&level) {
+        return Err("Use allow, ask, or never".into());
+    }
+    let tool = tool.trim();
+    if level == "allow" {
+        let Some((_, input)) = tool.split_once(": ") else {
+            return Err("A rule can allow one exact action, not a whole tool".into());
+        };
+        if tool.starts_with(SHELL) && shell::kind(input).is_some() {
+            return Err("This action always asks. A rule cannot allow it.".into());
+        }
+    }
+    if tool.is_empty() {
+        return Err("Name the tool".into());
+    }
+    db.conn().execute(
+        "INSERT INTO rules (bot, tool, level, created) VALUES (?, ?, ?, ?)
+         ON CONFLICT (bot, tool) DO UPDATE SET level = excluded.level",
+        params![bot, tool, level, now()],
+    )?;
+    Ok(())
+}
+
+pub fn remove_rule(db: &Db, id: i64) -> Result<()> {
+    db.conn().execute("DELETE FROM rules WHERE id = ?", [id])?;
+    Ok(())
+}
+
+pub fn remove_rules_of(db: &Db, bot: &str) -> Result<()> {
+    db.conn().execute("DELETE FROM rules WHERE bot = ?", [bot])?;
+    Ok(())
+}
+
+pub fn rules(db: &Db, bot: Option<&str>) -> Result<Vec<Rule>> {
+    let conn = db.conn();
+    let mut query = conn
+        .prepare("SELECT id, bot, tool, level, created FROM rules WHERE ?1 IS NULL OR bot = ?1 ORDER BY bot, tool")?;
+    let rows = query.query_map([bot], |row| {
+        Ok(Rule { id: row.get(0)?, bot: row.get(1)?, tool: row.get(2)?, level: row.get(3)?, created: row.get(4)? })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// What the person chose, or why there is no choice.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Choice {
+    Once,
+    Always,
+    Refuse,
+    NoAnswer,
+}
+
+struct Waiting {
+    approval: Approval,
+    choice: Option<Choice>,
+}
+
+/// The actions that wait for the person now. They end with the program, because their agent ends too.
+#[derive(Default)]
+pub struct Approvals {
+    waiting: Mutex<Vec<Waiting>>,
+    decided: Condvar,
+    count: AtomicU64,
+}
+
+impl Approvals {
+    pub fn list(&self) -> Vec<Approval> {
+        self.waiting.lock().unwrap().iter().filter(|w| w.choice.is_none()).map(|w| w.approval.clone()).collect()
+    }
+
+    /// Puts an action on the list. The answer comes from `wait`.
+    pub fn add(&self, chat: &str, bot: &str, turn: i64, ask: &Ask, kind: Option<&str>) -> Approval {
+        let approval = Approval {
+            id: format!("a{}", self.count.fetch_add(1, Ordering::Relaxed)),
+            chat: chat.into(),
+            bot: bot.into(),
+            exchange: turn,
+            tool: ask.tool.clone(),
+            title: title(ask),
+            detail: redact(&ask.input),
+            sensitive: kind.map(Into::into),
+            rule: rule_name(ask).filter(|_| kind.is_none()),
+            created: now(),
+            expires: now() + WAIT_SECONDS,
+        };
+        self.waiting.lock().unwrap().push(Waiting { approval: approval.clone(), choice: None });
+        approval
+    }
+
+    /// Waits for the person. A stop or the time limit ends the wait with no answer.
+    pub fn wait(&self, approval: &Approval, stop: &Stop) -> Choice {
+        let mut waiting = self.waiting.lock().unwrap();
+        loop {
+            let Some(at) = waiting.iter().position(|w| w.approval.id == approval.id) else {
+                return Choice::NoAnswer;
+            };
+            let ended = stop.is_stopped() || now() >= approval.expires;
+            if let Some(choice) = waiting[at].choice.or(ended.then_some(Choice::NoAnswer)) {
+                waiting.remove(at);
+                return choice;
+            }
+            waiting = self.decided.wait_timeout(waiting, TICK).unwrap().0;
+        }
+    }
+
+    /// The person's answer to one approval. It counts once.
+    pub fn decide(&self, id: &str, decision: &str) -> Result<()> {
+        let choice = match decision {
+            "once" => Choice::Once,
+            "always" => Choice::Always,
+            "refuse" => Choice::Refuse,
+            _ => return Err("Use once, always, or refuse".into()),
+        };
+        let mut waiting = self.waiting.lock().unwrap();
+        let found = waiting
+            .iter_mut()
+            .find(|w| w.approval.id == id && w.choice.is_none() && now() < w.approval.expires)
+            .ok_or("This action does not wait any more")?;
+        if choice == Choice::Always && found.approval.rule.is_none() {
+            return Err("No rule can allow this action. Use Allow once.".into());
+        }
+        found.choice = Some(choice);
+        self.decided.notify_all();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DATA: &str = "/data/crewdy";
+    const FOLDER: &str = "/data/crewdy/bots/b1/files";
+
+    fn shell(input: &str) -> Ask {
+        Ask { tool: SHELL.into(), input: input.into(), reviewed: true, ..Ask::default() }
+    }
+
+    fn verdict(db: &Db, ask: &Ask) -> Verdict {
+        judge(db, "b1", ask, Path::new(DATA), Path::new(FOLDER)).unwrap()
+    }
+
+    #[test]
+    fn a_secret_file_or_a_file_of_crewdy_asks_with_any_tool() {
+        let kind = |ask: &Ask| sensitive(ask, Path::new(DATA), Path::new(FOLDER));
+        let read = |path: &str| Ask { tool: "Read".into(), input: path.into(), paths: vec![path.into()], ..Ask::default() };
+        for path in ["/home/me/.aws/credentials", "/home/me/.ssh", "/data/crewdy/crewdy.db", "/data/crewdy/bots/b2/files/a", "../instructions.md"] {
+            assert_eq!(kind(&read(path)), Some("password"), "{path}");
+        }
+        assert_eq!(kind(&read("/data/crewdy/bots/b1/files/a.md")), None);
+        assert_eq!(kind(&read("notes/a.md")), None);
+        assert_eq!(kind(&shell("cat ../../../state.json")), Some("password"));
+        let edit = Ask { tool: EDIT.into(), input: "a.md\ncontent: put keys in .env".into(), paths: vec!["a.md".into()], ..Ask::default() };
+        assert_eq!(kind(&edit), None);
+        assert_eq!(kind(&Ask { deletes: true, ..edit }), Some("delete"));
+    }
+
+    #[test]
+    fn a_rule_covers_one_exact_action_or_one_site() {
+        let name = |tool: &str, input: &str| rule_name(&Ask { tool: tool.into(), input: input.into(), reviewed: true, ..Ask::default() });
+        assert_eq!(name(SHELL, "bash build.sh").unwrap(), "Shell: bash build.sh");
+        assert_eq!(name(FETCH, "https://docs.rs/serde?q=1\nprompt: x").unwrap(), "WebFetch: docs.rs");
+        assert_eq!(name(EDIT, "a.md"), None);
+        assert_eq!(name(SHELL, ""), None);
+        assert_eq!(name(SHELL, &format!("curl -H 'Authorization: Bearer {}'", "x1".repeat(15))), None);
+    }
+
+    #[test]
+    fn a_rule_decides_and_a_sensitive_action_still_asks() {
+        let db = Db::in_memory();
+        let flagged = Ask { flagged: true, ..shell("npm install") };
+        assert_eq!(verdict(&db, &shell("npm install")), Verdict::Pass);
+        assert_eq!(verdict(&db, &flagged), Verdict::Ask(None));
+        set_rule(&db, "b1", "Shell: npm install", "allow").unwrap();
+        assert_eq!(verdict(&db, &flagged), Verdict::Allow);
+        assert_eq!(verdict(&db, &Ask { input: "npm install x".into(), ..flagged.clone() }), Verdict::Ask(None));
+        assert_eq!(judge(&db, "b2", &flagged, Path::new(DATA), Path::new(FOLDER)).unwrap(), Verdict::Ask(None));
+        set_rule(&db, "b1", "Shell: npm install", "never").unwrap();
+        for line in ["npm install", "cd x && npm install y", "sudo npm install", "sh -c 'npm install'"] {
+            assert_eq!(verdict(&db, &shell(line)), Verdict::Refuse, "{line}");
+        }
+        set_rule(&db, "b1", "Shell: make", "ask").unwrap();
+        assert_eq!(verdict(&db, &shell("ls; make all")), Verdict::Ask(None));
+        assert_eq!(rules(&db, Some("b1")).unwrap().len(), 2);
+        for wide in ["Shell: rm", "Shell", "Read", "Edit files"] {
+            assert!(set_rule(&db, "b1", wide, "allow").is_err(), "{wide}");
+        }
+    }
+
+    #[test]
+    fn an_agent_with_only_a_sandbox_asks_before_an_unknown_command() {
+        let db = Db::in_memory();
+        let sandboxed = |line: &str| Ask { reviewed: false, ..shell(line) };
+        assert_eq!(verdict(&db, &sandboxed("ls -la")), Verdict::Pass);
+        for line in ["python3 a.py", "cargo test", "", "cat /etc/hosts"] {
+            assert_eq!(verdict(&db, &sandboxed(line)), Verdict::Ask(None), "{line}");
+        }
+        set_rule(&db, "b1", "Shell: cargo test", "allow").unwrap();
+        assert_eq!(verdict(&db, &sandboxed("cargo test")), Verdict::Allow);
+        // A line cannot write the mark of a line outside the sandbox.
+        set_rule(&db, "b1", "Shell: cargo test # (outside the sandbox)", "allow").unwrap();
+        let leaves = Ask { flagged: true, ..sandboxed("cargo test") };
+        assert_eq!(verdict(&db, &leaves), Verdict::Ask(None));
+        assert_eq!(title(&leaves), "Run a command outside the sandbox");
+    }
+
+    #[test]
+    fn an_approval_works_once_and_only_for_its_action() {
+        let approvals = Approvals::default();
+        let (first, second) = (
+            approvals.add("b1", "b1", 1, &shell("rm a"), Some("delete")),
+            approvals.add("b1", "b1", 1, &shell("rm b"), Some("delete")),
+        );
+        assert!(approvals.decide(&first.id, "always").is_err());
+        approvals.decide(&first.id, "once").unwrap();
+        assert!(approvals.decide(&first.id, "once").is_err());
+        assert_eq!(approvals.wait(&first, &Stop::default()), Choice::Once);
+        assert_eq!(approvals.list().len(), 1);
+        assert_eq!(approvals.wait(&Approval { expires: now(), ..second.clone() }, &Stop::default()), Choice::NoAnswer);
+        assert!(approvals.decide(&second.id, "once").is_err());
+    }
+}

@@ -17,12 +17,12 @@
 
 Crewdy is a desktop app for macOS and Linux. Say the name of a bot, then a prompt. Crewdy writes the prompt as text, sends it to the bot, shows the reply, and reads it aloud.
 
-Crewdy owns each bot: its name, wake word, avatar, voice, and chat. A harness does the work of the bot. The plan is to run bots on the agents that you already pay for: Claude Code, Codex, and Grok Build.
+Crewdy owns each bot: its name, wake word, avatar, voice, instructions, and chat. An agent that you already pay for does the work: Claude Code, Codex, or Antigravity. Crewdy starts the agent's own program on your computer, so it needs no API key.
 
 Wake words, speech-to-text, and voice match run on your computer. Crewdy keeps audio in memory and never saves it.
 
 > [!NOTE]
-> Crewdy is an early preview. The only harness today is a stub that sends a fixed reply. The app works end to end, but a bot cannot do real work yet.
+> Crewdy is an early preview.
 
 ## Contents
 
@@ -46,7 +46,9 @@ Wake words, speech-to-text, and voice match run on your computer. Crewdy keeps a
 - **Low CPU in a quiet room.** A small voice detector runs first, and the wake word model runs only when someone talks.
 - **Type or talk.** Every bot also has a normal chat box.
 - **Replies read aloud.** Each bot can have its own system voice and speed.
-- **Bring your own agent.** A harness connects a bot to an agent. A new harness is one entry in a list.
+- **Bring your own agent.** Each bot runs on Claude Code, Codex, or Antigravity, with your own plan. Change the agent of a bot at any time, and the chat goes on.
+- **You approve risky actions.** A bot asks before it deletes, sends, pays, reads a password file, or leaves its sandbox. Allow it once, always allow that exact command, or refuse.
+- **A full history.** Search each chat, see each tool that a bot used, and read the activity log.
 - **Local only.** The app talks to its window over one WebSocket on 127.0.0.1, with a new token at each start.
 
 ## How it works
@@ -57,8 +59,11 @@ flowchart LR
   VAD --> WAKE[Wake word]
   WAKE --> STT[Speech-to-text]
   STT --> MATCH[Voice match]
-  MATCH --> HARNESS[Bot harness]
-  HARNESS --> REPLY[Show and speak reply]
+  MATCH --> QUEUE[Turn queue of the bot]
+  QUEUE --> AGENT[Claude Code, Codex, or Antigravity]
+  AGENT -->|asks before a risky action| YOU[You allow or refuse]
+  YOU --> AGENT
+  AGENT --> REPLY[Show and speak reply]
 ```
 
 1. A small voice detector checks the microphone. The wake word model runs only while someone talks.
@@ -67,8 +72,9 @@ flowchart LR
 4. The speech model writes the prompt. It stops after 1.5 seconds of silence.
 5. Voice match compares the wake word and the prompt with your voice print. Crewdy does not send a prompt in another voice.
 6. Crewdy does not send a prompt that ends with "cancel".
-7. Crewdy sends the prompt to the harness of the bot on its own thread.
-8. Crewdy saves the reply, shows it, and reads it aloud.
+7. Crewdy puts the prompt in the queue of the bot and starts its agent. A bot does one turn at a time, and different bots work at the same time.
+8. Crewdy shows the reply while the agent writes it. A risky action waits for you.
+9. Crewdy saves the reply and reads it aloud.
 
 A prompt that you type in the chat starts at step 7.
 
@@ -122,7 +128,9 @@ Linux has no microphone prompt.
 
 ### Add a bot
 
-Click Add Bot, then give a name and a harness. A name has 2 to 20 English letters or spaces, and two bots cannot have the same name.
+Install and sign in to at least one agent first: [Claude Code](https://claude.com/claude-code), [Codex](https://openai.com/codex), or [Antigravity](https://antigravity.google). Crewdy shows which ones are ready.
+
+Click Add Bot, then give a name and choose the agent. A name has 2 to 20 English letters or spaces, and two bots cannot have the same name.
 
 Crewdy then asks you to teach the wake name. Say the name after each tone, 5 times. These takes also update your voice print. Crewdy saves the name only when it hears it in at least 4 of the 5 takes.
 
@@ -146,10 +154,13 @@ Crewdy keeps all data on your computer, in one folder:
 | File | What it holds |
 | --- | --- |
 | `state.json` | Bots, wake words, voice print, primary bot, and sidebar flags |
-| `history.json` | The prompts and replies of each bot, up to 200 for each bot |
+| `crewdy.db` | The chats, the tools that bots used, the rules, and the activity log |
+| `bots/<id>/` | The instructions of a bot, and `files/`, the folder where it works |
 | `settings.json` | App settings |
 | `avatars/<id>.png` | Bot avatars, 256 px |
 | `models/` | The speech models from `fetch-models.sh` |
+
+Crewdy hides passwords and keys before it saves a chat. Only your user account can open the chats. The agent that you choose for a bot sends its prompts to the company behind that agent.
 
 Crewdy saves no audio. The voice print is a list of numbers, not a recording.
 
@@ -162,7 +173,7 @@ The repo is one Cargo workspace and one web frontend. Dependencies point one way
 | Folder | What it is |
 | --- | --- |
 | `crates/protocol` | The serde types that the backend and the frontend send to each other. No logic. |
-| `crates/core` | Crewdy with no window: bots, chat history, harnesses, wake words, speech, sounds, and every command (`api`). No Tauri. |
+| `crates/core` | Crewdy with no window: bots, chat history, agents, approvals, wake words, speech, sounds, and every command (`api`). No Tauri. |
 | `crates/server` | One WebSocket on 127.0.0.1 with a token, for the window, a browser, and tests. |
 | `crates/app` | The Tauri desktop app: window, tray, menu, and microphone thread. Also `crewdy serve --test`. |
 | `frontend/src` | The window: plain HTML, CSS, and JavaScript, with no build step and no framework. |
@@ -225,7 +236,7 @@ A Linux build check on Debian in Docker, to find Linux build errors from a Mac. 
 
 ## Roadmap
 
-- Harnesses for Claude Code, Codex, and Grok Build, which run on your own plan.
+- An agent for Grok Build.
 - Packages for Linux: AppImage, `.deb`, and `.rpm`.
 - Remote access, with its own sign-in first.
 

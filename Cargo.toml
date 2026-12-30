@@ -18,6 +18,7 @@ base64 = "0.23"
 cpal = "0.18"
 getrandom = "0.3"
 rodio = { version = "0.23", default-features = false, features = ["playback"] }
+rusqlite = { version = "0.42", default-features = false, features = ["fallible_uint"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sherpa-onnx = "2.0.1"
@@ -25,3 +26,17 @@ tauri = { version = "2.12", features = ["image-png", "tray-icon"] }
 tauri-build = "2.7"
 tauri-plugin-clipboard-manager = "2.5"
 tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "sync", "time"] }
+
+# A small app: whole-program optimisation, and no symbols in the release binary.
+[profile.release]
+codegen-units = 1
+lto = "fat"
+opt-level = "s"
+strip = true
+
+# Line numbers in a panic are enough, and the target folder stays small.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

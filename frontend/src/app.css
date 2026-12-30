@@ -253,6 +253,7 @@ nav .tile .name { font-size: 12px; text-align: center; width: 100%; }
 .badge { position: absolute; display: grid; place-items: center; border: 2px solid var(--sidebar); border-radius: 50%; }
 .badge.star { right: -3px; bottom: -3px; width: 18px; height: 18px; background: #e8913a; color: #ffffff; font-size: 9px; line-height: 1; }
 .avatar-wrap:has(.small) .badge.star, nav .row .badge.star { width: 15px; height: 15px; font-size: 8px; }
+.badge.needs { top: -5px; right: -6px; min-width: 18px; height: 18px; padding: 0 3px; border-radius: 999px; background: var(--wait); color: var(--bg); font-size: 10px; font-weight: 700; line-height: 1; }
 .badge.unread { top: -2px; right: -2px; width: 11px; height: 11px; background: var(--link); }
 nav .row.is-unread .name { font-weight: 700; }
 nav .row.is-unread .preview { color: var(--muted); }
@@ -339,10 +340,20 @@ body.sidebar-rail nav .section-head, body.sidebar-rail .section-head ~ .row { di
   display: flex;
   flex-direction: column;
   gap: 14px;
+  /* The page keeps the place itself, the same way in Chromium and WebKit. */
+  overflow-anchor: none;
 }
+/* One turn: the prompt, the tools, the reply, and what waits for the person. */
+/* The padding keeps the actions and the mark of a found message inside the box, because a settled turn clips them. */
+.turn { display: flex; flex-direction: column; gap: 14px; flex: none; margin: 0 -8px -14px; padding: 0 8px 14px; }
+.turn.settled { content-visibility: auto; }
+.older { align-self: center; color: var(--faint); font-size: 12px; }
+.note-line { align-self: center; max-width: var(--content-width); color: var(--muted); font-size: 12px; text-align: center; }
+.queued { align-self: flex-end; margin: -12px max(0px, calc((100% - var(--content-width)) / 2)) 0 0; color: var(--faint); font-size: 12px; }
+.turn.found .bubble, .turn.found .reply { border-radius: var(--r-md); box-shadow: 0 0 0 6px color-mix(in srgb, var(--focus) 18%, transparent); background: color-mix(in srgb, var(--focus) 18%, transparent); }
 .chat .bar .share {
   position: absolute;
-  right: 16px;
+  right: 48px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -355,6 +366,8 @@ body.sidebar-rail nav .section-head, body.sidebar-rail .section-head ~ .row { di
 }
 .chat .bar .share:hover:not(:disabled) { background: var(--hover); }
 .chat .bar .share:disabled { opacity: 0.45; }
+.chat .bar .chat-menu { position: absolute; right: 12px; color: var(--muted); }
+.chat .bar .chat-menu svg { stroke-width: 2.5; }
 .share svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: var(--stroke); stroke-linecap: round; stroke-linejoin: round; }
 .bubble {
   max-width: var(--content-width);
@@ -402,7 +415,9 @@ body.sidebar-rail nav .section-head, body.sidebar-rail .section-head ~ .row { di
 /* Actions show on hover or keyboard focus, so the reading view stays calm. */
 .acts { position: absolute; top: calc(100% - 6px); left: -4px; z-index: 1; display: flex; gap: 2px; opacity: 0; transition: opacity 0.12s; }
 .message.you .acts { left: auto; right: -4px; }
-.message.latest { margin-bottom: 26px; }
+/* Room for the actions, so they never cover the next prompt. */
+.message.them:not(.live) { margin-bottom: 12px; }
+.message.them.latest { margin-bottom: 26px; }
 .message:hover .acts, .acts:focus-within, .message.latest .acts { opacity: 1; }
 .act { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: var(--r-sm); background: none; color: var(--faint); }
 .act:hover { background: var(--hover); color: var(--text); }
@@ -412,8 +427,44 @@ body.sidebar-rail nav .section-head, body.sidebar-rail .section-head ~ .row { di
 .reply.waiting { display: flex; align-items: center; gap: 8px; align-self: stretch; max-width: var(--content-width); width: 100%; margin: 0 auto; color: var(--muted); }
 .elapsed { color: var(--faint); font-variant-numeric: tabular-nums; }
 .reply.waiting { font-size: 14px; line-height: 20px; flex-wrap: wrap; }
+.reply.waiting > * { margin: 0; }
 .reply.waiting .slow { display: none; color: var(--wait); font-size: 12px; }
 .reply.waiting.is-slow .slow { display: inline; }
+/* The agent, the model, and the tokens of a reply. They show with the actions, on hover and on keyboard focus only. */
+.meta { align-self: center; margin-left: 6px; color: var(--faint); font-size: 12px; white-space: nowrap; opacity: 0; transition: opacity 0.12s; }
+.message:hover .meta, .acts:focus-within .meta { opacity: 1; }
+
+/* Tools: one quiet line each, closed until a click. */
+.calls { align-self: center; max-width: var(--content-width); width: 100%; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--card); overflow: hidden; }
+.call + .call, .calls-more + .call { border-top: 1px solid var(--line); }
+.call summary { display: flex; align-items: center; gap: 8px; padding: 7px 12px; list-style: none; font-size: 13px; }
+.call summary::-webkit-details-marker { display: none; }
+.call summary:hover, .calls-more:hover { background: var(--hover); }
+.call summary:focus-visible, .calls-more:focus-visible { outline-offset: -3px; border-radius: var(--r-lg); }
+.call svg, .approval svg, .turn-error svg, .needs-bar svg { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: var(--stroke); stroke-linecap: round; stroke-linejoin: round; }
+.call svg { color: var(--muted); }
+.call-name { flex: none; max-width: 40%; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.call-input { flex: 1; min-width: 0; color: var(--muted); font: 12px ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.call-status { flex: none; color: var(--faint); font-size: 12px; }
+.call-status.failed, .call-status.refused { color: var(--wait); }
+.call-status.running { color: var(--muted); }
+.call-body { display: flex; flex-direction: column; gap: 10px; padding: 4px 12px 12px; }
+.call-label { margin-bottom: 4px; color: var(--muted); font-size: 11px; font-weight: 600; }
+.call-body pre, .approval-detail { margin: 0; padding: 8px 10px; max-height: 260px; overflow: auto; border-radius: var(--r-sm); background: var(--hover); font: 12px/18px ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.call-who { color: var(--muted); font-size: 12px; }
+.calls-more { padding: 7px 12px; border: 0; background: none; color: var(--muted); font: 12px var(--font); text-align: left; }
+
+/* A bot asks before it acts. The left edge and the icon carry the attention colour, and the text stays calm. */
+.approval { align-self: center; max-width: var(--content-width); width: 100%; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--wait) 45%, var(--line)); border-radius: var(--r-lg); background: color-mix(in srgb, var(--wait) 5%, var(--card)); }
+.approval-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.approval-head svg { width: 17px; height: 17px; color: var(--wait); }
+.approval-title { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; }
+.approval .expires { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; }
+.approval-why { margin-top: 8px; color: var(--muted); }
+.approval .buttons { margin-top: 12px; }
+
+.turn-error { align-self: center; max-width: var(--content-width); width: 100%; display: flex; gap: 8px; color: var(--wait); font-size: 14px; line-height: 20px; user-select: text; -webkit-user-select: text; }
+.turn-error svg { margin-top: 3px; }
 .dots { display: inline-flex; gap: 3px; }
 .dots i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: 0.4; }
 @media (prefers-reduced-motion: no-preference) {
@@ -438,6 +489,8 @@ body.sidebar-rail nav .section-head, body.sidebar-rail .section-head ~ .row { di
   color: var(--muted);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
 }
+/* The Try again bar moves the button up, so the two never overlap. */
+.chat:has(.retry-bar:not([hidden])) .jump { bottom: 152px; }
 .jump:hover { color: var(--text); }
 .jump svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: var(--stroke); stroke-linecap: round; stroke-linejoin: round; }
 
@@ -527,6 +580,17 @@ body.sidebar-rail nav .section-head, body.sidebar-rail .section-head ~ .row { di
   background: var(--card);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 16px rgba(0, 0, 0, 0.06);
 }
+/* The last prompt did not finish. The bar sits on the text box, so the draft stays free. */
+.retry-bar { display: flex; align-items: center; gap: 12px; width: calc(100% - 48px); max-width: var(--content-width); margin: 0 auto 8px; padding: 9px 10px 9px 16px; border: 1px solid var(--line); border-radius: var(--r-xl); background: var(--card); }
+.retry-bar .text { flex: 1; min-width: 0; }
+.retry-bar .muted { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.retry-bar .push { flex: none; }
+/* The approvals of other bots. */
+.needs-bar { display: flex; align-items: center; gap: 8px; flex: none; width: calc(100% - 48px); max-width: var(--content-width); margin: 0 auto 8px; padding: 7px 12px; border: 1px solid color-mix(in srgb, var(--wait) 45%, var(--line)); border-radius: var(--r-lg); background: color-mix(in srgb, var(--wait) 8%, var(--card)); color: var(--text); font: inherit; text-align: left; }
+.needs-bar:hover { background: color-mix(in srgb, var(--wait) 14%, var(--card)); }
+.needs-bar svg { color: var(--wait); }
+.needs-bar .label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.needs-bar .go { flex: none; font-weight: 500; }
 .composer:focus-within { border-color: color-mix(in srgb, var(--text) 30%, var(--line)); }
 .composer-row { display: flex; align-items: flex-end; gap: 6px; }
 .composer textarea {
@@ -569,6 +633,9 @@ body.sidebar-rail nav .section-head, body.sidebar-rail .section-head ~ .row { di
   color: var(--bg);
 }
 .voice svg { stroke-width: 2.25; }
+.stop { display: grid; place-items: center; flex: none; width: 36px; height: 36px; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: var(--card); color: var(--text); }
+.stop:hover { background: var(--hover); }
+.composer .stop svg { fill: currentColor; stroke: none; }
 .voice .arrow, .voice.send .wave { display: none; }
 .voice.send .arrow { display: block; }
 .voice.paused { background: var(--hover); color: var(--faint); }
@@ -589,8 +656,33 @@ body.sidebar-rail nav .section-head, body.sidebar-rail .section-head ~ .row { di
 /* The grid sets the panel size, so a sidebar drag does not lay out the panel again. No paint containment, so the resize handle can stick out. */
 .details { position: relative; border-left: 1px solid var(--line); min-width: 0; contain: size layout style; }
 #profile { height: 100%; overflow-y: auto; padding: 24px 16px 20px; display: flex; flex-direction: column; gap: 8px; }
+.region { display: flex; flex-direction: column; gap: 8px; }
+.region:last-child { flex: 1; }
+.profile-editor + .region > .section:first-child { margin-top: 0; }
 .who { display: flex; flex-direction: column; align-items: center; gap: 4px; margin: 0 0 12px; }
 .who h1 { font-size: 17px; font-weight: 600; margin: 8px 0 0; }
+/* The agents that a bot can run on. */
+.agents { display: flex; flex-direction: column; padding: 0 12px; }
+.agent { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 9px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.agent input { margin: 0; accent-color: var(--accent); }
+.agent-name { font-weight: 500; }
+.agent .ok, .agent .no, .agent .muted { font-size: 12px; }
+.agent .ok { color: var(--ok); }
+.agent .no { color: var(--wait); }
+.agent-fix { grid-column: 2 / -1; margin-top: 2px; user-select: text; -webkit-user-select: text; overflow-wrap: anywhere; }
+.link-button { align-self: flex-start; padding: 7px 0; border: 0; background: none; color: var(--link); font: 12px var(--font); }
+.link-button:hover:not(:disabled) { text-decoration: underline; }
+.link-button:disabled { color: var(--muted); }
+/* The role and the instructions of a bot. */
+.profile-editor { display: flex; flex-direction: column; }
+.profile-editor .field { margin-top: 6px; }
+.profile-editor .field > span { margin-left: 4px; font-size: 11px; font-weight: 600; }
+.profile-state { min-height: 17px; margin: 4px 4px 0; font-size: 12px; }
+.profile-state.no { color: var(--wait); }
+/* What a bot can do with no question. */
+.rule { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
+.rule + .rule { border-top: 1px solid var(--line); }
+.rule-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .section { color: var(--muted); font-size: 11px; font-weight: 600; margin: 10px 4px 0; }
 .card {
   border: 1px solid var(--line);
@@ -615,6 +707,8 @@ code { font: 12px ui-monospace, "SF Mono", "Ubuntu Mono", monospace; user-select
   background: var(--accent);
   color: var(--accent-text);
   font-size: 13px;
+  max-width: calc(100vw - 48px);
+  overflow-wrap: anywhere;
 }
 
 /* Avatar and name edit, in the details panel. */
@@ -716,10 +810,12 @@ code { font: 12px ui-monospace, "SF Mono", "Ubuntu Mono", monospace; user-select
   height: 52px;
   flex: none;
 }
-.status-art.asleep .avatar { filter: grayscale(1); opacity: 0.55; }
+.status-art.idle .avatar { filter: grayscale(1); opacity: 0.55; }
 .status-art .zz { position: absolute; top: 4px; right: 22px; color: var(--muted); font-size: 11px; font-weight: 600; }
 .status-art .zz.small { top: 12px; right: 16px; font-size: 9px; }
 .status-art.working .avatar { box-shadow: 0 0 0 3px var(--ok); }
+.status-art.waiting .avatar, .status-art.interrupted .avatar { box-shadow: 0 0 0 3px var(--wait); }
+.stop-turn { margin-top: 8px; padding: 3px 12px; }
 @media (prefers-reduced-motion: no-preference) {
   .status-art.working .avatar { animation: pulse 1.2s ease-in-out infinite; }
 }
@@ -791,13 +887,13 @@ button { cursor: default; }
 .popover [aria-expanded="true"] { background: var(--hover); }
 
 /* Sheets for Add Bot, Setup Checklist, Settings, shortcuts, and About. */
-.sheet.wide { width: 620px; padding: 0; }
+.sheet.wide { width: 840px; padding: 0; }
 /* Add Bot: the name ideas sit under the name field, and an error shows between them. */
 .name-ideas.start { justify-content: flex-start; max-width: none; margin-top: 8px; }
 .field-error { margin-top: 6px; color: var(--wait); font-size: 12px; }
 .setup-list { margin-top: 14px; }
 
-.settings { display: grid; grid-template-columns: 160px 1fr; min-height: 380px; }
+.settings { display: grid; grid-template-columns: 160px minmax(0, 1fr); min-height: 460px; }
 .settings-nav { display: flex; flex-direction: column; gap: 2px; padding: 16px 10px; border-right: 1px solid var(--line); background: var(--sidebar); border-radius: 12px 0 0 12px; }
 .settings-nav button { padding: 6px 10px; border: 0; border-radius: var(--radius-row); background: none; color: var(--text); font: inherit; text-align: left; }
 .settings-nav button[aria-selected="true"] { background: var(--hover); font-weight: 500; }
@@ -812,6 +908,24 @@ button { cursor: default; }
 .setting .text { min-width: 0; }
 .setting .text > p:first-child { font-weight: 500; }
 .setting .muted { margin-top: 2px; font-size: 12px; text-wrap: balance; }
+/* The activity log scrolls in its box, with the names of the columns in place. */
+.log-tools { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.log-scroll { max-height: min(340px, calc(100vh - 330px)); overflow: auto; border-bottom: 1px solid var(--line); user-select: text; -webkit-user-select: text; }
+.log { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
+.log th { position: sticky; top: 0; background: var(--card); box-shadow: 0 1px 0 var(--line); color: var(--muted); font-weight: 600; text-align: left; }
+.log th, .log td { padding: 6px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.log th:first-child, .log td:first-child { width: 136px; padding-left: 14px; font-variant-numeric: tabular-nums; }
+.log th:nth-child(2) { width: 66px; }
+.log th:nth-child(3) { width: 84px; }
+.log th:nth-child(5) { width: 74px; }
+.log th:nth-child(6) { width: 96px; }
+.log tbody tr + tr td { border-top: 1px solid var(--line); }
+.log .what { font-family: ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace; }
+.log .no { color: var(--wait); }
+.log-empty { padding: 40px 14px; border-bottom: 1px solid var(--line); text-align: center; }
+.rules-of { padding: 10px 14px 6px; border-bottom: 1px solid var(--line); }
+.rules-of:last-child { border-bottom: 0; }
+.rules-name { font-weight: 600; }
 .buttons.left { justify-content: flex-start; }
 .buttons.center { justify-content: center; }
 .status-line.left { text-align: left; }
@@ -827,9 +941,11 @@ button { cursor: default; }
 .segmented [aria-selected="true"], .segmented [aria-checked="true"] { background: var(--card); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12); font-weight: 500; }
 
 .field { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; }
-.field span { font-size: 12px; color: var(--muted); }
-.field input, .field select { padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg); color: var(--text); font: 13px var(--font); user-select: text; -webkit-user-select: text; }
-.field input:focus, .field select:focus { border-color: var(--focus); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 25%, transparent); }
+.field > span { font-size: 12px; color: var(--muted); }
+.field input[type="text"], .field textarea { padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg); color: var(--text); font: 13px var(--font); user-select: text; -webkit-user-select: text; }
+.field input[type="text"]:focus, .field textarea:focus { border-color: var(--focus); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 25%, transparent); }
+
+.field textarea { min-height: 96px; resize: vertical; line-height: 1.45; }
 
 .sheet.shortcuts { width: min(760px, calc(100vw - 48px)); padding: 18px 24px 22px; }
 .sheet-head { display: flex; align-items: center; justify-content: space-between; }
@@ -881,3 +997,12 @@ button { cursor: default; }
 .zoom input { flex: 1; accent-color: var(--accent); }
 .drop { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 24px 0; border: 1px dashed var(--line); border-radius: var(--radius-small); }
 .editor-buttons:only-child { margin-top: 0; }
+
+/* Lines from bots in other chats, at the top right. */
+.notices { position: fixed; top: calc(var(--topbar) + 10px); right: 14px; z-index: 30; display: flex; flex-direction: column; gap: 8px; width: min(320px, calc(100vw - 28px)); }
+.notice { display: flex; align-items: flex-start; padding: 4px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--card); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18); }
+.notice.urgent { border-color: color-mix(in srgb, var(--wait) 55%, var(--line)); }
+.notice-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 7px 8px; border: 0; border-radius: var(--r-md); background: none; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; }
+.notice-text:hover { background: var(--hover); }
+.notice-title { font-weight: 600; }
+.notice .close { flex: none; margin: 4px; }
