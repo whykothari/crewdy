@@ -2529,7 +2529,7 @@ async function runTeach() {
     sheetStatus(name ? `Crewdy now wakes ${name} when you say “${name}”` : "Crewdy knows your voice better now", "ok");
     start.textContent = "Done";
     await refresh();
-    if (name && view.sentence && sheet.dialog.open) openSentence(name);
+    if (name && view.sentence && !view.sentence_read && sheet.dialog.open) openSentence(name);
   } catch (error) {
     if (!sheet.dialog.open) return;
     sheetStatus(String(error), "no");

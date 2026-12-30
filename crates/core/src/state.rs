@@ -1,6 +1,7 @@
 //! The bots, their wake words, and the voice print, in state.json. Code loads the file at each use and saves it after
 //! each change. There is no copy in memory, so the app and the `add` command can share the file.
 
+use crate::speech::{SENTENCE_MATCH, cosine};
 use crate::{Result, harness};
 use crewdy_protocol::Sandbox;
 use serde::{Deserialize, Serialize};
@@ -338,9 +339,14 @@ impl State {
         self.voice_model = model;
     }
 
-    pub fn set_sentence(&mut self, print: Vec<f32>, model: u64) {
+    /// Another person at the window must not get in the voice print, so the sentence must sound like the wake names.
+    pub fn set_sentence(&mut self, print: Vec<f32>, model: u64) -> Result<()> {
         self.use_model(model);
+        if !self.voice.is_empty() && cosine(&print, &self.voice) < SENTENCE_MATCH {
+            return Err("This did not sound like the voice of your wake names. Read it again in the same voice, or teach a wake name again first.".into());
+        }
         self.sentence = print;
+        Ok(())
     }
 
     /// Forgets how the person sounds, and the wake names that they recorded. The bots and the chats stay.
@@ -471,8 +477,9 @@ mod tests {
         // A file from before Crewdy wrote the model down still works.
         state.voice = vec![0.0, 2.0];
         assert_eq!(state.voice_print(7), [0.0, 1.0]);
-        state.set_sentence(vec![3.0, 0.0], 7);
-        assert_eq!((state.voice_print(7), state.voice_model), (vec![1.0, 1.0], 7));
+        assert!(state.set_sentence(vec![3.0, 0.0], 7).is_err() && state.sentence.is_empty(), "another voice");
+        state.set_sentence(vec![4.0, 3.0], 7).unwrap();
+        assert_eq!((state.voice_print(7), state.voice_model), (vec![0.8, 1.6], 7));
         assert!(!state.knows_voice(8) && state.voice_print(8).is_empty());
         state.add_word(word("NOVA"), vec![0.0, 4.0], 8);
         assert_eq!((&state.voice[..], state.sentence.is_empty(), state.voice_model), (&[0.0, 4.0][..], true, 8));
@@ -480,7 +487,7 @@ mod tests {
         assert_eq!(state.voice, [0.0, 3.0]);
         state.forget_voice();
         assert!(state.words.is_empty() && !state.knows_voice(8) && state.bots.len() == 1);
-        state.set_sentence(vec![1.0, 0.0], 8);
+        state.set_sentence(vec![1.0, 0.0], 8).unwrap();
         assert_eq!(state.voice_print(8), [1.0, 0.0]);
     }
 

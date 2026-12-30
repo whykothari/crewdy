@@ -29,7 +29,8 @@ Object.assign(commands, {
       return id;
     });
   },
-  share_preview: ({ chat, hide }) => {
+  share_preview: async ({ chat, hide }) => {
+    if (window.mockPreviewError) throw window.mockPreviewError;
     const turns = structuredClone(turnsOf(chat).filter((turn) => turn.status !== "note" && (turn.prompt || turn.answer)));
     if (!turns.length) throw "This chat has no finished message";
     const shown = turns.map(({ id, bot, prompt, answer, calls }) => ({ id, prompt, answer, author: "Person", bot: views.bots.find((item) => item.id === bot)?.name ?? "Deleted bot",
@@ -38,6 +39,7 @@ Object.assign(commands, {
     const details = mockDetails.map(([kind, text, mark]) => ({ kind, text, mark, turns: places(text, (turn) => [turn.prompt, turn.answer]), tools: places(text, (turn) => turn.calls) }));
     const hidden = (text) => details.filter((detail) => (hide ?? [detail.text]).includes(detail.text)).reduce((out, { text: found, mark }) => out.replaceAll(found, mark), text);
     const clean = (turn) => ({ ...turn, prompt: hidden(turn.prompt), answer: hidden(turn.answer), calls: turn.calls.map(hidden) });
+    await new Promise((resolve) => setTimeout(resolve, window.mockPreviewWaits?.shift() ?? 0));
     return { name: hidden(views.bots.find((item) => item.id === chat)?.name ?? chat), turns: shown.map(clean), details };
   },
   share_chat: ({ turns }) => {

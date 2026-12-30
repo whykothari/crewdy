@@ -167,7 +167,7 @@ mod tests {
         assert_eq!(of(&state, VOICE_MODEL_SIZE - 1), line("voice-model", NEEDS));
         state.voice = vec![1.0];
         assert_eq!(of(&state, VOICE_MODEL_SIZE), line("sentence", OPTIONAL));
-        state.set_sentence(vec![1.0], VOICE_MODEL_SIZE);
+        state.set_sentence(vec![1.0], VOICE_MODEL_SIZE).unwrap();
         assert_eq!(of(&state, VOICE_MODEL_SIZE), line("voice", READY));
         state.voice_model = 1;
         assert_eq!(of(&state, VOICE_MODEL_SIZE), line("voice", NEEDS));

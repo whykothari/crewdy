@@ -304,7 +304,7 @@ fn answers_need_the_own_voice() {
             state.add_word(word, engine().embedding(RATE, &takes).unwrap(), 1);
         }
         if sentence {
-            state.set_sentence(engine().read_sentence(RATE, &say(voice, "175", SENTENCE)).unwrap(), 1);
+            state.set_sentence(engine().read_sentence(RATE, &say(voice, "175", SENTENCE)).unwrap(), 1).ok();
         }
         state.voice_print(1)
     };
@@ -331,4 +331,25 @@ fn answers_need_the_own_voice() {
             assert!(part(&other, ANSWER_MATCH) <= 5.0, "other voices get in");
         }
     }
+}
+
+#[test]
+fn a_sentence_needs_the_voice_of_the_names() {
+    const VOICES: [&str; 8] = ["Samantha", "Daniel", "Karen", "Moira", "Tessa", "Rishi", "Kathy", "Fred"];
+    let read = VOICES.map(|voice| engine().embedding(RATE, &say(voice, "175", SENTENCE)).unwrap());
+    let (mut own, mut other) = (0, 0);
+    for name in ["Nova", "Domino", "Miss Piper"] {
+        for (owner, voice) in VOICES.iter().enumerate() {
+            let takes = SPEEDS.map(|speed| say(voice, speed, name)).concat();
+            let word = Word { name: name.to_string(), threshold: 0.0 };
+            let mut state = State::default();
+            state.add_word(word, engine().embedding(RATE, &takes).unwrap(), 1);
+            for (speaker, print) in read.iter().enumerate() {
+                let taken = usize::from(state.set_sentence(print.clone(), 1).is_ok());
+                if owner == speaker { own += taken } else { other += taken }
+            }
+        }
+    }
+    println!("the sentence after one name: own voice {own} of 24, other voices {other} of 168");
+    assert!(own >= 21 && other <= 6, "own {own}, other {other}");
 }

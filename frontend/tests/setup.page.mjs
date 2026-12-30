@@ -242,7 +242,7 @@ await test("an old voice model goes only after a second click, and then each nam
   assert.ok(await page.isVisible(replace));
 });
 
-await test("the checklist offers one sentence, and its line goes after the reading", async (page) => {
+await test("the checklist offers one sentence, and then a second reading of it", async (page) => {
   await page.evaluate(() => {
     mockState().sentence = "The quick brown fox jumps over the lazy dog.";
     mockChecks.splice(5, 0, { id: "sentence", name: "Voice match", status: "optional", detail: "Crewdy knows your voice only from the wake names. Read one sentence aloud, and it knows you better.", fix: "" });
@@ -260,6 +260,8 @@ await test("the checklist offers one sentence, and its line goes after the readi
   await page.evaluate(() => { Object.assign(mockChecks[5], { id: "voice", status: "ready", detail: "Crewdy knows your voice from the wake names and one sentence" }); });
   await page.click("#teach-start");
   await page.waitForSelector(".check.is-ready >> text=one sentence");
+  await page.click("[aria-label='Read the sentence again…: Voice match']");
+  assert.ok(await page.isVisible("#teach-sentence"), "a bad reading is not for ever");
 });
 
 await test("the welcome page leads to the checklist, which starts with the first bot", async (page) => {

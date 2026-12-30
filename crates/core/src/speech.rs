@@ -33,6 +33,9 @@ pub const VOICE_MATCH: f32 = 0.45;
 /// The voice match for an answer with no wake name. It is higher, because an answer has no name in it, and the microphone
 /// opens for it with no name. `answers_need_the_own_voice` in `tests/flow.rs` prints the numbers.
 pub const ANSWER_MATCH: f32 = 0.5;
+/// The sentence joins the voice print only when it sounds like the wake names. The limit is low, because a print of one short
+/// name knows its own person less well. `a_sentence_needs_the_voice_of_the_names` in `tests/flow.rs` checks it.
+pub const SENTENCE_MATCH: f32 = 0.4;
 
 pub struct Engine {
     dir: std::path::PathBuf,

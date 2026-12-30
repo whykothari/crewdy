@@ -326,7 +326,7 @@ async function runChecks() {
 
 // The one thing that Crewdy can do for a line, or none. The words of the core name the command or the page.
 function fixFor({ id, status, fix }) {
-  if (status === "ready") return null;
+  if (status === "ready") return id === "voice" && view.sentence ? ["Read the sentence again…", () => openSentence()] : null;
   const setupSheet = document.getElementById("setup");
   const leave = (run) => () => { setupSheet.close(); run(); };
   if (id === "first-bot") return ["Add a bot", leave(() => openAddBot())];

@@ -677,8 +677,10 @@ pub struct View {
     pub models_fetch: Option<ModelsFetch>,
     /// A voice print exists.
     pub voice: bool,
-    /// The sentence to read aloud once, so voice match works better. None when the voice print has it, or has no name yet.
+    /// The sentence to read aloud, so voice match works better. None when the voice print has no name yet.
     pub sentence: Option<String>,
+    /// The voice print has the sentence.
+    pub sentence_read: bool,
     /// Status, last prompt, last reply, and prompts this week.
     pub lines: [String; LINES],
     /// The exchanges of each chat by its ID, oldest first. The open chat has its newest ones, up to `PAGE_SIZE`.

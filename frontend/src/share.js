@@ -361,7 +361,7 @@ function doneStep() {
 // Share: the person picks the messages and sees the exact file. Crewdy saves it on this computer and sends nothing.
 const MASK = "••••••";
 const DETAIL_KINDS = { email: "Email", phone: "Phone number", folder: "Folder with your user name", name: "Name" };
-const sharing = { chat: null, name: "", turns: [], details: [], picked: new Set(), kept: new Set(), tools: false, busy: false, error: "", path: "" };
+const sharing = { chat: null, name: "", turns: [], details: [], picked: new Set(), kept: new Set(), shown: [], asked: 0, tools: false, busy: false, error: "", path: "" };
 
 const shareSheet = () => flowSheet("share-chat", () => shareSheet().close());
 
@@ -369,7 +369,7 @@ async function openShare(chat) {
   let found;
   try { found = await invoke("share_preview", { chat: chat.id }); } catch (error) { return toast(String(error)); }
   if (shareSheet().open) return;
-  Object.assign(sharing, { chat, ...found, picked: new Set(found.turns.map((turn) => turn.id)), kept: new Set(), tools: false, busy: false, error: "", path: "" });
+  Object.assign(sharing, { chat, ...found, picked: new Set(found.turns.map((turn) => turn.id)), kept: new Set(), shown: [], asked: sharing.asked + 1, tools: false, busy: false, error: "", path: "" });
   drawShare();
   shareSheet().showModal();
   startStep(shareSheet());
@@ -378,18 +378,21 @@ async function openShare(chat) {
 const takenOut = () => sharing.details.filter((detail) => !sharing.kept.has(detail.text)).map((detail) => detail.text);
 // The core writes the file, so each text here comes from it.
 async function keepDetail(text, keep) {
-  const { chat, kept } = sharing;
-  const change = (yes) => (yes ? kept.add(text) : kept.delete(text));
-  change(keep);
-  Object.assign(sharing, { busy: true, error: "" });
+  if (keep) sharing.kept.add(text); else sharing.kept.delete(text);
+  const [asked, kept] = [sharing.asked + 1, [...sharing.kept]];
+  Object.assign(sharing, { asked, busy: true, error: "" });
   drawShare();
+  let found;
   try {
-    const { name, turns } = await invoke("share_preview", { chat: chat.id, hide: takenOut() });
-    Object.assign(sharing, { name, turns });
+    const { name, turns } = await invoke("share_preview", { chat: sharing.chat.id, hide: takenOut() });
+    found = { name, turns, shown: kept };
   } catch (error) {
-    change(!keep);
-    sharing.error = String(error);
+    // The choices go back to the ones that the preview shows.
+    found = { kept: new Set(sharing.shown), error: String(error) };
   }
+  // After a newer choice, or for another chat, this answer is old.
+  if (asked !== sharing.asked) return;
+  Object.assign(sharing, found);
   sharing.busy = false;
   drawShare();
 }

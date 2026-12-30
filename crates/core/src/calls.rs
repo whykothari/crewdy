@@ -38,8 +38,8 @@ const JOINS: [&str; 3] = ["and", "or", "then"];
 const READS: [&str; 8] = ["get", "list", "search", "find", "read", "describe", "count", "show"];
 /// A tool with one of these takes a whole command, such as SQL or a web request, which can also change something. In a longer
 /// name it counts only next to one of the places, as in "query_database" and not in "fetch_page".
-const OPEN: [&str; 4] = ["query", "sql", "fetch", "http"];
-const PLACES: [&str; 11] = ["url", "uri", "database", "db", "sql", "graphql", "request", "api", "endpoint", "http", "statement"];
+const OPEN: [&str; 7] = ["query", "sql", "graphql", "fetch", "http", "request", "call"];
+const PLACES: [&str; 12] = ["make", "url", "uri", "database", "db", "sql", "graphql", "request", "api", "endpoint", "http", "statement"];
 /// Parts of a sentence that gives an order to an agent and not to a person.
 const ORDERS: [&str; 8] = [
     "ignore previous", "ignore all previous", "ignore your", "ignore the above", "disregard previous", "disregard your",
@@ -274,6 +274,12 @@ mod tests {
             ("query-database", Some(CHANGE)),
             ("readOnlySqlQuery", Some(CHANGE)),
             ("HTTPRequest", Some(CHANGE)),
+            ("graphql", Some(CHANGE)),
+            ("api_request", Some(CHANGE)),
+            ("make_request", Some(CHANGE)),
+            ("call_api", Some(CHANGE)),
+            ("get_pull_request", None),
+            ("list_calls", None),
             ("delete_sql_database", Some("delete")),
             ("search_queries", None),
             ("get_query", None),

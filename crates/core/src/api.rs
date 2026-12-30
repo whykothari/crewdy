@@ -788,7 +788,8 @@ impl Crewdy {
             models_fetch: self.models_fetch.lock().unwrap().clone(),
             voice: state.knows_voice(voice),
             // An old model must go first, because its recordings go with it.
-            sentence: (voice == VOICE_MODEL_SIZE && state.knows_voice(voice) && state.sentence.is_empty()).then(|| SENTENCE.into()),
+            sentence: (voice == VOICE_MODEL_SIZE && state.knows_voice(voice)).then(|| SENTENCE.into()),
+            sentence_read: !state.sentence.is_empty(),
             lines: self.lines(),
             history,
             listening: self.listening(),
@@ -1108,7 +1109,7 @@ impl Crewdy {
 
     /// A bot says a line aloud in a chat, when the person wants that. The person can answer it with no wake name.
     pub(crate) fn say(&'static self, bot: &Bot, chat: &str, text: &str, approval: Option<&str>) {
-        if !settings::load().speak_replies {
+        if !settings::load().speak_replies || self.training.lock().unwrap().is_some() {
             return;
         }
         let talk = Talk { chat: chat.into(), text: spoken_text(text), approval: approval.map(Into::into), open: true };
@@ -1450,10 +1451,12 @@ impl Crewdy {
         }
     }
 
-    /// Records from the live microphone, with a tone before each take. `stop_teaching` ends it.
+    /// Records from the live microphone, with a tone before each take. No bot speaks in that time, because its voice would get
+    /// in the print. `stop_teaching` ends it.
     fn record(&self, takes: usize, seconds: usize, rate: i32) -> Result<Vec<Vec<f32>>> {
         let (sender, mic) = channel();
         *self.training.lock().unwrap() = Some(sender);
+        platform::hush();
         let audio = (1..=takes).map(|take| {
             self.host.emit(TRAINING, json!(take));
             self.host.play(Sound::Take);
@@ -1476,10 +1479,7 @@ impl Crewdy {
         let rate = *self.rate.get().ok_or("The microphone is not ready")?;
         let engine = Engine::load(&models_dir())?;
         let print = engine.read_sentence(rate, &self.record(1, SENTENCE_SECONDS, rate)?.concat())?;
-        self.change_state(|state| {
-            state.set_sentence(print, engine.voice_model);
-            Ok(())
-        })
+        self.change_state(|state| state.set_sentence(print, engine.voice_model))
     }
 
     /// Records the name 5 times, then makes it the name and the wake word of the bot or the chat.

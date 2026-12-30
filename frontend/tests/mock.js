@@ -16,6 +16,7 @@ const views = {
   models: true,
   voice: true,
   sentence: null,
+  sentence_read: false,
   listening: true,
   lines: ["Waiting for Nova", "Nova: What is on my calendar today", "No reply yet", "3 prompts this week"],
   history: { NOVA: [
@@ -274,7 +275,7 @@ const commands = {
       if (run.cancelled) throw "Cancelled";
     }
     if (window.mockSentenceError) throw window.mockSentenceError;
-    views.sentence = null;
+    views.sentence_read = true;
     return null;
   },
   stop_teaching: () => { if (training) training.cancelled = true; },
