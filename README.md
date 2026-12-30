@@ -178,7 +178,7 @@ An app source is a folder or a Git repository with apps in the open [Agent Plugi
 
 ### Ask a bot from another agent
 
-Open Settings, then Outside agents. Add an agent, choose its bots, and copy the setup line that Crewdy shows. The agent then has the tools `list_bots`, `ask_bot`, and `bot_status`. It never speaks for you: an action that needs a yes still asks you in Crewdy. `codex exec` cannot ask you anything, so there Codex can only look at your bots.
+Open Settings, then Outside agents. Add an agent, choose what it can do and its bots, and copy the setup line that Crewdy shows. The agent then has the tools `list_bots` and `bot_status`, and with "Can give tasks" also `ask_bot`. It never speaks for you: an action that needs a yes still asks you in Crewdy. `codex exec` cannot ask you anything, so there Codex can only look at your bots.
 
 ### Bring bots from another app
 

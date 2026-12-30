@@ -179,7 +179,7 @@ impl Seen {
         if self.files > CODE_FILES || self.bytes > CODE_BYTES {
             return Err("This app has more than 100,000 files or 1 GB of code, which is too much for Crewdy to check at each start".into());
         }
-        self.hashes.push(format!("{} {}", path.display(), hash::hex(&std::fs::read(path)?)));
+        self.hashes.push(format!("{} {}", path.display(), hash::hex_of(std::fs::File::open(path)?)?));
         Ok(())
     }
 

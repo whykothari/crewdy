@@ -30,8 +30,15 @@ await test("a person signs in to a web app in the window, and a bot asks before 
     await addApp(page, notes.url);
     await page.click("[data-key=sign-in]");
     await page.waitForSelector("text=Finish the sign-in in your browser");
-    const sign = await until(() => server.log.find((line) => line.startsWith("open: http")), Boolean);
-    await fetch(sign.slice("open: ".length));
+    const signs = () => server.log.filter((line) => line.startsWith("open: http")).map((line) => line.slice("open: ".length));
+    const [first] = await until(signs, (all) => all.length === 1);
+    // After Cancel, a late answer of the browser connects nothing.
+    await page.click("#apps >> text=Cancel");
+    await page.waitForSelector("text=Sign in to Notes");
+    assert.match(await (await fetch(first)).text(), /This sign-in is too old/);
+    await page.click("[data-key=sign-in]");
+    const [, second] = await until(signs, (all) => all.length === 2);
+    await fetch(second);
     await status(page, "Notes is connected. Now choose the bots that can use it.");
     await page.check(`[data-key='bot-${nova}']`);
     await page.selectOption("[data-key=class-list_notes]", "read");
@@ -96,6 +103,8 @@ await test("a person adds an app source, an outside agent, and a skill of the se
   await page.click("#settings-nav button:text-is('Outside agents')");
   await page.click("[data-key=add-outside]");
   await page.fill("[data-key=outside-name]", "Codex");
+  assert.deepEqual([await page.isChecked("[data-key=level-read]"), await page.isChecked(`[data-key='reach-${nova}']`)], [true, false]);
+  await page.check("[data-key=level-ask]");
   await page.check(`[data-key='reach-${nova}']`);
   await page.click("[data-key=outside-save]");
   await page.waitForSelector("text=Codex is added");

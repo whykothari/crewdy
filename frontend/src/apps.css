@@ -87,6 +87,9 @@
 .app-hint.no { color: var(--wait); }
 .app-tool .popup { flex: none; width: 152px; }
 .app-always { flex: none; width: 152px; padding-left: 6px; }
+.app-more { padding: 2px 0; }
+.app-whole { overflow-wrap: anywhere; }
+.app-real { margin-left: 8px; color: var(--muted); font-size: 11px; font-weight: 400; }
 .app-no-switch { flex: none; width: 32px; }
 .app-new { margin-left: 8px; padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--wait) 16%, transparent); color: var(--wait); font-size: 11px; font-weight: 600; }
 .app-foot { margin-top: 12px; font-size: 12px; }

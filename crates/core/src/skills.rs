@@ -114,7 +114,7 @@ pub fn delete(db: &Db, name: &str) -> Result<()> {
 }
 
 /// The skill that a prompt starts, and the rest of the prompt. Speech has no slash and no hyphens.
-fn called<'a>(skills: &'a [Skill], text: &str) -> Option<(&'a Skill, String)> {
+pub fn called<'a>(skills: &'a [Skill], text: &str) -> Option<(&'a Skill, String)> {
     let text = text.trim();
     if let Some(rest) = text.strip_prefix('/') {
         let (name, rest) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
