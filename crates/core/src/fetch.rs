@@ -39,12 +39,14 @@ fn is_public(ip: IpAddr) -> bool {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Address {
     pub scheme: String,
     pub host: String,
     pub port: u16,
     pub path: String,
+    /// The part after "#", which no server gets.
+    pub fragment: String,
 }
 
 impl Address {
@@ -58,7 +60,7 @@ impl Address {
         };
         let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
         let (place, path) = rest.split_at(end);
-        let path = path.split('#').next().unwrap_or_default();
+        let (path, fragment) = path.split_once('#').unwrap_or((path, ""));
         let (host, port) = match place.rsplit_once(':') {
             Some((host, port)) if !port.ends_with(']') => (host, port.parse().map_err(|_| "This address has a bad port")?),
             _ => (place, usual),
@@ -68,7 +70,7 @@ impl Address {
             return Err("Use a web address with a plain host name".into());
         }
         let path = if path.starts_with('/') { path.into() } else { format!("/{path}") };
-        Ok(Self { scheme, host: host.to_lowercase(), port, path })
+        Ok(Self { scheme, host: host.to_lowercase(), port, path, fragment: fragment.into() })
     }
 
     fn url(&self) -> String {

@@ -515,6 +515,7 @@ const OWN_TOOLS = {
   notify_user: (input) => ["Tell you something", input.text],
   ask_bot: (input) => ["Ask another bot", [input.bot, input.task].filter(Boolean).join(": ")],
   wait_for_bot: () => ["Wait for another bot"],
+  ...BROWSER_TOOLS,
 };
 const TASK_STATES = { working: "Working", needs_input: "Needs you", review: "Ready for review", failed: "Failed", resolved: "Done" };
 
@@ -579,6 +580,8 @@ const SENSITIVE = {
   message: "This sends a message to other people, so Crewdy asks you each time.",
   money: "This spends or moves money, so Crewdy asks you each time.",
   password: "This uses a password or a key, so Crewdy asks you each time.",
+  account: "This changes an account or a sign-in, so Crewdy asks you each time.",
+  form: "This sends a form to the site, so Crewdy asks you each time.",
 };
 
 async function decide(approval, decision, card, after) {
@@ -597,7 +600,7 @@ async function decide(approval, decision, card, after) {
 // What "always" covers: the command on the card, or a web site.
 function alwaysLabel(approval) {
   if (approval.tool === "Shell") return "Always allow this command";
-  if (approval.tool === "WebFetch") return `Always allow ${approval.rule.split(": ").pop()}`;
+  if (["WebFetch", "browser_open"].includes(approval.tool)) return `Always allow ${approval.rule.split(": ").pop()}`;
   return "Always allow this";
 }
 
@@ -1101,7 +1104,7 @@ function renderNeedsBar() {
   tidyNotices();
   const bar = document.getElementById("needs-bar");
   // Tasks shows each approval itself, and another screen covers the open chat.
-  const others = screen === "tasks" ? [] : view.approvals.filter((approval) => screen || approval.chat !== view.page).sort((a, b) => a.created - b.created);
+  const others = [...(screen === "tasks" ? [] : view.approvals), ...loginAsks()].filter((ask) => screen || ask.chat !== view.page).sort((a, b) => a.created - b.created);
   bar.hidden = !others.length;
   if (!others.length) return;
   const names = new Set(others.map((approval) => approval.bot));
@@ -1712,6 +1715,7 @@ function ruleText(tool) {
   const [kind, rest] = tool.split(/: (.*)/s);
   if (appRule(tool)) return appRule(tool);
   if (kind === "Shell" && rest) return `Run this command: ${rest}`;
+  if (kind === "browser_open" && rest) return `Open ${rest} in its browser`;
   return kind === "WebFetch" && rest ? `Open pages of ${rest}` : tool;
 }
 
@@ -1783,6 +1787,7 @@ function moreParts(assistant) {
     harnessCard(assistant),
     appsGroup(assistant),
     rulesGroup(assistant),
+    computerGroup(assistant),
     accessGroup(assistant),
     group("voice", "Configure voice", true, `${assistant.voice ?? "System voice"}, ${assistant.speed.toFixed(1)}x`, voiceCard(assistant)),
     noticesGroup(assistant),
@@ -2959,6 +2964,7 @@ function redraw() {
   const assistant = currentChat();
   renderSidebar();
   renderNeedsBar();
+  renderLogins();
   renderCrash();
   // With no bot open, the page shows the welcome, and the details panel has nothing to show.
   document.body.classList.toggle("no-bot", !assistant || screen !== "");

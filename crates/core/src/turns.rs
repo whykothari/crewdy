@@ -540,6 +540,7 @@ impl Crewdy {
         }
         self.approvals.drop_turn(job.turn);
         self.calls.drop_turn(job.turn);
+        self.logins.drop_turn(job.turn);
         // With no agent, nobody reads the answer of a call that still runs.
         if matches!(halt, Some(Halt::Failed(_))) {
             stop.stop();
@@ -830,6 +831,7 @@ impl Crewdy {
             thread::sleep(STREAM_EVERY);
         }
         self.connections.close_all();
+        self.browsers.close_all();
         self.gateway.leave();
     }
 }

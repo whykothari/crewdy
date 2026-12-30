@@ -5,7 +5,7 @@ use crate::history::cut;
 use crate::redact::redact;
 use crate::speech::{Engine, VOICE_MODEL_SIZE, voice_model};
 use crate::state::{State, now};
-use crate::{Result, apps, harness, models_dir, platform, state_path};
+use crate::{Result, apps, browser, harness, models_dir, platform, state_path};
 use crewdy_protocol::{Check, Harness, Usage};
 
 const READY: &str = "ready";
@@ -99,6 +99,10 @@ impl Crewdy {
         if platform::is_gnome() {
             lines.push(line("tray", "Tray icon", OPTIONAL, "GNOME shows tray icons only with an extension", "Install the AppIndicator extension."));
         }
+        lines.push(match browser::installed() {
+            Some((name, _)) => line("browser", "Browser for bots", READY, &format!("{name}, with a profile of its own for each bot"), ""),
+            None => line("browser", "Browser for bots", OPTIONAL, "Bots cannot open pages without one", browser::INSTALL),
+        });
         lines.extend(git);
         for entry in apps::list(&self.db)? {
             let app = entry.app;

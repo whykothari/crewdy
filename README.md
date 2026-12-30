@@ -60,6 +60,7 @@ Wake words, speech-to-text, and voice match run on your computer. Crewdy keeps a
 - **Bots for other agents.** Ask a bot a question from Claude Code or another agent on your computer. You choose the bots it can reach.
 - **Quiet hours.** Bots make no sound at night, and you set how much they may say aloud before you ask.
 - **Limits for commands.** Strict, Standard, or Open says which folders and web sites the commands of a bot can reach. Common places for keys and passwords stay closed.
+- **A browser for each bot.** A bot opens a web page, reads it, and uses it, in a browser apart from yours. You see the page live and can take the control. You type a password in a box that the bot never sees.
 - **You approve risky actions.** A bot asks before it deletes, sends, pays, reads a password file, or leaves its sandbox. Allow it once, always allow that exact command, or refuse.
 - **Setup Checklist and Usage.** Crewdy tests each part of your setup and says how to fix it. One card for each provider shows what is left of your plan.
 - **Bring your bots.** Import assistants from Claude, Codex, Gemini, Grok Bot, or pasted text. You check each one before it joins the crew.
@@ -180,6 +181,12 @@ Click the plus button, then New Group. A prompt with no `@name` goes to the lead
 
 Ask a bot: "Watch this page each hour, and tell me when the price is under 300 dollars". You see the address, the schedule, and what it looks for, and say yes. Crewdy reads the page itself and starts the bot only when the text changes.
 
+### Let a bot use a web site
+
+Ask a bot: "Open example.com and tell me what it says". The bot needs Google Chrome, Chromium, Microsoft Edge, or Brave on your computer. It gets its own copy with no sign-ins of yours. A site that is not on the list of the bot asks you first, and so does each click that can send, buy, delete, or change something.
+
+When a site needs a password, the bot asks you to sign in. Check the site in the box, then type. The password goes to that site only. You can keep it in the Keychain, or in the Secret Service on Linux, and each later use still needs your click. To use the page yourself, open Computer in the details of the bot and click Take control.
+
 ### Connect an app
 
 Open Settings, then Apps, and click Connect Apps. Paste the web address of an MCP server, or the command that starts one. Crewdy shows the command of a local app and waits for your yes before it starts. Then choose the bots, and for each tool whether it asks you each time or may read with no question. A tool that deletes, sends, or pays always asks.
@@ -210,6 +217,7 @@ Crewdy keeps all data on your computer, in one folder:
 | `state.json` | Bots, wake words, voice print, primary bot, and sidebar flags |
 | `crewdy.db` | The chats, the tools that bots used, the memories, the routines, the groups, the tasks, the pages, the skills, the apps, the outside agents, the rules, and the activity log |
 | `bots/<id>/` | The instructions of a bot, and `files/`, the folder where it works |
+| `bots/<id>/browser/` | The browser of a bot: its cookies, history, and the accounts it is signed in to. Reset in the Computer section deletes it |
 | `skills/<name>/SKILL.md` | Skills that you put there yourself. Crewdy finds them, and they stay off until you turn them on |
 | `app-sources/` | A copy of each app source that is a Git repository |
 | `plugin-data/<name>/` | The files that a local app keeps |
@@ -219,7 +227,7 @@ Crewdy keeps all data on your computer, in one folder:
 
 Crewdy hides passwords and keys before it saves a chat. Only your user account can open the chats. The agent that you choose for a bot sends its prompts to the company behind that agent.
 
-The keys and sign-in tokens of your apps are in the macOS Keychain, or in the Secret Service on Linux. No agent gets them.
+The keys and sign-in tokens of your apps, and the site passwords that you choose to keep, are in the macOS Keychain, or in the Secret Service on Linux. No agent gets them.
 
 Crewdy saves no audio. The voice print is a list of numbers, not a recording.
 

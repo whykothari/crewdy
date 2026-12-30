@@ -298,17 +298,21 @@ pub fn signal(group: u32, name: &str) {
     let _ = platform::command("/bin/kill").args([name, "--", &format!("-{group}")]).stderr(Stdio::null()).status();
 }
 
+/// Asks a program and its whole group to end, then forces it. The program must lead its own group.
+pub fn end(child: &mut Child) {
+    let group = child.id();
+    signal(group, "-TERM");
+    let start = Instant::now();
+    while start.elapsed() < GRACE && matches!(child.try_wait(), Ok(None)) {
+        thread::sleep(TICK);
+    }
+    signal(group, "-KILL");
+    let _ = child.wait();
+}
+
 impl Drop for Agent {
-    /// Asks the whole group to end, then forces it.
     fn drop(&mut self) {
-        let group = self.child.id();
-        signal(group, "-TERM");
-        let start = Instant::now();
-        while start.elapsed() < GRACE && matches!(self.child.try_wait(), Ok(None)) {
-            thread::sleep(TICK);
-        }
-        signal(group, "-KILL");
-        let _ = self.child.wait();
+        end(&mut self.child);
     }
 }
 
