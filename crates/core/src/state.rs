@@ -2,6 +2,7 @@
 //! each change. There is no copy in memory, so the app and the `add` command can share the file.
 
 use crate::{Result, harness};
+use crewdy_protocol::Sandbox;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -43,6 +44,8 @@ pub struct Bot {
     pub unread: bool,
     /// The bot can speak an urgent message in quiet hours too.
     pub breaks_quiet: bool,
+    /// The limits of its commands, or none for the ones in the settings.
+    pub sandbox: Option<Sandbox>,
 }
 
 /// A bot as the file holds it. Files from before own bots have a host name in `name` and the Crewdy name in
@@ -73,6 +76,8 @@ struct StoredBot {
     unread: bool,
     #[serde(default)]
     breaks_quiet: bool,
+    #[serde(default)]
+    sandbox: Option<Sandbox>,
 }
 
 impl From<StoredBot> for Bot {
@@ -93,6 +98,7 @@ impl From<StoredBot> for Bot {
             hidden: stored.hidden,
             unread: stored.unread,
             breaks_quiet: stored.breaks_quiet,
+            sandbox: stored.sandbox,
         }
     }
 }
@@ -112,6 +118,7 @@ impl Bot {
             hidden: false,
             unread: false,
             breaks_quiet: false,
+            sandbox: None,
         }
     }
 

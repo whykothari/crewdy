@@ -6,6 +6,7 @@ use crate::Result;
 use crate::db::Db;
 use crate::harness::Stop;
 use crate::redact::redact;
+use crate::sandbox::Walls;
 use crate::{outgoing, shell};
 use crate::state::now;
 use crewdy_protocol::{Approval, Rule};
@@ -137,8 +138,9 @@ fn title(ask: &Ask) -> String {
     }
 }
 
-/// Decides about an action of a bot that works in `folder`. `data` is Crewdy's own folder.
-pub fn judge(db: &Db, bot: &str, ask: &Ask, data: &Path, folder: &Path) -> Result<Verdict> {
+/// Decides about an action of a bot that works in `folder`. `data` is Crewdy's own folder, and `walls` says what else
+/// the bot can reach.
+pub fn judge(db: &Db, bot: &str, ask: &Ask, data: &Path, folder: &Path, walls: &Walls) -> Result<Verdict> {
     let rules = rules(db, Some(bot))?;
     let held = |level: &str| rules.iter().any(|rule| rule.level == level && holds(&rule.tool, ask));
     if held("never") {
@@ -155,7 +157,8 @@ pub fn judge(db: &Db, bot: &str, ask: &Ask, data: &Path, folder: &Path) -> Resul
     }
     // With no review behind it, a command runs only when Crewdy knows that it is harmless.
     let unknown = ask.tool == SHELL && !ask.reviewed && !shell::is_plain(&ask.input, folder);
-    Ok(if ask.flagged || unknown { Verdict::Ask(None) } else { Verdict::Pass })
+    let outside = ask.paths.iter().any(|path| walls.blocks(path, folder, ask.tool == EDIT));
+    Ok(if ask.flagged || unknown || outside { Verdict::Ask(None) } else { Verdict::Pass })
 }
 
 pub fn set_rule(db: &Db, bot: &str, tool: &str, level: &str) -> Result<()> {
@@ -327,7 +330,7 @@ mod tests {
     }
 
     fn verdict(db: &Db, ask: &Ask) -> Verdict {
-        judge(db, "b1", ask, Path::new(DATA), Path::new(FOLDER)).unwrap()
+        judge(db, "b1", ask, Path::new(DATA), Path::new(FOLDER), &Walls::default()).unwrap()
     }
 
     #[test]
@@ -364,7 +367,7 @@ mod tests {
         set_rule(&db, "b1", "Shell: npm install", "allow").unwrap();
         assert_eq!(verdict(&db, &flagged), Verdict::Allow);
         assert_eq!(verdict(&db, &Ask { input: "npm install x".into(), ..flagged.clone() }), Verdict::Ask(None));
-        assert_eq!(judge(&db, "b2", &flagged, Path::new(DATA), Path::new(FOLDER)).unwrap(), Verdict::Ask(None));
+        assert_eq!(judge(&db, "b2", &flagged, Path::new(DATA), Path::new(FOLDER), &Walls::default()).unwrap(), Verdict::Ask(None));
         set_rule(&db, "b1", "Shell: npm install", "never").unwrap();
         for line in ["npm install", "cd x && npm install y", "sudo npm install", "sh -c 'npm install'"] {
             assert_eq!(verdict(&db, &shell(line)), Verdict::Refuse, "{line}");
@@ -375,6 +378,16 @@ mod tests {
         for wide in ["Shell: rm", "Shell", "Read", "Edit files"] {
             assert!(set_rule(&db, "b1", wide, "allow").is_err(), "{wide}");
         }
+    }
+
+    #[test]
+    fn a_file_outside_the_reach_of_the_bot_asks() {
+        let db = Db::in_memory();
+        let read = |path: &str| Ask { tool: "Read".into(), input: path.into(), paths: vec![path.into()], ..Ask::default() };
+        assert_eq!(verdict(&db, &read("notes.md")), Verdict::Pass);
+        assert_eq!(verdict(&db, &read("/usr/share/a")), Verdict::Ask(None));
+        set_rule(&db, "b1", "Read: /usr/share/a", "allow").unwrap();
+        assert_eq!(verdict(&db, &read("/usr/share/a")), Verdict::Allow);
     }
 
     #[test]

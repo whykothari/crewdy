@@ -1,14 +1,17 @@
 //! The jobs that macOS and Linux each do in their own way.
 
+use crate::harness::find_program;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rodio::DeviceSinkBuilder;
 use rodio::buffer::SamplesBuffer;
+use std::collections::VecDeque;
 use std::num::NonZero;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
+use std::time::{Duration, Instant};
 
 const RATE: u32 = 48_000;
 const VOLUME: f32 = 0.25;
@@ -20,6 +23,8 @@ pub enum Sound {
     Take,
     Sent,
     Refused,
+    /// Crewdy does not listen for an answer any more.
+    Closed,
 }
 
 /// Our own tones, because the macOS system sounds cannot ship on Linux.
@@ -29,6 +34,7 @@ fn samples(sound: Sound) -> Vec<f32> {
         Sound::Take => &[(1760.0, 0.06)],
         Sound::Sent => &[(880.0, 0.08), (1320.0, 0.14)],
         Sound::Refused => &[(196.0, 0.3)],
+        Sound::Closed => &[(660.0, 0.1), (440.0, 0.16)],
     };
     let rate = RATE as f32;
     notes
@@ -72,39 +78,95 @@ pub fn play(sound: Sound) {
 /// The words a minute of the macOS voice at speed 1.0.
 const WORDS_A_MINUTE: f32 = 175.0;
 
-/// The read-aloud processes that may still run, so the listener can ignore Crewdy's own voice.
-static SPEAKING: Mutex<Vec<Child>> = Mutex::new(Vec::new());
-
-/// True while Crewdy reads text aloud.
-pub fn is_speaking() -> bool {
-    let mut speaking = SPEAKING.lock().unwrap();
-    speaking.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
-    !speaking.is_empty()
+/// A line that Crewdy reads aloud, or will read after the ones before it.
+struct Spoken {
+    text: String,
+    command: Command,
 }
 
-/// Reads text aloud. No voice means the system voice. Speed 1.0 is the normal speed.
-pub fn speak(text: &str, voice: Option<&str>, speed: f32) -> std::io::Result<()> {
-    let mut command = if cfg!(target_os = "macos") {
-        let mut say = Command::new("/usr/bin/say");
-        say.arg("-r").arg(format!("{:.0}", WORDS_A_MINUTE * speed));
-        if let Some(voice) = voice {
-            say.arg("-v").arg(voice);
+/// The lines that wait, and the text and the process of the line that sounds now.
+#[derive(Default)]
+struct Speaker {
+    waiting: VecDeque<Spoken>,
+    now: Option<(String, Child)>,
+}
+
+static SPEAKER: Mutex<Speaker> = Mutex::new(Speaker { waiting: VecDeque::new(), now: None });
+const MIC_CHECK: Duration = Duration::from_secs(2);
+const SPEECH_TICK: Duration = Duration::from_millis(20);
+
+/// The text that Crewdy reads aloud now. The listener ignores Crewdy's own voice.
+pub fn now_speaking() -> Option<String> {
+    let speaker = SPEAKER.lock().unwrap();
+    let text = speaker.now.as_ref().map(|(text, _)| text.clone());
+    text.or_else(|| speaker.waiting.front().map(|line| line.text.clone()))
+}
+
+/// Ends the line that sounds now, and drops the ones that wait.
+pub fn hush() {
+    let mut speaker = SPEAKER.lock().unwrap();
+    speaker.waiting.clear();
+    if let Some((_, child)) = &mut speaker.now {
+        let _ = child.kill();
+        // On Linux a service speaks, and it goes on after its command ends.
+        if !cfg!(target_os = "macos") {
+            let _ = Command::new("spd-say").arg("--cancel").spawn();
         }
-        say
+    }
+}
+
+/// Reads the lines one after another, so two bots do not talk at the same time.
+fn read_lines(changed: impl Fn()) {
+    loop {
+        {
+            let mut speaker = SPEAKER.lock().unwrap();
+            let sounds = speaker.now.as_mut().is_some_and(|(_, child)| matches!(child.try_wait(), Ok(None)));
+            if !sounds {
+                speaker.now = None;
+                let Some(mut line) = speaker.waiting.pop_front() else { break };
+                match line.command.spawn() {
+                    Ok(child) => speaker.now = Some((line.text, child)),
+                    Err(error) => eprintln!("speech: {error}"),
+                }
+                drop(speaker);
+                changed();
+                continue;
+            }
+        }
+        thread::sleep(SPEECH_TICK);
+    }
+    changed();
+}
+
+/// Reads text aloud. No voice means the system voice. Speed 1.0 is the normal speed. It calls `changed` when a line
+/// starts and when the last one ends.
+pub fn speak(text: &str, voice: Option<&str>, speed: f32, changed: impl Fn() + Send + 'static) -> std::io::Result<()> {
+    let program = if cfg!(target_os = "macos") { "say" } else { "spd-say" };
+    let program = find_program(program).ok_or_else(|| std::io::Error::other(format!("{program} is not on this computer")))?;
+    let mut command = Command::new(program);
+    if cfg!(target_os = "macos") {
+        command.arg("-r").arg(format!("{:.0}", WORDS_A_MINUTE * speed));
+        if let Some(voice) = voice {
+            command.arg("-v").arg(voice);
+        }
     } else {
-        let mut say = Command::new("spd-say");
-        // Speech Dispatcher takes a rate from -100 to 100, with 0 as the normal speed.
-        say.arg("-r").arg(format!(
-            "{:.0}",
-            ((speed - 1.0) * 100.0).clamp(-100.0, 100.0)
-        ));
+        // Speech Dispatcher takes a rate from -100 to 100, with 0 as the normal speed. It must wait for the end of the
+        // line, because Crewdy listens for the answer then.
+        command.arg("--wait").arg("-r").arg(format!("{:.0}", ((speed - 1.0) * 100.0).clamp(-100.0, 100.0)));
         if let Some(voice) = voice {
-            say.arg("-y").arg(voice);
+            command.arg("-y").arg(voice);
         }
-        say
+    }
+    command.arg("--").arg(text);
+    let idle = {
+        let mut speaker = SPEAKER.lock().unwrap();
+        let idle = speaker.now.is_none() && speaker.waiting.is_empty();
+        speaker.waiting.push_back(Spoken { text: text.into(), command });
+        idle
     };
-    let child = command.arg("--").arg(text).spawn()?;
-    SPEAKING.lock().unwrap().push(child);
+    if idle {
+        thread::spawn(move || read_lines(changed));
+    }
     Ok(())
 }
 
@@ -247,6 +309,24 @@ pub fn open_mic() -> crate::Result<(cpal::Stream, Receiver<Vec<f32>>, i32)> {
     Ok((stream, receiver, rate))
 }
 
+/// Listens until the first sound. A microphone is never fully silent, so only zeros mean that the system gives Crewdy no
+/// sound.
+pub fn check_mic() -> crate::Result<()> {
+    let (_stream, audio, _) = open_mic()?;
+    let start = Instant::now();
+    while let Some(left) = MIC_CHECK.checked_sub(start.elapsed()) {
+        if audio.recv_timeout(left)?.iter().any(|sample| *sample != 0.0) {
+            return Ok(());
+        }
+    }
+    Err("The system gives Crewdy no sound. Allow Crewdy to use the microphone.".into())
+}
+
+/// GNOME shows tray icons only with an extension.
+pub fn is_gnome() -> bool {
+    cfg!(target_os = "linux") && std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| desktop.to_uppercase().contains("GNOME"))
+}
+
 /// The input rate, read from the device settings without opening the microphone.
 pub fn mic_rate() -> crate::Result<i32> {
     let device = cpal::default_host()
@@ -272,7 +352,7 @@ mod tests {
 
     #[test]
     fn every_tone_is_short_and_never_clips() {
-        for sound in [Sound::Wake, Sound::Take, Sound::Sent, Sound::Refused] {
+        for sound in [Sound::Wake, Sound::Take, Sound::Sent, Sound::Refused, Sound::Closed] {
             let tone = samples(sound);
             assert!(tone.len() < RATE as usize / 2, "{sound:?} is too long");
             assert!(tone.iter().all(|s| s.abs() <= VOLUME), "{sound:?} clips");

@@ -124,12 +124,16 @@ impl Host for TestHost {
 
     fn play(&self, _sound: Sound) {}
 
-    fn speak(&self, _text: &str, _voice: Option<&str>, _speed: f32) -> std::io::Result<()> {
+    fn speak(&self, _text: &str, _voice: Option<&str>, _speed: f32, _changed: Box<dyn Fn() + Send>) -> std::io::Result<()> {
         Ok(())
     }
 
     fn voices(&self) -> Vec<String> {
         vec!["Daniel".into(), "Samantha".into()]
+    }
+
+    fn check_microphone(&self) -> Result<()> {
+        Err("Test mode has no microphone".into())
     }
 
     fn screen_locked(&self) -> bool {
@@ -418,6 +422,7 @@ fn main() -> Result<()> {
         Some((command, [])) if command == "mcp" => crewdy_core::outside::pass_on(),
         None => {
             crewdy_core::move_old_data()?;
+            crewdy_core::watch_crashes();
             run_app()
         }
         Some((command, name)) if command == "add" && !name.is_empty() => {

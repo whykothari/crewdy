@@ -100,13 +100,13 @@ pub fn cut(text: &str, limit: usize) -> String {
     }
 }
 
-/// Saves a prompt, and returns the ID of its turn.
 /// Who wrote a prompt when it was not the person: another bot, or an agent outside Crewdy.
 pub fn author(origin: &str, name_of: impl Fn(&str) -> String) -> Option<String> {
     let bot = origin.strip_prefix("bot:").map(name_of);
     bot.or_else(|| origin.strip_prefix(crate::outside::ORIGIN).map(|name| format!("{name} (outside Crewdy)")))
 }
 
+/// Saves a prompt, and returns the ID of its turn.
 pub fn add(db: &Db, chat: &str, bot: &str, origin: &str, prompt: &str, status: &str) -> Result<i64> {
     let conn = db.conn();
     conn.execute(
@@ -332,14 +332,8 @@ pub fn search(db: &Db, text: &str) -> Result<Vec<Hit>> {
 
 /// The whole chat as Markdown, or none when it is empty. `name` gives the name of a bot by its ID.
 pub fn transcript(db: &Db, chat: &str, name: impl Fn(&str) -> String) -> Result<Option<String>> {
-    let turns = {
-        let conn = db.conn();
-        let mut query = conn.prepare(&format!("SELECT {COLUMNS} FROM turns WHERE chat = ? AND status NOT IN {SILENT} ORDER BY id"))?;
-        let turns = query.query_map([chat], exchange)?.collect::<rusqlite::Result<_>>()?;
-        with_calls(&conn, turns)?
-    };
     let mut parts = Vec::new();
-    for turn in turns {
+    for turn in all(db, chat)? {
         if !turn.prompt.is_empty() {
             let author = author(&turn.origin, &name).unwrap_or_else(|| "You".into());
             parts.push(format!("**{author}:** {}", turn.prompt));
@@ -355,6 +349,14 @@ pub fn transcript(db: &Db, chat: &str, name: impl Fn(&str) -> String) -> Result<
         }
     }
     Ok((!parts.is_empty()).then(|| parts.join("\n\n") + "\n"))
+}
+
+/// Every turn of a chat with something to read, oldest first.
+pub fn all(db: &Db, chat: &str) -> Result<Vec<Exchange>> {
+    let conn = db.conn();
+    let mut query = conn.prepare(&format!("SELECT {COLUMNS} FROM turns WHERE chat = ? AND status NOT IN {SILENT} ORDER BY id"))?;
+    let turns = query.query_map([chat], exchange)?.collect::<rusqlite::Result<_>>()?;
+    with_calls(&conn, turns)
 }
 
 /// Moves the chats of an older Crewdy from history.json into the database, once. The file goes only after every

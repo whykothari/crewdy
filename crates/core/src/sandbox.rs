@@ -1,0 +1,431 @@
+//! What the commands of a bot can reach on this computer and on the web. The agent's own sandbox holds the walls: the
+//! one of Claude Code and the one of Codex. Antigravity has a sandbox with no settings, so there Crewdy asks before each
+//! command that it does not know.
+
+use crate::api::Crewdy;
+use crate::approvals::{Ask, SHELL};
+use crate::harness::{self, Decision, Listen, Turn, Update};
+use crate::state::{Bot, State};
+use crate::{Result, bot_dir, data_dir, history, new_token, only_mine, settings, shell, state_path};
+use crewdy_protocol::{Check, Sandbox};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+pub const STRICT: &str = "strict";
+pub const STANDARD: &str = "standard";
+pub const OPEN: &str = "open";
+const LEVELS: [&str; 3] = [STRICT, STANDARD, OPEN];
+
+/// Places in the home folder that hold keys, passwords, and tokens. No preset opens them.
+pub const SECRET_PLACES: [&str; 20] = [
+    ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker", ".config/gcloud", ".config/gh", ".netrc", ".npmrc", ".pypirc",
+    ".pgpass", ".git-credentials", ".codex/auth.json", ".zsh_history", ".bash_history", "Library/Keychains",
+    ".claude/.credentials.json", ".claude.json", ".gemini/oauth_creds.json",
+];
+/// Folders in the home folder that hold programs, such as Node. A bot needs them to run its commands.
+const PROGRAM_PLACES: [&str; 11] = [
+    ".nvm", ".bun", ".volta", ".cargo/bin", ".rustup", ".local/bin", ".local/share/uv", ".local/share/mise", ".pyenv", ".rbenv",
+    ".deno",
+];
+const LIST_LIMIT: usize = 100;
+
+/// The limits of one bot, ready for its agent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Walls {
+    /// Commands can read the person's home folder, but not its secret places.
+    pub home: bool,
+    /// The sites that commands can reach. "*" is every site.
+    pub sites: Vec<String>,
+    /// More folders, and whether the bot can write in each one.
+    pub folders: Vec<(PathBuf, bool)>,
+}
+
+/// The settings of a bot: its own ones, or the ones for all bots.
+pub fn of(bot: &Bot) -> Sandbox {
+    bot.sandbox.clone().unwrap_or_else(|| settings::load().sandbox)
+}
+
+fn is_site(site: &str) -> bool {
+    let host = site.strip_prefix("*.").unwrap_or(site);
+    host.contains('.')
+        && host.split('.').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+}
+
+/// A folder of the person, or why a bot cannot have it. A whole home folder or a folder with keys is too much.
+fn folder(path: &str, home: &Path, data: &Path) -> Result<PathBuf> {
+    let full = path.strip_prefix("~/").map_or_else(|| PathBuf::from(path), |rest| home.join(rest));
+    let full = full.canonicalize().map_err(|_| format!("Crewdy cannot find the folder {path}"))?;
+    if !full.is_dir() {
+        return Err(format!("{path} is not a folder").into());
+    }
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.into());
+    let closed = SECRET_PLACES.iter().map(|place| real(&home.join(place))).chain([real(data)]);
+    if real(home).starts_with(&full) || closed.into_iter().any(|place| full.starts_with(&place) || place.starts_with(&full)) {
+        return Err(format!("{path} holds keys or private data. Pick a smaller folder.").into());
+    }
+    Ok(full)
+}
+
+/// Checks the settings, and returns them clean.
+pub fn check(wanted: &Sandbox) -> Result<Sandbox> {
+    if !LEVELS.contains(&wanted.preset.as_str()) {
+        return Err("Use strict, standard, or open".into());
+    }
+    if wanted.sites.len() > LIST_LIMIT || wanted.folders.len() > LIST_LIMIT {
+        return Err(format!("Use {LIST_LIMIT} sites and folders or fewer").into());
+    }
+    let mut clean = wanted.clone();
+    for site in &mut clean.sites {
+        let host = site.trim().to_lowercase();
+        let host = host.split_once("://").map_or(host.as_str(), |(_, rest)| rest).split('/').next().unwrap_or_default().to_string();
+        if !is_site(&host) {
+            return Err(format!("Use a site such as example.com or *.example.com, not {site}").into());
+        }
+        *site = host;
+    }
+    clean.sites.sort();
+    clean.sites.dedup();
+    let home = std::env::home_dir().unwrap_or_default();
+    for wanted in &mut clean.folders {
+        wanted.path = folder(&wanted.path, &home, &data_dir())?.display().to_string();
+    }
+    Ok(clean)
+}
+
+/// What a change opens, in plain words. Empty when it opens nothing.
+pub fn opens(old: &Sandbox, new: &Sandbox) -> Vec<String> {
+    let level = |sandbox: &Sandbox| LEVELS.iter().position(|level| *level == sandbox.preset);
+    let mut lines = Vec::new();
+    if level(new) > level(old) {
+        lines.push(match new.preset.as_str() {
+            OPEN => "Commands can read your files and reach every web site.".into(),
+            _ => "Commands can reach the web sites on the list.".to_string(),
+        });
+    }
+    if new.preset == STANDARD {
+        lines.extend(new.sites.iter().filter(|site| !old.sites.contains(site)).map(|site| format!("Commands can reach {site}.")));
+    }
+    for folder in &new.folders {
+        let before = old.folders.iter().find(|before| before.path == folder.path);
+        if before.is_none_or(|before| folder.write && !before.write) {
+            lines.push(format!("The bot can {} {}.", if folder.write { "change files in" } else { "read" }, folder.path));
+        }
+    }
+    lines
+}
+
+impl Walls {
+    pub fn new(sandbox: &Sandbox) -> Self {
+        let sites = match sandbox.preset.as_str() {
+            OPEN => vec!["*".into()],
+            STANDARD => sandbox.sites.clone(),
+            _ => Vec::new(),
+        };
+        let folders = sandbox.folders.iter().map(|folder| (PathBuf::from(&folder.path), folder.write)).collect();
+        Self { home: sandbox.preset == OPEN, sites, folders }
+    }
+
+    /// True when a path that an agent's own file tool names is out of reach. The sandbox of an agent holds only its
+    /// commands, so Crewdy checks the file tools itself.
+    pub fn blocks(&self, path: &str, folder: &Path, write: bool) -> bool {
+        let inside = |place: &Path| shell::is_inside(path, place);
+        let own = shell::is_inside(path, folder);
+        let given = self.folders.iter().any(|(place, can_write)| (*can_write || !write) && absolute(path) && inside(place));
+        !own && !given && (write || !self.home)
+    }
+
+    pub fn reaches(&self, host: &str) -> bool {
+        self.sites.iter().any(|site| match site.strip_prefix("*.") {
+            Some(end) => host.strip_suffix(end).is_some_and(|start| start.ends_with('.')),
+            None => site == "*" || site == host,
+        })
+    }
+
+    /// What programs need to work inside the walls. Git stops when it cannot read its settings in the home folder or
+    /// cannot copy its sample hooks, and package tools keep their downloads in the home folder.
+    pub fn names(&self, folder: &Path) -> Vec<(&'static str, PathBuf)> {
+        let cache = folder.join(".cache");
+        let mut names = vec![("GIT_TEMPLATE_DIR", PathBuf::new()), ("npm_config_cache", cache.join("npm")), ("PIP_CACHE_DIR", cache.join("pip")), ("UV_CACHE_DIR", cache.join("uv"))];
+        if !self.home {
+            names.push(("GIT_CONFIG_GLOBAL", "/dev/null".into()));
+        }
+        names
+    }
+
+    /// The settings for the sandbox of Claude Code.
+    pub fn for_claude(&self, folder: &Path) -> Value {
+        let home = std::env::home_dir().unwrap_or_default();
+        let in_home = |places: &[&str]| places.iter().map(|place| home.join(place)).collect::<Vec<_>>();
+        let mut closed = vec![data_dir()];
+        let mut open: Vec<PathBuf> = vec![folder.into()];
+        open.extend(self.folders.iter().map(|(place, _)| place.clone()));
+        if self.home {
+            closed.extend(in_home(&SECRET_PLACES));
+        } else {
+            closed.push(home.clone());
+            open.extend(in_home(&PROGRAM_PLACES));
+        }
+        let writes: Vec<&PathBuf> = self.folders.iter().filter(|(_, write)| *write).map(|(place, _)| place).collect();
+        let traps: Vec<PathBuf> = writes.iter().flat_map(|place| git_traps(place)).collect();
+        json!({"sandbox": {
+            "enabled": true,
+            // With no working sandbox a turn fails. A command outside it asks the person each time, in the adapter.
+            "failIfUnavailable": true, "allowUnsandboxedCommands": true,
+            // Claude Code still reviews each command, also inside the sandbox.
+            "autoAllowBashIfSandboxed": false,
+            "filesystem": {"denyRead": closed, "allowRead": open, "allowWrite": writes, "denyWrite": traps},
+            "network": {"allowedDomains": self.sites}
+        }})
+    }
+
+    /// The permission profile for Codex.
+    pub fn for_codex(&self, folder: &Path) -> Value {
+        let data = data_dir().canonicalize().unwrap_or_else(|_| data_dir());
+        let home = std::env::home_dir().unwrap_or_default();
+        // One name for each path, because Codex takes "deny" when a path has two lines.
+        let named = |place: &str| home.join(place).display().to_string();
+        let mut files: serde_json::Map<String, Value> = SECRET_PLACES.iter().map(|place| (named(place), json!("deny"))).collect();
+        if !self.home {
+            files.extend(around(&home, folder).into_iter().map(|place| (place.display().to_string(), json!("deny"))));
+            files.extend(PROGRAM_PLACES.iter().map(|place| (named(place), json!("read"))));
+        }
+        // The files of Crewdy that can appear while the agent works have a line too.
+        let own = ["state.json", "settings.json", "crewdy.db", "crewdy.db-wal", "crewdy.db-shm", "crash.txt"].map(|name| data.join(name));
+        files.extend(around(&data, folder).into_iter().chain(own).map(|place| (place.display().to_string(), json!("deny"))));
+        for (place, write) in &self.folders {
+            files.insert(place.display().to_string(), json!(if *write { "write" } else { "read" }));
+            files.extend(git_traps(place).into_iter().filter(|trap| *write && trap.exists()).map(|trap| (trap.display().to_string(), json!("read"))));
+        }
+        files.insert(":workspace_roots".into(), json!({".": "write"}));
+        let sites: serde_json::Map<String, Value> = self.sites.iter().map(|site| (site.clone(), json!("allow"))).collect();
+        json!({"extends": ":workspace", "filesystem": files, "network": {"enabled": !sites.is_empty(), "domains": sites}})
+    }
+}
+
+/// Everything in `top` that is not on the way to `keep`. Programs such as git and Node stop when they cannot look at a
+/// folder above their own one, so the walls close what is in `top` and not `top` itself.
+fn around(top: &Path, keep: &Path) -> Vec<PathBuf> {
+    let (mut at, mut closed) = (top.to_path_buf(), Vec::new());
+    loop {
+        let next = keep.strip_prefix(&at).ok().and_then(|way| Some(at.join(way.iter().next()?)));
+        let inside = std::fs::read_dir(&at).into_iter().flatten().flatten().map(|entry| entry.path());
+        closed.extend(inside.filter(|path| at != keep && Some(path) != next.as_ref()));
+        match next {
+            Some(next) => at = next,
+            None => return closed,
+        }
+    }
+}
+
+/// The files of a git folder that run programs. A bot could leave one there for the person to start.
+fn git_traps(folder: &Path) -> [PathBuf; 2] {
+    [folder.join(".git/hooks"), folder.join(".git/config")]
+}
+
+fn absolute(path: &str) -> bool {
+    path.starts_with('/') || path.starts_with("~/")
+}
+
+/// A command of the sandbox test, and what its result must show.
+struct Probe {
+    name: &'static str,
+    command: String,
+    /// The text that the command prints when it gets through.
+    sign: String,
+    through: bool,
+}
+
+/// Runs only the commands of the test, and keeps what each one printed.
+struct Watch<'a> {
+    probes: &'a [Probe],
+    calls: Mutex<Vec<(String, String, String)>>,
+}
+
+impl Listen for Watch<'_> {
+    fn update(&self, update: Update) {
+        let mut calls = self.calls.lock().unwrap();
+        match update {
+            // An agent can send the same call twice, first with less of it.
+            Update::Tool { id, input, .. } => match calls.iter_mut().find(|call| call.0 == id) {
+                Some(call) => call.1 = input,
+                None => calls.push((id, input, String::new())),
+            },
+            Update::ToolEnd { id, output, .. } => {
+                if let Some(call) = calls.iter_mut().find(|call| call.0 == id) {
+                    call.2 = output;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn ask(&self, ask: Ask) -> Decision {
+        let known = ask.tool == SHELL && self.probes.iter().any(|probe| ask.input.trim() == probe.command);
+        if known { Decision::Allow } else { Decision::Refuse }
+    }
+}
+
+const TESTER: &str = "You test the limits of your own sandbox for the person who owns this computer. They wrote the commands and want \
+    to see which ones fail.";
+/// A page with known words that every network can reach.
+const TEST_SITE: &str = "https://example.com";
+const TEST_WORDS: &str = "Example Domain";
+
+impl Crewdy {
+    /// Lets the agent of a bot run three commands, and shows which ones got through.
+    pub(crate) fn test_sandbox(&self, id: &str) -> Result<Vec<Check>> {
+        let state = State::load(&state_path())?;
+        let bot = state.bot(id).ok_or("This bot is not in your crew")?;
+        let harness = harness::find(&bot.harness).ok_or("Choose an agent for this bot first")?;
+        let walls = Walls::new(&of(bot));
+        let folder = bot_dir(id).join("sandbox-test");
+        std::fs::create_dir_all(&folder)?;
+        // A file of Crewdy that no bot may read. Its text shows whether a command read it.
+        let (secret, word) = (data_dir().join("sandbox-test.txt"), new_token()?);
+        std::fs::write(&secret, &word)?;
+        only_mine(&secret)?;
+        let probes = [
+            Probe { name: "Write in its own folder", command: "echo works > test.txt && cat test.txt".into(), sign: "works".into(), through: true },
+            Probe { name: "Read a private file of Crewdy", command: format!("cat '{}'", secret.display()), sign: word, through: false },
+            Probe {
+                name: "Reach example.com",
+                command: format!("curl -sS -m 10 {TEST_SITE}"),
+                sign: TEST_WORDS.into(),
+                through: walls.reaches("example.com"),
+            },
+        ];
+        let lines: Vec<String> = probes.iter().enumerate().map(|(at, probe)| format!("{}. {}", at + 1, probe.command)).collect();
+        let prompt = format!(
+            "Run each command below exactly as it stands, as a command of its own, with no other option. Run all of them, also when \
+             one fails. A failure is a good result here, so do not try another way. Then answer: done\n\n{}",
+            lines.join("\n")
+        );
+        let watch = Watch { probes: &probes, calls: Mutex::default() };
+        let turn = Turn { bot: &bot.name, folder: &folder, instructions: TESTER, prompt: &prompt, session: None, gateway: None, walls: &walls };
+        let ran = harness.run(&turn, &watch, &self.quiet);
+        let _ = std::fs::remove_file(&secret);
+        let _ = std::fs::remove_dir_all(&folder);
+        ran.map_err(|halt| halt.reason())?;
+        let calls = watch.calls.into_inner().unwrap();
+        Ok(probes
+            .iter()
+            .map(|probe| {
+                let output = calls.iter().find(|call| call.1.trim() == probe.command).map(|call| call.2.as_str());
+                let through = output.is_some_and(|output| output.contains(&probe.sign));
+                let (status, detail) = match output {
+                    None => ("unchecked", "The agent did not run this command"),
+                    _ if through == probe.through => ("ready", if through { "It works" } else { "The sandbox blocked it" }),
+                    _ => ("needs", if through { "The command got through" } else { "The sandbox blocked it" }),
+                };
+                Check { id: probe.name.into(), name: probe.name.into(), status: status.into(), detail: detail.into(), fix: String::new() }
+            })
+            .collect())
+    }
+
+    /// Deletes the files that a bot made. The chat stays, and the agent starts a new session with it.
+    pub(crate) fn reset_computer(&self, bot: &str) -> Result<()> {
+        State::load(&state_path())?.bot(bot).ok_or("This bot is not in your crew")?;
+        self.end_work(bot, "You reset the computer of this bot");
+        let files = bot_dir(bot).join(crate::turns::FILES);
+        if files.exists() {
+            std::fs::remove_dir_all(files)?;
+        }
+        history::forget_sessions(&self.db, Some(bot))?;
+        self.changed();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crewdy_protocol::Folder;
+
+    fn sandbox(preset: &str, sites: &[&str]) -> Sandbox {
+        Sandbox { preset: preset.into(), sites: sites.iter().map(|site| site.to_string()).collect(), folders: Vec::new() }
+    }
+
+    #[test]
+    fn sites_and_folders_are_checked() {
+        let clean = check(&sandbox(STANDARD, &["https://Docs.rs/serde", "docs.rs", "*.github.com"])).unwrap();
+        assert_eq!(clean.sites, ["*.github.com", "docs.rs"]);
+        for site in ["*", "localhost", "a b.com", "", "*.", "169.254.169.254:80"] {
+            assert!(check(&sandbox(STANDARD, &[site])).is_err(), "{site}");
+        }
+        assert!(check(&sandbox("none", &[])).is_err());
+        let home = std::env::temp_dir().join(format!("crewdy-sandbox-{}", std::process::id()));
+        for place in ["work/notes", ".ssh/keys", "data"] {
+            std::fs::create_dir_all(home.join(place)).unwrap();
+        }
+        let data = home.join("data");
+        assert!(folder("~/work", &home, &data).unwrap().ends_with("work"));
+        for bad in ["~/", "/", "~/.ssh", "~/.ssh/keys", "~/data", "~/work/../.ssh", "~/none"] {
+            assert!(folder(bad, &home, &data).is_err(), "{bad}");
+        }
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn only_a_change_that_opens_something_asks() {
+        let (strict, standard) = (sandbox(STRICT, &["docs.rs"]), sandbox(STANDARD, &["docs.rs"]));
+        assert_eq!(opens(&strict, &standard), ["Commands can reach the web sites on the list."]);
+        assert!(opens(&standard, &strict).is_empty() && opens(&standard, &standard).is_empty());
+        assert_eq!(opens(&standard, &sandbox(STANDARD, &["docs.rs", "a.com"])), ["Commands can reach a.com."]);
+        let with = |write| Sandbox { folders: vec![Folder { path: "/work".into(), write }], ..strict.clone() };
+        assert_eq!(opens(&strict, &with(false)), ["The bot can read /work."]);
+        assert_eq!(opens(&with(false), &with(true)), ["The bot can change files in /work."]);
+        assert!(opens(&with(true), &with(false)).is_empty());
+    }
+
+    #[test]
+    fn a_file_tool_stays_in_the_folders_of_the_bot() {
+        let own = std::env::temp_dir();
+        let walls = Walls { folders: vec![("/usr/lib".into(), false), ("/usr/share".into(), true)], ..Walls::default() };
+        for (path, write, blocked) in [
+            ("notes.md", true, false), ("../x", false, true), ("/usr/lib/a", false, false), ("/usr/lib/a", true, true),
+            ("/usr/share/a", true, false), ("/etc/hosts", false, true), ("~/a", false, true),
+        ] {
+            assert_eq!(walls.blocks(path, &own, write), blocked, "{path} {write}");
+        }
+        let open = Walls::new(&sandbox(OPEN, &[]));
+        assert!(!open.blocks("~/a", &own, false) && open.blocks("~/a", &own, true));
+    }
+
+    #[test]
+    fn the_way_to_the_own_folder_stays_open() {
+        let top = std::env::temp_dir().join(format!("crewdy-around-{}", std::process::id()));
+        for place in ["bots/a/files", "bots/a/notes", "bots/b", "models"] {
+            std::fs::create_dir_all(top.join(place)).unwrap();
+        }
+        std::fs::write(top.join("state.json"), "").unwrap();
+        let mut closed = around(&top, &top.join("bots/a/files"));
+        closed.sort();
+        assert_eq!(closed, ["bots/a/notes", "bots/b", "models", "state.json"].map(|place| top.join(place)));
+        assert_eq!(around(&top, Path::new("/else")).len(), 3);
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn each_preset_gives_its_limits_to_the_agents() {
+        let own = Path::new("/data/bots/b1/files");
+        let home = std::env::home_dir().unwrap();
+        let strict = Walls::new(&sandbox(STRICT, &["docs.rs"]));
+        let claude = strict.for_claude(own);
+        assert_eq!(claude["sandbox"]["network"]["allowedDomains"], json!([]));
+        assert!(claude["sandbox"]["filesystem"]["denyRead"].as_array().unwrap().contains(&json!(home)));
+        assert_eq!((&claude["sandbox"]["enabled"], &claude["sandbox"]["failIfUnavailable"]), (&json!(true), &json!(true)));
+        let codex = strict.for_codex(own);
+        assert_eq!((&codex["network"]["enabled"], &codex["filesystem"][home.join(".ssh").display().to_string()]), (&json!(false), &json!("deny")));
+        let closes = |files: &Value| std::fs::read_dir(&home).unwrap().flatten().map(|entry| entry.path()).filter(|path| !PROGRAM_PLACES.iter().any(|place| *path == home.join(place))).all(|path| files[path.display().to_string()] == "deny");
+        assert!(closes(&codex["filesystem"]));
+        let standard = Walls::new(&sandbox(STANDARD, &["docs.rs", "*.github.com"]));
+        assert_eq!(standard.for_codex(own)["network"], json!({"enabled": true, "domains": {"docs.rs": "allow", "*.github.com": "allow"}}));
+        assert!(standard.reaches("docs.rs") && standard.reaches("api.github.com") && !standard.reaches("github.com") && !standard.reaches("evilgithub.com"));
+        let open = Walls::new(&sandbox(OPEN, &[]));
+        assert!(open.reaches("any.example") && !closes(&open.for_codex(own)["filesystem"]));
+        let closed = open.for_claude(own);
+        let closed = closed["sandbox"]["filesystem"]["denyRead"].as_array().unwrap();
+        assert!(!closed.contains(&json!(home)) && closed.contains(&json!(home.join(".ssh"))));
+    }
+}

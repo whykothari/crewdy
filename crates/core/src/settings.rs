@@ -7,6 +7,8 @@ use std::path::PathBuf;
 pub const APPEARANCES: [&str; 3] = ["system", "light", "dark"];
 pub const SPEEDS: std::ops::RangeInclusive<f32> = 0.5..=2.0;
 
+const FOLLOW_UP_LIMIT: u32 = 60;
+
 fn path() -> PathBuf {
     data_dir().join("settings.json")
 }
@@ -37,6 +39,9 @@ pub fn check(settings: &Settings) -> Result<()> {
     }
     if !SPEEDS.contains(&settings.speed) {
         return Err("Use a speed from 0.5x to 2x".into());
+    }
+    if settings.follow_up_seconds > FOLLOW_UP_LIMIT {
+        return Err(format!("Use {FOLLOW_UP_LIMIT} seconds or fewer for an answer").into());
     }
     if settings.audit_days == 0 {
         return Err("Keep the activity log for 1 day or more".into());

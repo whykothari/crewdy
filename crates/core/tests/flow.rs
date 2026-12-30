@@ -158,11 +158,38 @@ fn a_near_miss_gives_the_same_name_a_second_chance() {
 }
 
 #[test]
+fn an_answer_with_no_wake_name_keeps_its_first_words() {
+    let (word, voice) = enrolled("Nova");
+    let mut listener = Listener::new(engine(), RATE).unwrap();
+    listener.set_profile(&[word], voice).unwrap();
+    let mut audio = vec![0.0; RATE as usize];
+    audio.extend(say("Samantha", "175", "Please check the launch list for today."));
+    audio.extend(vec![0.0; RATE as usize * 3]);
+    // As in the talk module: speech for 0.25 seconds counts as an answer, which started up to 0.7 seconds before.
+    let (mut speech, mut events) = (0, Vec::new());
+    for chunk in audio.chunks(RATE as usize / 50) {
+        if !listener.is_listening() && events.is_empty() {
+            speech = if listener.hears_speech(chunk) { speech + 1 } else { 0 };
+            if speech == 13 {
+                listener.start("NOVA", 0.7);
+            }
+            continue;
+        }
+        events.extend(listener.push(chunk).unwrap());
+    }
+    let [Event::Prompt { bot, text, .. }] = events.as_slice() else {
+        panic!("unexpected events: {events:?}");
+    };
+    assert_eq!(bot, "NOVA");
+    assert!(text.starts_with("PLEASE CHECK THE"), "prompt: {text}");
+}
+
+#[test]
 fn crewdy_knows_while_it_reads_aloud() {
-    crewdy_core::platform::speak("Nova, this is a reply.", None, 1.0).unwrap();
-    assert!(crewdy_core::platform::is_speaking());
+    crewdy_core::platform::speak("Nova, this is a reply.", None, 1.0, || {}).unwrap();
+    assert_eq!(crewdy_core::platform::now_speaking().as_deref(), Some("Nova, this is a reply."));
     let start = std::time::Instant::now();
-    while crewdy_core::platform::is_speaking() {
+    while crewdy_core::platform::now_speaking().is_some() {
         assert!(start.elapsed().as_secs() < 10, "reading aloud never ended");
         std::thread::sleep(std::time::Duration::from_millis(100));
     }

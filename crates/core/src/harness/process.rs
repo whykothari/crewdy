@@ -235,6 +235,21 @@ impl Agent {
     }
 }
 
+/// Sends some messages to an agent, and returns what `find` takes from its answers. It runs no turn.
+pub fn ask_once(command: Command, messages: &[Value], find: impl Fn(&Value) -> Option<Value>) -> Result<Value, Halt> {
+    let mut agent = Agent::start(command, &std::env::temp_dir())?;
+    for message in messages {
+        agent.send(message)?;
+    }
+    let start = Instant::now();
+    while start.elapsed() < CHECK_LIMIT {
+        if let Some(found) = agent.poll(TICK)?.as_ref().and_then(&find) {
+            return Ok(found);
+        }
+    }
+    Err("The agent did not answer in time".into())
+}
+
 fn signal(group: u32, name: &str) {
     let _ = Command::new("/bin/kill").args([name, "--", &format!("-{group}")]).stderr(Stdio::null()).status();
 }

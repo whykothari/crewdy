@@ -261,6 +261,8 @@ pub struct Listener<'a> {
     wake: Option<(OnlineStream, usize)>,
     quiet: usize,
     recent: VecDeque<f32>,
+    /// What the gate said about the sound that comes next to `push`.
+    heard: Option<bool>,
     active: Option<Active>,
 }
 
@@ -276,6 +278,7 @@ impl<'a> Listener<'a> {
             wake: None,
             quiet: 0,
             recent: VecDeque::new(),
+            heard: None,
             active: None,
         })
     }
@@ -293,11 +296,14 @@ impl<'a> Listener<'a> {
         Ok(())
     }
 
-    /// Drops the audio heard so far, for a time when the microphone must not count, such as Crewdy's own voice.
-    pub fn forget(&mut self) {
+    /// Drops the audio heard so far but the last seconds, for a time when the microphone must not count, such as
+    /// Crewdy's own voice.
+    pub fn forget(&mut self, keep: f32) {
         self.wake = None;
         self.second_chance = None;
-        self.recent.clear();
+        self.heard = None;
+        let keep = (self.rate as f32 * keep) as usize;
+        self.recent.drain(..self.recent.len().saturating_sub(keep));
     }
 
     /// Runs the recent audio again with each word's own limit.
@@ -317,12 +323,26 @@ impl<'a> Listener<'a> {
         heard
     }
 
-    /// Starts a prompt for this bot at once, as if its wake word was just heard.
-    pub fn start(&mut self, bot: &str) {
+    /// Takes sound that no wake name counts in, and tells whether someone speaks.
+    pub fn hears_speech(&mut self, samples: &[f32]) -> bool {
+        self.remember(samples);
+        self.heard = Some(self.gate.hears_speech(samples));
+        self.heard == Some(true)
+    }
+
+    fn remember(&mut self, samples: &[f32]) {
+        self.recent.extend(samples);
+        let keep = (self.rate as f32 * WAKE_AUDIO_SECONDS) as usize;
+        self.recent.drain(..self.recent.len().saturating_sub(keep));
+    }
+
+    /// Starts a prompt for this bot, as if its wake word was heard `lead` seconds ago.
+    pub fn start(&mut self, bot: &str, lead: f32) {
         let stream = self.engine.speech.create_stream();
         let audio: Vec<f32> = self.recent.drain(..).collect();
         stream.accept_waveform(self.rate, &audio);
-        let prompt_start = audio.len() as f32 / self.rate as f32;
+        let prompt_start = (audio.len() as f32 / self.rate as f32 - lead).max(0.0);
+        self.heard = None;
         self.wake = None;
         self.active = Some(Active {
             bot: bot.to_string(),
@@ -374,10 +394,14 @@ impl<'a> Listener<'a> {
             }));
         }
 
-        self.recent.extend(samples);
-        let keep = (self.rate as f32 * WAKE_AUDIO_SECONDS) as usize;
-        self.recent.drain(..self.recent.len().saturating_sub(keep));
-        let speaking = self.gate.hears_speech(samples);
+        // The gate must hear each piece of sound once.
+        let speaking = match self.heard.take() {
+            Some(speaking) => speaking,
+            None => {
+                self.remember(samples);
+                self.gate.hears_speech(samples)
+            }
+        };
         if let Some((_, left)) = &mut self.second_chance {
             *left = left.saturating_sub(samples.len());
         }

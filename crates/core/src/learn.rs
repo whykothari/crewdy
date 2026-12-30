@@ -7,10 +7,12 @@ use crate::approvals::Ask;
 use crate::db::Db;
 use crate::harness::{self, Decision, Harness, Listen, Turn, Update};
 use crate::memory::{self, New};
+use crate::sandbox::Walls;
 use crate::state::State;
 use crate::{Result, bot_dir, settings, state_path};
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
+use std::path::Path;
 use std::sync::Mutex;
 
 /// The person's messages that make one round worth its cost.
@@ -44,7 +46,7 @@ impl Listen for Quiet {
 }
 
 /// The JSON list in a reply, which can have a code fence around it.
-fn json_list<T: for<'a> Deserialize<'a>>(reply: &str) -> Vec<T> {
+pub fn json_list<T: for<'a> Deserialize<'a>>(reply: &str) -> Vec<T> {
     reply
         .find('[')
         .zip(reply.rfind(']'))
@@ -89,14 +91,19 @@ fn check_prompt(facts: &[Fact]) -> String {
 }
 
 impl Crewdy {
-    fn ask_quietly(&self, bot: &str, harness: &dyn Harness, prompt: &str) -> Result<String> {
+    fn ask_for(&self, bot: &str, harness: &dyn Harness, prompt: &str) -> Result<String> {
         let folder = bot_dir(bot).join("notes");
         // A deleted bot has no folder, and this must not bring it back.
         if !folder.exists() {
             std::fs::create_dir(&folder)?;
         }
+        self.ask_quietly(&folder, harness, prompt)
+    }
+
+    /// Lets an agent answer a prompt in an empty folder, with every tool refused.
+    pub(crate) fn ask_quietly(&self, folder: &Path, harness: &dyn Harness, prompt: &str) -> Result<String> {
         let quiet = Quiet::default();
-        let turn = Turn { bot, folder: &folder, instructions: ROLE, prompt, session: None, gateway: None };
+        let turn = Turn { bot: "", folder, instructions: ROLE, prompt, session: None, gateway: None, walls: &Walls::default() };
         harness.run(&turn, &quiet, &self.quiet).map_err(|halt| format!("{halt:?}"))?;
         Ok(quiet.0.into_inner().unwrap())
     }
@@ -118,13 +125,13 @@ impl Crewdy {
             return Ok(());
         };
         let known = memory::for_prompt(&self.db, bot)?;
-        let mut facts: Vec<Fact> = json_list(&self.ask_quietly(bot, harness, &find_prompt(&messages, &known))?);
+        let mut facts: Vec<Fact> = json_list(&self.ask_for(bot, harness, &find_prompt(&messages, &known))?);
         facts.retain(|fact| memory::is_quote(&fact.evidence, messages.iter().map(String::as_str)));
         facts.truncate(FACTS);
         if facts.is_empty() {
             return Ok(());
         }
-        let good: Vec<bool> = json_list(&self.ask_quietly(bot, harness, &check_prompt(&facts))?);
+        let good: Vec<bool> = json_list(&self.ask_for(bot, harness, &check_prompt(&facts))?);
         for (fact, _) in facts.iter().zip(good).filter(|(_, good)| *good) {
             memory::add(&self.db, &New { text: &fact.text, bot: None, author: "learned", source: bot, evidence: &fact.evidence, confirmed: true, turn: 0 })?;
         }

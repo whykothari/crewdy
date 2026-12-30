@@ -6,7 +6,7 @@ use crate::{Result, bot_dir, only_mine};
 use std::path::PathBuf;
 
 const ROLE_LIMIT: usize = 120;
-const INSTRUCTIONS_LIMIT: usize = 20_000;
+pub const INSTRUCTIONS_LIMIT: usize = 20_000;
 
 /// How each bot works in Crewdy.
 const HOUSE_RULES: &str = "\

@@ -15,7 +15,10 @@ pub use process::{Agent, Stop, find as find_program, plain_command};
 
 use crate::approvals::Ask;
 use crate::gateway::Access;
-use crewdy_protocol::{Harness as HarnessInfo, Tokens};
+use crate::history::cut;
+use crate::redact::redact;
+use crate::sandbox::Walls;
+use crewdy_protocol::{Harness as HarnessInfo, Tokens, Usage};
 use serde_json::Value;
 use std::path::Path;
 
@@ -25,6 +28,7 @@ pub const DEFAULT: &str = stub::Stub::ID;
 pub const READY: &str = "ready";
 pub const MISSING: &str = "missing";
 pub const SIGNED_OUT: &str = "signed_out";
+const PROBLEM_LIMIT: usize = 300;
 
 /// What an agent needs for one turn.
 pub struct Turn<'a> {
@@ -38,6 +42,8 @@ pub struct Turn<'a> {
     pub session: Option<&'a str>,
     /// Crewdy's own tools for this turn, or none.
     pub gateway: Option<&'a Access>,
+    /// What its commands can reach.
+    pub walls: &'a Walls,
 }
 
 /// What an agent reports while it works.
@@ -108,6 +114,10 @@ pub trait Harness: Sync {
     }
     /// Whether the agent is installed and signed in. It starts the agent's own status command, so it is slow.
     fn check(&self) -> HarnessInfo;
+    /// The plan and its limits, as the provider reports them. None when the agent reports nothing.
+    fn usage(&self) -> Result<Option<Usage>, Halt> {
+        Ok(None)
+    }
     /// Runs one turn to its end. It returns soon after `stop` is set.
     fn run(&self, turn: &Turn, listen: &dyn Listen, stop: &Stop) -> Result<(), Halt>;
 }
@@ -141,6 +151,18 @@ pub fn check_all() -> Vec<HarnessInfo> {
     })
 }
 
+/// The Unix time of a time in UTC, such as "2027-01-06T07:59:24Z". 0 for any other text.
+fn unix(time: &str) -> u64 {
+    let numbers: Vec<i64> = time.split(|c: char| !c.is_ascii_digit()).take(6).filter_map(|part| part.parse().ok()).collect();
+    let [year, month, day, hour, minute, second] = numbers[..] else {
+        return 0;
+    };
+    // Days since 1970, with years that start in March, so a leap day is the last day of its year.
+    let (year, month) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+    let days = year * 365 + year / 4 - year / 100 + year / 400 + (month * 153 + 2) / 5 + day - 719_469;
+    u64::try_from(((days * 24 + hour) * 60 + minute) * 60 + second).unwrap_or(0)
+}
+
 fn info(harness: &dyn Harness, status: &str, fix: &str, version: &str) -> HarnessInfo {
     HarnessInfo {
         id: harness.id().into(),
@@ -148,7 +170,14 @@ fn info(harness: &dyn Harness, status: &str, fix: &str, version: &str) -> Harnes
         status: status.into(),
         fix: fix.into(),
         version: version.into(),
+        problem: String::new(),
     }
+}
+
+/// An agent that is signed out, with its own words about it.
+fn signed_out(harness: &dyn Harness, fix: &str, version: &str, words: &str) -> HarnessInfo {
+    let line = words.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
+    HarnessInfo { problem: cut(&redact(line), PROBLEM_LIMIT), ..info(harness, SIGNED_OUT, fix, version) }
 }
 
 /// The fields that hold a command. The other fields of a command, such as its time limit, change nothing for the person.
@@ -218,6 +247,13 @@ mod tests {
         assert_eq!(detail(&serde_json::json!({"file_path": "/a", "content": "hi"})), "/a\ncontent: hi");
         assert_eq!(detail(&serde_json::json!({"to": "sam"})), "{\n  \"to\": \"sam\"\n}");
         assert_eq!(detail(&Value::Null), "");
+    }
+
+    #[test]
+    fn a_time_reads_as_seconds() {
+        assert_eq!((unix("1970-01-01T00:00:00Z"), unix("2027-01-06T07:59:24Z")), (0, 1_799_222_364));
+        assert_eq!((unix("2028-02-29T00:00:00.123+00:00"), unix("2028-03-01T00:00:00Z")), (1_835_395_200, 1_835_481_600));
+        assert_eq!(unix("soon"), 0);
     }
 
     #[test]

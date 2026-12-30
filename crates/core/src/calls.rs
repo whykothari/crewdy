@@ -4,6 +4,7 @@
 use crate::api::Crewdy;
 use crate::approvals::{self, Ask, Choice, Verdict};
 use crate::apps::{self, READ, Usable};
+use crate::sandbox::Walls;
 use crate::state::State;
 use crate::turns::{FILES, Job, block};
 use crate::{Result, audit, bot_dir, data_dir, history, state_path};
@@ -89,7 +90,7 @@ fn looks_like_order(text: &str) -> bool {
 impl Crewdy {
     /// Shows an action to the person and waits for the yes. Text that the bot read can be behind the action, so the bot's
     /// word is not enough for something that stays.
-    pub(crate) fn ask_person_first(&self, job: &Job, ask: &Ask, kind: Option<&str>, wait: Duration) -> Result<()> {
+    pub(crate) fn ask_person_first(&'static self, job: &Job, ask: &Ask, kind: Option<&str>, wait: Duration) -> Result<()> {
         let approval = match self.approvals.same(job.turn, ask) {
             Some(approval) => approval,
             None => {
@@ -151,7 +152,7 @@ impl Crewdy {
     }
 
     /// Lets a call go on when a rule, the class of the tool, or the person allows it.
-    fn check_call(&self, job: &Job, usable: &Usable, input: &Value, wait: Duration) -> Result<()> {
+    fn check_call(&'static self, job: &Job, usable: &Usable, input: &Value, wait: Duration) -> Result<()> {
         let changes = usable.tool.class != READ;
         let ask = Ask {
             tool: usable.name.clone(),
@@ -162,7 +163,7 @@ impl Crewdy {
             reviewed: true,
             ..Ask::default()
         };
-        match approvals::judge(&self.db, &job.bot, &ask, &data_dir(), &bot_dir(&job.bot).join(FILES))? {
+        match approvals::judge(&self.db, &job.bot, &ask, &data_dir(), &bot_dir(&job.bot).join(FILES), &Walls::default())? {
             Verdict::Allow => self.decided(job, &ask, "rule", true),
             Verdict::Pass => Ok(()),
             Verdict::Refuse => self.decided(job, &ask, "rule", false),

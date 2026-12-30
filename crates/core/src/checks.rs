@@ -1,0 +1,148 @@
+//! The Setup Checklist and the Usage page. Each line comes from a real check, and each number from the provider.
+
+use crate::api::Crewdy;
+use crate::history::cut;
+use crate::redact::redact;
+use crate::speech::Engine;
+use crate::state::{State, now};
+use crate::{Result, apps, harness, models_dir, platform, state_path};
+use crewdy_protocol::{Check, Harness, Usage};
+use std::process::Command;
+
+const READY: &str = "ready";
+/// The person must do something.
+const NEEDS: &str = "needs";
+/// It works without this.
+const OPTIONAL: &str = "optional";
+const DETAIL_LIMIT: usize = 300;
+
+fn line(id: &str, name: &str, status: &str, detail: &str, fix: &str) -> Check {
+    Check { id: id.into(), name: name.into(), status: status.into(), detail: cut(&redact(detail), DETAIL_LIMIT), fix: fix.into() }
+}
+
+/// One line for each agent. An agent that is not on this computer counts only when no other one is ready.
+fn agent_lines(agents: &[Harness]) -> Vec<Check> {
+    let any = agents.iter().any(|agent| agent.status == harness::READY);
+    let mut lines: Vec<Check> = agents
+        .iter()
+        .map(|agent| {
+            let id = format!("agent:{}", agent.id);
+            match agent.status.as_str() {
+                harness::READY => line(&id, &agent.name, READY, &format!("Signed in. {}", agent.version), ""),
+                harness::SIGNED_OUT => line(&id, &agent.name, NEEDS, if agent.problem.is_empty() { "Signed out" } else { &agent.problem }, &agent.fix),
+                _ => line(&id, &agent.name, if any { OPTIONAL } else { NEEDS }, "Not on this computer", &agent.fix),
+            }
+        })
+        .collect();
+    lines.sort_by_key(|line| line.status != READY);
+    lines
+}
+
+/// Whether git runs. macOS has a git that only opens an install window, so this asks for the developer tools first.
+fn git_line() -> Check {
+    let fix = if cfg!(target_os = "macos") { "Run xcode-select --install in a terminal." } else { "Install git with your package manager." };
+    let runs = |program: &std::path::Path, arg: &str| Command::new(program).arg(arg).output().ok().filter(|output| output.status.success());
+    let found = harness::find_program("git")
+        .filter(|path| !path.starts_with("/usr/bin") || !cfg!(target_os = "macos") || runs("/usr/bin/xcode-select".as_ref(), "-p").is_some())
+        .and_then(|path| runs(&path, "--version"));
+    match found {
+        Some(output) => line("git", "Git", READY, String::from_utf8_lossy(&output.stdout).trim(), ""),
+        None => line("git", "Git", OPTIONAL, "App sources need it", fix),
+    }
+}
+
+impl Crewdy {
+    /// Checks everything that Crewdy needs, with the real thing each time. It is slow.
+    pub(crate) fn run_checks(&'static self) -> Result<Vec<Check>> {
+        let (agents, microphone, git) = std::thread::scope(|scope| {
+            let (agents, git) = (scope.spawn(|| self.check_harnesses()), scope.spawn(git_line));
+            let microphone = self.host.check_microphone();
+            (agents.join().unwrap_or_default(), microphone, git.join().ok())
+        });
+        let mut lines = agent_lines(&agents);
+        lines.push(match microphone {
+            Ok(()) => line("microphone", "Microphone", READY, "Crewdy hears it", ""),
+            Err(error) => {
+                let fix = if cfg!(target_os = "macos") { "Open System Settings, Privacy & Security, Microphone, and turn on Crewdy." } else { "Check the sound input in your system settings." };
+                line("microphone", "Microphone", NEEDS, &error.to_string(), fix)
+            }
+        });
+        lines.push(if Engine::models_installed(&models_dir()) {
+            line("models", "Speech models", READY, "On this computer", "")
+        } else {
+            line("models", "Speech models", NEEDS, "Crewdy cannot hear wake names without them", "Run ./scripts/fetch-models.sh in the Crewdy folder.")
+        });
+        lines.push(if self.voices().is_empty() {
+            line("speech", "Reply voice", OPTIONAL, "Crewdy found no voice", "Install Speech Dispatcher (spd-say) with your package manager.")
+        } else {
+            line("speech", "Reply voice", READY, "Crewdy can read replies aloud", "")
+        });
+        if platform::is_gnome() {
+            lines.push(line("tray", "Tray icon", OPTIONAL, "GNOME shows tray icons only with an extension", "Install the AppIndicator extension."));
+        }
+        lines.extend(git);
+        for entry in apps::list(&self.db)? {
+            let app = entry.app;
+            let id = format!("app:{}", app.id);
+            lines.push(match app.state.as_str() {
+                "connected" => line(&id, &app.name, READY, &format!("{} tools", app.tools.len()), ""),
+                _ => line(&id, &app.name, NEEDS, if app.problem.is_empty() { "Not connected" } else { &app.problem }, "Open Connect Apps."),
+            });
+        }
+        let state = State::load(&state_path())?;
+        for bot in state.sidebar_order() {
+            let agent = agents.iter().find(|agent| agent.id == bot.harness);
+            let id = format!("bot:{}", bot.id);
+            lines.push(if agent.is_none_or(|agent| agent.status != harness::READY) {
+                line(&id, &bot.name, NEEDS, "Its agent is not ready", "Pick another agent on its page, or fix the agent above.")
+            } else if !state.has_word(&bot.name) {
+                line(&id, &bot.name, OPTIONAL, "It answers typed prompts, and has no wake name yet", "Teach the wake name on its page.")
+            } else {
+                line(&id, &bot.name, READY, "Ready for typed and spoken prompts", "")
+            });
+        }
+        Ok(lines)
+    }
+
+    /// The plan of each agent that is signed in. Agents run at the same time.
+    pub(crate) fn usage(&self) -> Vec<Usage> {
+        let ready = self.agents().into_iter().filter(|agent| agent.status == harness::READY);
+        let agents: Vec<_> = ready.filter_map(|agent| harness::find(&agent.id)).collect();
+        std::thread::scope(|scope| {
+            let runs: Vec<_> = agents.iter().map(|agent| (agent, scope.spawn(|| agent.usage()))).collect();
+            runs.into_iter()
+                .map(|(agent, run)| {
+                    let found = run.join().unwrap_or_else(|_| Err("The check stopped with an error".into()));
+                    let usage = match found {
+                        Ok(usage) => usage.unwrap_or_default(),
+                        Err(halt) => Usage { problem: cut(&redact(&halt.reason()), DETAIL_LIMIT), ..Usage::default() },
+                    };
+                    Usage { id: agent.id().into(), name: agent.name().into(), checked: now(), ..usage }
+                })
+                .collect()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent(id: &str, status: &str, problem: &str) -> Harness {
+        Harness { id: id.into(), name: id.into(), status: status.into(), problem: problem.into(), ..Harness::default() }
+    }
+
+    #[test]
+    fn a_signed_out_agent_shows_its_own_words_and_no_key() {
+        let key = format!("ghp_{}", "a1B2".repeat(9));
+        let lines = agent_lines(&[agent("codex", harness::SIGNED_OUT, &format!("Not logged in: {key}")), agent("claude", harness::READY, ""), agent("agy", harness::MISSING, "")]);
+        assert_eq!(lines.iter().map(|line| line.status.as_str()).collect::<Vec<_>>(), [READY, NEEDS, OPTIONAL]);
+        assert!(lines[1].detail.starts_with("Not logged in: ") && !lines[1].detail.contains(&key));
+    }
+
+    #[test]
+    fn one_agent_must_be_there() {
+        let lines = agent_lines(&[agent("claude", harness::MISSING, ""), agent("codex", harness::MISSING, "")]);
+        assert!(lines.iter().all(|line| line.status == NEEDS));
+    }
+}
