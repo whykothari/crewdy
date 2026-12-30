@@ -61,10 +61,11 @@ One Cargo workspace and one web frontend. Dependencies point one way: app → se
   - `checks`: the Setup Checklist and the usage of each plan, with only the numbers that a provider gives.
   - `import`: bots from another app. Known formats go through code. Other text goes to an agent with every tool refused, and code keeps only facts that are in the text word for word.
   - `share`: a chat as one HTML file with no script. `personal` finds the private details in it. `bugs`: the text of a report, which never holds words of a chat.
+  - `models`: gets the speech models with `scripts/fetch-models.sh`, from the Setup Checklist or with `crewdy fetch-models`.
   - `mascot`: the letter and the color of a bot. The pictures are in `frontend/src/brand/mascot`.
   - `speech`: `Listener` (Silero VAD gate, then the sherpa-onnx keyword spotter, then streaming speech-to-text, then voice match) and `Engine::enroll`.
   - `bpe`: turns a typed name into the BPE tokens that the zipformer keyword model knows, so wake words need no training data.
-  - `platform`: what differs on macOS and Linux. Tones, speech (`say` or `spd-say`), voices, launch at login, opening links, and the microphone (`open_mic`, `mic_rate`).
+  - `platform`: what differs on macOS and Linux. Tones, speech (`say` or `spd-say`), voices, launch at login, opening links, and the microphone (`open_mic`, `mic_rate`). Start a system program with `platform::command`, because an AppImage changes the folders where programs find their libraries.
   - `settings`: load, check, and save `settings.json`.
   - `api`: `Crewdy::call(cmd, args)` runs every command that a frontend can call. The `Host` trait holds what differs between the app and test mode: events, clipboard, tray, sounds, speech. `deliver` puts a prompt in the bot's queue. `listen` is the microphone loop.
 - `crates/server` (`crewdy-server`): one WebSocket on 127.0.0.1. A new token at each start, checks of the Host and Origin headers, and `Events` to send events to every client. In test mode it also serves `frontend/src`.
