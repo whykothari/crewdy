@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 /// The backend sends this event after any change. The frontend then asks for a new `View`.
 pub const CHANGED: &str = "changed";
-/// The backend sends this event with the number of the take while it records a wake name.
+/// The backend sends this event with the number of the take while it records a wake name or the sentence.
 pub const TRAINING: &str = "training";
 /// The backend sends this event with a menu command ID, such as "back".
 pub const MENU: &str = "menu";
@@ -206,11 +206,26 @@ pub struct ImportRoutine {
     pub guessed: bool,
 }
 
-/// What `share_preview` gives.
+/// A message with the exact texts that go in the file of a shared chat.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SharedTurn {
+    pub id: i64,
+    /// Who wrote the prompt.
+    pub author: String,
+    pub prompt: String,
+    /// The name of the bot.
+    pub bot: String,
+    /// The tool steps, each as one text. They go in the file only when the person says so.
+    pub calls: Vec<String>,
+    pub answer: String,
+}
+
+/// What `share_preview` gives. It takes `hide`, as `share_chat` does, and with no `hide` it takes out each detail.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SharePreview {
-    /// The messages as they go in the file. Keys and passwords are hidden already.
-    pub turns: Vec<Exchange>,
+    /// The name of the chat, as it goes in the file.
+    pub name: String,
+    pub turns: Vec<SharedTurn>,
     /// What names a person in the chat. `share_chat` hides the ones that the person picks.
     pub details: Vec<ShareDetail>,
 }
@@ -224,6 +239,10 @@ pub struct ShareDetail {
     pub text: String,
     /// What stands in its place in the file, such as "[email]".
     pub mark: String,
+    /// The messages that have it, without their tool steps.
+    pub turns: Vec<i64>,
+    /// The messages that have it in a tool step.
+    pub tools: Vec<i64>,
 }
 
 /// A bug report. The person sees exactly this text before it goes anywhere.
@@ -664,6 +683,10 @@ pub struct View {
     pub models_fetch: Option<ModelsFetch>,
     /// A voice print exists.
     pub voice: bool,
+    /// The sentence to read aloud, so voice match works better. None when the voice print has no name yet.
+    pub sentence: Option<String>,
+    /// The voice print has the sentence.
+    pub sentence_read: bool,
     /// Status, last prompt, last reply, and prompts this week.
     pub lines: [String; LINES],
     /// The exchanges of each chat by its ID, oldest first. The open chat has its newest ones, up to `PAGE_SIZE`.

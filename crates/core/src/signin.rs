@@ -42,7 +42,7 @@ pub struct Pending {
     pub app: String,
     /// The page where the person signs in.
     pub url: String,
-    state: String,
+    pub state: String,
     verifier: String,
     redirect: String,
     issuer: String,
@@ -61,6 +61,15 @@ impl Pending {
 
     pub fn is_open(&self) -> bool {
         now() < self.started + WAIT
+    }
+
+    #[cfg(test)]
+    pub fn for_test(app: &str, state: &str) -> Self {
+        let text = String::new;
+        Self {
+            app: app.into(), url: text(), state: state.into(), verifier: text(), redirect: text(), issuer: text(),
+            needs_issuer: false, started: now(), local: false, tokens: Tokens::default(),
+        }
     }
 }
 

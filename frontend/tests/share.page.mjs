@@ -225,6 +225,20 @@ await test("Share shows the exact file, with the private details taken out", asy
   await page.waitForFunction(() => document.getElementById("toast").textContent === "Path copied");
 });
 
+await test("two fast choices show what the file gets, also when the first answer comes last or fails", async (page) => {
+  await startShare(page);
+  await page.evaluate(() => { window.mockPreviewWaits = [150]; });
+  const row = (text) => `[aria-label='Take out ${text}']`;
+  await page.uncheck(row("sam@example.com"));
+  await page.uncheck(row("416-555-0199"));
+  await page.waitForTimeout(250);
+  assert.match(await file(page), /sam@example\.com.*416-555-0199/s);
+  await page.evaluate(() => { window.mockPreviewError = "Crewdy could not read the chat"; });
+  await page.click(row("sam@example.com"));
+  await page.waitForSelector("#share-chat >> text=could not read the chat");
+  assert.equal(await page.isChecked(row("sam@example.com")), false, "the choice goes back to what the preview shows");
+});
+
 await test("the person leaves messages out, or starts at one", async (page) => {
   await startShare(page);
   await page.uncheck(".share-turn:nth-of-type(2) > input");

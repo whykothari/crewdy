@@ -3,14 +3,13 @@
 
 use crewdy_core::bpe::Bpe;
 use crewdy_core::{data_dir, models_dir};
-use crewdy_core::speech::{ANSWER_MATCH, Engine, Event, Listener, VOICE_MATCH, cosine};
+use crewdy_core::speech::{ANSWER_MATCH, Engine, Event, Listener, SENTENCE, VOICE_MATCH, cosine};
 use crewdy_core::state::{State, Word};
 use sherpa_onnx::{LinearResampler, Wave};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
 const RATE: i32 = 16_000;
-const SENTENCE: &str = "The quick brown fox jumps over the lazy dog, and then the team reviews the plan for next week.";
 const SPEEDS: [&str; 5] = ["140", "170", "200", "160", "185"];
 const PROMPT: &str = "Nova. Please check the launch list for today.";
 
@@ -221,6 +220,7 @@ fn state_keeps_words_and_averages_the_voice() {
             threshold: 0.3,
         },
         vec![1.0, 0.0],
+        1,
     );
     state.add_word(
         Word {
@@ -228,6 +228,7 @@ fn state_keeps_words_and_averages_the_voice() {
             threshold: 0.2,
         },
         vec![0.0, 1.0],
+        1,
     );
     assert_eq!(state.record_send(), 1);
     state.save(&path).unwrap();
@@ -241,6 +242,14 @@ fn state_keeps_words_and_averages_the_voice() {
     );
     assert_eq!(state.voice, [0.5, 0.5]);
     assert!((cosine(&[1.0, 0.0], &[1.0, 0.0]) - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn only_the_sentence_makes_the_print_of_the_sentence() {
+    let read = |text: &str| engine().read_sentence(RATE, &say("Samantha", "175", text));
+    assert!(read(SENTENCE).is_ok());
+    assert!(read("What is the weather in Lisbon today, and do I need a coat for the evening?").is_err());
+    assert!(engine().read_sentence(RATE, &vec![0.0; RATE as usize * 8]).is_err());
 }
 
 /// Prints the cost of one minute of room noise and talk with no wake name. Run with --ignored --nocapture.
@@ -281,38 +290,66 @@ fn wake_listening_cost() {
 #[ignore]
 fn answers_need_the_own_voice() {
     const VOICES: [&str; 8] = ["Samantha", "Daniel", "Karen", "Moira", "Tessa", "Rishi", "Kathy", "Fred"];
-    const ANSWERS: [&str; 2] = [
+    const ANSWERS: [&str; 4] = [
+        "Yes please do that for me and then tell me when the whole thing is done so I can look at it",
+        "I think the second one looks better but could you make the title a bit shorter and more friendly",
         "Move the meeting to Thursday morning and ask Sam if he can bring the numbers from last week",
         "No wait send the summary to my sister first and book the table for seven people on Friday",
     ];
     let print_of = |voice: &str, names: &[&str], sentence: bool| {
         let mut state = State::default();
         for name in names {
-            let mut takes = SPEEDS.map(|speed| say(voice, speed, name)).concat();
-            if sentence {
-                takes.extend(say(voice, "175", SENTENCE));
-            }
+            let takes = SPEEDS.map(|speed| say(voice, speed, name)).concat();
             let word = Word { name: name.to_string(), threshold: 0.0 };
-            state.add_word(word, engine().embedding(RATE, &takes).unwrap());
+            state.add_word(word, engine().embedding(RATE, &takes).unwrap(), 1);
         }
-        state.voice
+        if sentence {
+            state.set_sentence(engine().read_sentence(RATE, &say(voice, "175", SENTENCE)).unwrap(), 1).ok();
+        }
+        state.voice_print(1)
     };
-    for (label, names, sentence) in [("1 name", &["Nova"][..], false), ("3 names", &["Nova", "Domino", "Miss Piper"], false), ("1 name and a sentence", &["Nova"], true)] {
+    let names = ["Nova", "Domino", "Miss Piper"];
+    for (label, names, sentence) in [
+        ("1 name", &names[..1], false), ("3 names", &names, false), ("1 name and a sentence", &names[..1], true), ("3 names and a sentence", &names, true),
+    ] {
         let prints = VOICES.map(|voice| print_of(voice, names, sentence));
         for seconds in [1, 2, 4] {
-            let (mut same, mut other) = ((0, 0), (0, 0));
+            let (mut same, mut other) = (Vec::new(), Vec::new());
             for (speaker, voice) in VOICES.iter().enumerate() {
                 for answer in ANSWERS {
                     let audio = say(voice, "175", answer);
                     let heard = engine().embedding(RATE, &audio[..audio.len().min(RATE as usize * seconds)]).unwrap();
                     for (owner, print) in prints.iter().enumerate() {
-                        let count = if owner == speaker { &mut same } else { &mut other };
-                        *count = (count.0 + usize::from(cosine(&heard, print) >= ANSWER_MATCH), count.1 + 1);
+                        if owner == speaker { &mut same } else { &mut other }.push(cosine(&heard, print));
                     }
                 }
             }
-            println!("print of {label}, {seconds} s: same voice {} of {}, other voices {} of {}", same.0, same.1, other.0, other.1);
-            assert!(other.0 * 20 <= other.1, "other voices get in");
+            let part = |scores: &[f32], limit| scores.iter().filter(|score| **score >= limit).count() as f32 * 100.0 / scores.len() as f32;
+            for limit in [VOICE_MATCH, ANSWER_MATCH] {
+                println!("print of {label}, {seconds} s, limit {limit}: same voice {:.0}%, other voices {:.1}%", part(&same, limit), part(&other, limit));
+            }
+            assert!(part(&other, ANSWER_MATCH) <= 5.0, "other voices get in");
         }
     }
+}
+
+#[test]
+fn a_sentence_needs_the_voice_of_the_names() {
+    const VOICES: [&str; 8] = ["Samantha", "Daniel", "Karen", "Moira", "Tessa", "Rishi", "Kathy", "Fred"];
+    let read = VOICES.map(|voice| engine().embedding(RATE, &say(voice, "175", SENTENCE)).unwrap());
+    let (mut own, mut other) = (0, 0);
+    for name in ["Nova", "Domino", "Miss Piper"] {
+        for (owner, voice) in VOICES.iter().enumerate() {
+            let takes = SPEEDS.map(|speed| say(voice, speed, name)).concat();
+            let word = Word { name: name.to_string(), threshold: 0.0 };
+            let mut state = State::default();
+            state.add_word(word, engine().embedding(RATE, &takes).unwrap(), 1);
+            for (speaker, print) in read.iter().enumerate() {
+                let taken = usize::from(state.set_sentence(print.clone(), 1).is_ok());
+                if owner == speaker { own += taken } else { other += taken }
+            }
+        }
+    }
+    println!("the sentence after one name: own voice {own} of 24, other voices {other} of 168");
+    assert!(own >= 21 && other <= 6, "own {own}, other {other}");
 }

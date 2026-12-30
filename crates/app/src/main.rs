@@ -4,7 +4,7 @@
 
 use crewdy_core::api::{self, Crewdy, Host, STATUS};
 use crewdy_core::platform::{self, Sound};
-use crewdy_core::speech::Engine;
+use crewdy_core::speech::{Engine, SENTENCE};
 use crewdy_core::state::State;
 use crewdy_core::{DATA_DIR_VAR, Result, data_dir, models_dir, settings, state_path};
 #[cfg(target_os = "macos")]
@@ -23,8 +23,6 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 
 const TAKES: usize = api::TAKES;
 const TAKE_SECONDS: usize = api::TAKE_SECONDS;
-const VOICE_SECONDS: usize = 8;
-const VOICE_SENTENCE: &str = "The quick brown fox jumps over the lazy dog, and then the team reviews the plan for next week.";
 const MENU_TEXT_LIMIT: usize = 90;
 const WINDOW: &str = "main";
 const TRAY: &str = "main";
@@ -174,30 +172,29 @@ impl Host for TestHost {
 fn add_word(name: &str) -> Result<()> {
     let engine = Engine::load(&models_dir())?;
     let (_stream, mic, rate) = platform::open_mic()?;
-    let mut takes = Vec::new();
-    for take in 1..=TAKES {
-        println!("Say \"{name}\" now ({take}/{TAKES})");
+    let record = |seconds: usize| -> Result<Vec<f32>> {
         platform::play(Sound::Take);
         while mic.try_recv().is_ok() {}
         let mut audio = Vec::new();
-        while audio.len() < rate as usize * TAKE_SECONDS {
+        while audio.len() < rate as usize * seconds {
             audio.extend(mic.recv()?);
         }
-        takes.push(audio);
+        Ok(audio)
+    };
+    let mut takes = Vec::new();
+    for take in 1..=TAKES {
+        println!("Say \"{name}\" now ({take}/{TAKES})");
+        takes.push(record(TAKE_SECONDS)?);
     }
     let word = engine.enroll(name, &takes, rate)?;
     let mut state = State::load(&state_path())?;
-    let mut voice_audio = takes.concat();
-    if state.voice.is_empty() {
-        println!("Read this aloud: {VOICE_SENTENCE}");
-        platform::play(Sound::Take);
-        while voice_audio.len() < takes.concat().len() + rate as usize * VOICE_SECONDS {
-            voice_audio.extend(mic.recv()?);
-        }
-    }
-    let voice = engine.embedding(rate, &voice_audio)?;
     println!("{} is live, with limit {}", word.name, word.threshold);
-    state.add_word(word, voice);
+    state.add_word(word, engine.embedding(rate, &takes.concat())?, engine.voice_model);
+    state.save(&state_path())?;
+    if state.sentence.is_empty() {
+        println!("Read this aloud: {SENTENCE}");
+        state.set_sentence(engine.read_sentence(rate, &record(api::SENTENCE_SECONDS)?)?, engine.voice_model)?;
+    }
     state.save(&state_path())
 }
 
