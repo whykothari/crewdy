@@ -1,10 +1,10 @@
 //! One web request with the system's `curl`, for the apps and their sign-in. The address, the headers, and the body can
 //! hold a token, so they go in through the standard input, where no other program can see them.
 
-use crate::Result;
 use crate::fetch::Address;
+use crate::{Result, platform};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 
 const CONNECT_SECONDS: &str = "15";
 /// The longest answer that Crewdy reads.
@@ -113,7 +113,7 @@ fn head(lines: &mut impl BufRead) -> Result<Option<Response>> {
 pub fn send(request: &Request, wanted: &mut dyn FnMut(&str) -> bool) -> Result<Response> {
     let config = config(request, &check(request.url)?)?;
     let mut curl = Running(
-        Command::new("curl")
+        platform::command("curl")
             // -q ignores the person's own curl settings.
             .args(["-q", "--silent", "--show-error", "--no-buffer", "--include", "--globoff", "--suppress-connect-headers"])
             .args(["--proto", "=http,https", "--config", "-"])

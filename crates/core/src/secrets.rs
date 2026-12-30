@@ -177,10 +177,10 @@ mod store {
 mod store {
     use crate::Result;
     use std::io::Write;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     fn run(args: &[&str], account: &str, input: &str) -> Result<(bool, String)> {
-        let mut child = Command::new("secret-tool")
+        let mut child = crate::platform::command("secret-tool")
             .args(args)
             .args(["service", "crewdy", "account", account])
             .stdin(Stdio::piped())
