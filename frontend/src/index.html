@@ -23,7 +23,7 @@
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg>
     </button>
     <span class="side-tools">
-      <button id="side-search" class="icon round" type="button" aria-label="Find a bot or command" title="Find a bot or command">
+      <button id="side-search" class="icon round" type="button" aria-label="Find a bot, a command, or a message" title="Find a bot, a command, or a message">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
       </button>
       <button id="side-add" class="icon round" type="button" aria-label="Add a bot" title="Add a bot">
@@ -58,11 +58,19 @@
         <button id="share" class="share" type="button" title="Copy this chat as text">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0L8 8m4-4 4 4M6 12v6a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-6"/></svg>Share
         </button>
+        <button id="chat-menu" class="icon chat-menu" type="button" aria-haspopup="menu" aria-label="Chat menu" title="Export or delete this chat">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 10h.01M10 10h.01M15 10h.01"/></svg>
+        </button>
       </header>
-      <section id="messages" class="messages" aria-live="polite"></section>
+      <button id="needs-bar" class="needs-bar" type="button" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 3 20h18zM12 10v4M12 17v.1"/></svg>
+        <span class="label"></span><span class="go">Open</span>
+      </button>
+      <section id="messages" class="messages" role="log" aria-live="off" aria-label="Messages"></section>
       <button id="jump" class="jump" type="button" hidden aria-label="Jump to the latest message" title="Jump to the latest message">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14m0 0-6-6m6 6 6-6"/></svg>
       </button>
+      <div id="retry" class="retry-bar" role="group" aria-label="Last prompt" hidden></div>
       <form id="composer" class="composer">
         <div id="attachments" class="attachments" hidden></div>
         <div class="composer-row">
@@ -72,6 +80,9 @@
           <textarea id="prompt" rows="1" aria-label="Prompt" placeholder="Ask anything"></textarea>
           <button id="dictate" class="tool round-tool" type="button">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+          </button>
+          <button id="stop" class="stop" type="button" aria-label="Stop" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
           </button>
           <button id="voice" class="voice" type="button" aria-pressed="true">
             <svg class="wave" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4m4-7v10m4-13v16m4-13v10m4-7v4"/></svg>
@@ -113,7 +124,7 @@
       <label class="field"><span>Name</span><input id="add-name" type="text" maxlength="20" autocomplete="off" spellcheck="false" aria-describedby="add-error"></label>
       <p id="add-error" class="field-error" role="alert" hidden></p>
       <div id="add-ideas" class="name-ideas start" role="group" aria-label="Name ideas"></div>
-      <label class="field"><span>Harness</span><select id="add-harness"></select></label>
+      <div class="field"><span>Agent</span><div id="add-agents"></div></div>
       <div class="buttons">
         <button id="add-cancel" type="button" class="push">Cancel</button>
         <button id="add-submit" type="submit" class="push default">Add</button>
@@ -160,10 +171,10 @@
       </div>
     </form>
   </dialog>
-  <dialog id="palette" class="palette" aria-label="Go to a bot or run a command">
+  <dialog id="palette" class="palette" aria-label="Find a bot, a command, or a message">
     <div class="palette-field">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
-      <input id="palette-input" type="text" role="combobox" aria-controls="palette-list" aria-expanded="true" aria-autocomplete="list" placeholder="Go to a bot or run a command" autocomplete="off" spellcheck="false">
+      <input id="palette-input" type="text" role="combobox" aria-controls="palette-list" aria-expanded="true" aria-autocomplete="list" placeholder="Find a bot, a command, or a message" autocomplete="off" spellcheck="false">
     </div>
     <ul id="palette-list" class="palette-list" role="listbox" aria-label="Results"></ul>
   </dialog>
@@ -176,7 +187,7 @@
       <h2 id="about-title" class="visually-hidden">About Crewdy</h2>
       <p class="tagline">Direct your AI agents by voice.</p>
       <p id="about-version" class="muted"></p>
-      <p class="muted small">Prompts go to your bots. Replies and wake names stay on this computer.</p>
+      <p class="muted small">Prompts go to the agent of your bot. Chats and wake names stay on this computer.</p>
       <div class="buttons center">
         <button type="button" class="push" data-command="help">Help Center</button>
         <button type="submit" class="push default">Done</button>
@@ -200,6 +211,8 @@
   </div>
   <input id="image-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
   <div id="avatar-editor" class="avatar-editor" role="dialog" aria-label="Edit avatar" hidden></div>
+  <div id="notices" class="notices" role="status"></div>
+  <p id="announcer" class="visually-hidden" role="status"></p>
   <p id="toast" class="toast" role="status" hidden></p>
 </body>
 </html>

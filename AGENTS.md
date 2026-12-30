@@ -4,7 +4,7 @@ This file provides guidance to Codex and other coding agents when they work with
 
 ## What this is
 
-Crewdy is a Tauri 2 desktop app for macOS and Linux. The user builds a crew of their own bots and talks to them by voice. Crewdy owns each bot (name, wake word, avatar, voice, chat). A harness does the bot's work. The plan (issue 1) is harnesses for Claude Code, Codex, and Grok Build, which run on the user's own plan. Today the only harness is `harness::Stub`, which sends a fixed reply.
+Crewdy is a Tauri 2 desktop app for macOS and Linux. The user builds a crew of their own bots and talks to them by voice. Crewdy owns each bot (name, wake word, avatar, voice, chat). A harness does the bot's work: Claude Code, Codex, or Antigravity. Crewdy starts the program that the user installed and signed in to, so the work runs on the user's own plan. Crewdy holds no provider key and never reads a sign-in token. The window says "agent" for a harness.
 
 Crewdy once imported Dot and Grok Bot through an MCP bridge, a cloudflared tunnel, a setup page, and Supabase accounts. All of that is gone. Git history has it. The app was named Crew and Intercom before. `crewdy_core::move_old_data` moves the old data folder and renames `alias-icons/` to `avatars/`. `state::StoredBot` reads old bots: `alias_name` becomes the name, and `alias_icon` becomes the avatar.
 
@@ -36,14 +36,18 @@ One Cargo workspace and one web frontend. Dependencies point one way: app → se
 
 - `crates/protocol` (`crewdy-protocol`): serde types only, with no logic or I/O. `View`, `BotView`, `Harness`, `Exchange`, `Settings`, `About`, the event names `CHANGED`, `TRAINING`, `MENU`, and the socket messages `Hello`, `Request`, `Reply`, `Event`. This is the contract with the frontend. JSON field names are the Rust field names.
 - `crates/core` (`crewdy-core`): everything with no window. It must not depend on Tauri.
-  - `state`: `state.json`. Bots, wake words, voice print, primary bot, sidebar flags. Code loads it from disk at each use and saves it after each change, because the app and the `add` command share it. There is no copy in memory.
-  - `history`: `history.json`, up to 200 exchanges for each bot.
-  - `harness`: the `Harness` trait, `Stub`, `find`, and `list`. A new harness is one more entry in `ALL`.
+  - `state`: `state.json`. Bots, roles, wake words, voice print, primary bot, sidebar flags. Code loads it from disk at each use and saves it after each change, because the app and the `add` command share it. There is no copy in memory.
+  - `db`: `crewdy.db`, one SQLite file. `STEPS` holds the migrations. Never change an old step. Each module below holds its own queries.
+  - `history`: the turns, tool calls, and agent sessions of each chat, and the search. `redact` masks secrets before a save.
+  - `turns`: the queue of each bot, one worker thread for each busy bot. It streams the reply, asks for approvals, and hands the chat to a new agent.
+  - `harness`: the `Harness` trait and one adapter for each agent. `process` starts an agent in its own process group and ends all of it on Stop. `Stub` is the test agent. A new harness is one more entry in `ALL`.
+  - `approvals`: what runs, what asks, and the rules. A delete, a message, money, and a password always ask. `audit` is the append-only log.
+  - `profile`: the full instructions text of a bot, from its role and `bots/<id>/instructions.md`.
   - `speech`: `Listener` (Silero VAD gate, then the sherpa-onnx keyword spotter, then streaming speech-to-text, then voice match) and `Engine::enroll`.
   - `bpe`: turns a typed name into the BPE tokens that the zipformer keyword model knows, so wake words need no training data.
   - `platform`: what differs on macOS and Linux. Tones, speech (`say` or `spd-say`), voices, launch at login, opening links, and the microphone (`open_mic`, `mic_rate`).
   - `settings`: load, check, and save `settings.json`.
-  - `api`: `Crewdy::call(cmd, args)` runs every command that a frontend can call. The `Host` trait holds what differs between the app and test mode: events, clipboard, tray, sounds, speech. `deliver` sends a prompt to the bot's harness on a new thread, and `answered` saves, shows, and speaks the reply. `listen` is the microphone loop.
+  - `api`: `Crewdy::call(cmd, args)` runs every command that a frontend can call. The `Host` trait holds what differs between the app and test mode: events, clipboard, tray, sounds, speech. `deliver` puts a prompt in the bot's queue. `listen` is the microphone loop.
 - `crates/server` (`crewdy-server`): one WebSocket on 127.0.0.1. A new token at each start, checks of the Host and Origin headers, and `Events` to send events to every client. In test mode it also serves `frontend/src`.
 - `crates/app` (`crewdy`, the binary): the Tauri shell. It starts core and the server, then the window, the tray menu, the macOS menu, and the `listen` thread. It has no Tauri commands. `crewdy serve --test` runs core and the server with no window, a temp data folder (`CREWDY_DATA_DIR`), no sound, and the stub harness.
 - `frontend/src`: plain HTML, CSS, and JavaScript with no build step and no framework. Tauri serves it as `frontendDist`, with `withGlobalTauri` on. `bridge.js` connects to the server with the address and token in `window.__CREWDY__` (the app) or `#token=` (a browser). `app.js` calls the commands with `invoke` and redraws on the `changed` event.
@@ -58,6 +62,8 @@ A bot `id` never changes, so a rename keeps the chat and the avatar. A new insta
 - Put logic in `crates/core`, with a unit test. Do not add Tauri, network, or UI code to core.
 - The server binds 127.0.0.1 only and needs the token. Do not bind another address. Remote access (issues 29 and 35) needs its own sign-in first.
 - Speech tests are for later. Tests use typed prompts.
+- Never start an agent with a flag that skips its approvals or its sandbox. Each adapter must send a sensitive action through `Listen::ask`.
+- In test mode the test agent runs `run <command>`, `slow`, and `fail` prompts with no network.
 
 ## Repo notes
 

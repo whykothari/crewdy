@@ -5,6 +5,8 @@ const REFRESH_MS = 3000;
 const PHOTO_SIZE = 256;
 const TAKES = 5;
 const TOAST_MS = 2500;
+// A line with a file path takes longer to read.
+const TOAST_PATH_MS = 7000;
 const STATUS = 0;
 const CHAT_MIN = 360;
 const KEY_STEP = 16;
@@ -17,6 +19,11 @@ const PANELS = {
   details: { min: 280, max: 560, start: 360, edge: "left", collapsed: "no-details", variable: "--details-width", rail: false },
 };
 const TINTS = ["#2563eb", "#7c3aed", "#059669", "#ea580c", "#db2777", "#475569"];
+
+// The view has this many turns of the open chat, and history_page gives this many more.
+const PAGE_SIZE = 100;
+// A turn in one of these states can still change.
+const OPEN_STATES = ["queued", "working", "waiting", "paused"];
 
 let view = null;
 let shown = "";
@@ -61,39 +68,57 @@ function avatar(assistant, size = "") {
   return node;
 }
 
-function historyOf(assistant) {
-  return view.history[assistant.id] ?? [];
+// The turns of the open chat: the newest ones from the view, and the older ones that the person scrolled to.
+const log = { chat: null, turns: [], complete: true, loading: null };
+
+function mergeLog() {
+  const fresh = view.history[view.page] ?? [];
+  if (log.chat !== view.page) Object.assign(log, { chat: view.page, turns: [], loading: null });
+  const known = log.turns.at(-1)?.id ?? -1;
+  // Fewer turns than a page is the whole chat. A gap to the known turns means that the older ones must load again.
+  const older = fresh.length < PAGE_SIZE || known < fresh[0].id ? [] : log.turns.filter((turn) => turn.id < fresh[0].id);
+  log.complete = fresh.length < PAGE_SIZE || (older.length > 0 && log.complete);
+  log.turns = [...older, ...fresh];
 }
 
-function exchangeOf(assistant) {
-  return historyOf(assistant).at(-1) ?? { prompt: "", answer: "" };
+function historyOf(assistant) {
+  return assistant.id === log.chat ? log.turns : view.history[assistant.id] ?? [];
+}
+
+const isNote = (turn) => turn.status === "note";
+const isOpen = (turn) => OPEN_STATES.includes(turn?.status);
+
+function lastTurn(assistant) {
+  return historyOf(assistant).findLast((turn) => !isNote(turn));
 }
 
 function lastTime(assistant) {
-  const exchange = historyOf(assistant).at(-1);
-  return exchange ? Math.max(exchange.time, exchange.answered ?? 0) : 0;
+  const turn = lastTurn(assistant);
+  return turn ? Math.max(turn.time, turn.answered ?? 0) : 0;
 }
 
 function preview(assistant) {
-  const exchange = exchangeOf(assistant);
-  if (exchange.answer) return exchange.answer;
-  if (exchange.prompt) return exchange.prompt;
-  return "No messages yet";
+  if (assistant.needs) return "Needs your approval";
+  const turn = lastTurn(assistant);
+  if (!turn) return "No messages yet";
+  if (turn.error && !isOpen(turn)) return turn.error;
+  return (isOpen(turn) ? turn.prompt || turn.answer : turn.answer || turn.prompt) || "No messages yet";
 }
 
-function toast(text) {
+function toast(text, ms = TOAST_MS) {
   const node = document.getElementById("toast");
   node.textContent = text;
   node.hidden = false;
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => { node.hidden = true; }, TOAST_MS);
+  toast.timer = setTimeout(() => { node.hidden = true; }, ms);
 }
 
-// The avatar with its marks: a star on the primary bot and a dot on a bot with an unread reply.
+// The avatar with its marks: a star on the primary bot, a dot on a bot with an unread reply, and the approvals that wait.
 function markedAvatar(assistant, size = "") {
   return element("span", { className: "avatar-wrap" }, avatar(assistant, size),
     assistant.primary ? element("span", { className: "badge star", title: "Primary bot", ariaLabel: "Primary bot" }, "★") : "",
-    assistant.unread ? element("span", { className: "badge unread", ariaLabel: "Unread" }) : "");
+    assistant.needs ? element("span", { className: "badge needs", title: "Needs your approval", ariaLabel: "Needs your approval" }, String(assistant.needs))
+      : assistant.unread ? element("span", { className: "badge unread", ariaLabel: "Unread" }) : "");
 }
 
 // A span, not a button, because the row is a button. Keyboard users open the same menu with the context menu key.
@@ -109,7 +134,7 @@ function moreButton(assistant) {
 }
 
 function sidebarButton(assistant, kind) {
-  const label = `${assistant.name}${assistant.primary ? ", primary bot" : ""}${assistant.unread ? ", unread" : ""}`;
+  const label = `${assistant.name}${assistant.primary ? ", primary bot" : ""}${assistant.needs ? ", needs your approval" : ""}${assistant.unread ? ", unread" : ""}`;
   const button = kind === "tile"
     ? element("button", { type: "button", className: "tile", ariaLabel: label },
         markedAvatar(assistant, "tile-size"), element("p", { className: "name" }, assistant.name))
@@ -293,7 +318,10 @@ function choiceCard(assistant, exchange, active) {
 const ICONS = {
   copy: "M8 8h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2zM16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2",
   check: "M5 12.5 10 17 19 7",
+  close: "m6 6 12 12M18 6 6 18",
   speak: "M4 10v4h3l5 4V6L7 10zM16 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11",
+  tool: "m5 7 5 5-5 5M13 17h6",
+  alert: "M12 4 3 20h18zM12 10v4M12 17v.1",
   again: "M4 12a8 8 0 0 1 13.7-5.7L20 8.5M20 4v4.5h-4.5M20 12a8 8 0 0 1-13.7 5.7L4 15.5M4 20v-4.5h4.5",
 };
 
@@ -339,16 +367,21 @@ function actionButton(name, label, run) {
   return button;
 }
 
-function waitingNode(assistant, since) {
+function waitingNode(assistant, turn) {
+  if (turn.status === "queued") return element("p", { className: "queued" }, "Queued");
   const clock = element("span", { className: "elapsed" });
-  clock.dataset.since = String(since);
-  tickClock(clock);
-  return element("div", { className: "reply waiting", role: "status" },
+  clock.dataset.since = String(turn.time);
+  const text = { waiting: `${assistant.name} waits for your approval`, paused: `Paused. ${assistant.name} answers you first, then continues.` }[turn.status] ?? `${assistant.name} is working`;
+  const node = element("div", { className: "reply waiting" },
     element("span", { className: "dots", ariaHidden: "true" }, element("i"), element("i"), element("i")),
-    `Waiting for ${assistant.name}`, clock, element("span", { className: "slow" }, `No reply yet. Check the harness of ${assistant.name}.`));
+    text, clock);
+  // A turn with a sign of life is not slow. Many tasks take minutes.
+  if (turn.status === "working" && !turn.calls?.length) node.append(element("span", { className: "slow" }, "No reply yet. You can stop it and try again."));
+  tickClock(clock);
+  return node;
 }
 
-// After this long, the waiting line says what to check.
+// After this long with no sign of life, the waiting line says what to do.
 const SLOW_REPLY_S = 60;
 
 function tickClock(clock) {
@@ -357,42 +390,282 @@ function tickClock(clock) {
   clock.textContent = gone < 3600 ? `${Math.floor(gone / 60)}:${String(gone % 60).padStart(2, "0")}` : duration(gone);
 }
 
-setInterval(() => document.querySelectorAll(".elapsed").forEach(tickClock), 1000);
+function tickExpiry(node) {
+  const left = Number(node.dataset.until) - Math.floor(Date.now() / 1000);
+  node.textContent = left > 0 ? `Expires in ${duration(left)}` : "Expired";
+}
 
-function thread(assistant) {
-  const exchanges = historyOf(assistant);
-  const nodes = [];
-  let last = null;
-  exchanges.forEach((exchange, index) => {
-    const newDay = last && new Date(last * 1000).toDateString() !== new Date(exchange.time * 1000).toDateString();
-    if (!last || newDay || exchange.time - last > TIME_GAP_S) nodes.push(element("p", { className: "time" }, timeLabel(exchange.time)));
-    last = exchange.time;
-    const final = index === exchanges.length - 1;
-    if (exchange.prompt) {
-      nodes.push(element("div", { className: "message you", dataset: { key: `m${index}-you` } },
-        element("p", { className: "bubble you" }, exchange.prompt),
-        element("div", { className: "acts" },
-          actionButton("copy", "Copy", (button) => copyText(exchange.prompt, button)),
-          actionButton("again", "Send again", () => send(assistant, exchange.prompt)))));
+setInterval(() => {
+  document.querySelectorAll(".elapsed").forEach(tickClock);
+  document.querySelectorAll(".expires").forEach(tickExpiry);
+}, 1000);
+
+const CALL_STATUS = { running: "Running", done: "Done", failed: "Failed", refused: "Refused" };
+const ALLOWED_BY = { you: "Allowed by you", rule: "Allowed by a rule", sandbox: "Ran in the sandbox", "agent review": "Checked by the agent", "read tool": "Only reads, so it needs no approval" };
+const REFUSED_BY = { you: "Refused by you", rule: "Refused by a rule", "no answer": "Refused, because no answer came in time" };
+// A turn with more tools than this shows the last ones, and a button for the rest.
+const CALLS_SHOWN = 5;
+const openCalls = new Set();
+const allCalls = new Set();
+
+const firstLine = (text) => text.trim().split("\n", 1)[0];
+
+function whoText(call) {
+  if (!call.who) return "";
+  return (call.status === "refused" ? REFUSED_BY : ALLOWED_BY)[call.who] ?? `Decided by ${call.who}`;
+}
+
+function callNode(turn, call) {
+  const key = `${turn.id}:${call.id}`;
+  const status = turn.status === "waiting" && call.status === "running" ? "Waiting" : CALL_STATUS[call.status] ?? call.status;
+  const summary = element("summary", { dataset: { key: `call-${call.id}` } },
+    icon("tool"), element("span", { className: "call-name" }, call.name),
+    element("span", { className: "call-input" }, firstLine(call.input)),
+    element("span", { className: `call-status ${call.status}` }, status));
+  const block = (label, text) => element("div", { className: "call-part" }, element("p", { className: "call-label" }, label), element("pre", {}, text));
+  const who = whoText(call);
+  const node = element("details", { className: "call", open: openCalls.has(key) }, summary,
+    element("div", { className: "call-body" }, block("Input", call.input),
+      call.output ? block("Output", call.output) : "",
+      who ? element("p", { className: "call-who" }, who) : ""));
+  // Saved on the click, not on the later toggle event, so a redraw between them keeps the new state.
+  summary.addEventListener("click", () => { if (node.open) openCalls.delete(key); else openCalls.add(key); });
+  return node;
+}
+
+function callList(turn) {
+  const all = allCalls.has(turn.id) || turn.calls.length <= CALLS_SHOWN;
+  const shownCalls = all ? turn.calls : turn.calls.slice(-CALLS_SHOWN);
+  const box = element("div", { className: "calls", role: "group", ariaLabel: "Tools" });
+  if (!all) {
+    const more = element("button", { type: "button", className: "calls-more" }, `Show ${turn.calls.length - CALLS_SHOWN} more`);
+    more.addEventListener("click", () => { allCalls.add(turn.id); redraw(); });
+    box.append(more);
+  }
+  box.append(...shownCalls.map((call) => callNode(turn, call)));
+  return box;
+}
+
+const SENSITIVE = {
+  delete: "This deletes something, so Crewdy asks you each time.",
+  message: "This sends a message to other people, so Crewdy asks you each time.",
+  money: "This spends or moves money, so Crewdy asks you each time.",
+  password: "This uses a password or a key, so Crewdy asks you each time.",
+};
+
+async function decide(approval, decision, card) {
+  for (const button of card.querySelectorAll("button")) button.disabled = true;
+  try {
+    await invoke("decide_approval", { id: approval.id, decision });
+    if (decision === "always") forgetRules();
+  } catch (error) {
+    toast(String(error));
+    for (const button of card.querySelectorAll("button")) button.disabled = false;
+  }
+  await refresh();
+}
+
+function approvalCard(assistant, approval) {
+  const expires = element("span", { className: "expires muted" });
+  expires.dataset.until = String(approval.expires);
+  tickExpiry(expires);
+  const card = element("div", { className: "approval", role: "group", ariaLabel: `${assistant.name} asks: ${approval.title}` });
+  const button = (decision, label, tone, title = "") => {
+    const node = element("button", { type: "button", className: `push ${tone}`, title, dataset: { key: `${approval.id}-${decision}` } }, label);
+    node.addEventListener("click", () => decide(approval, decision, card));
+    return node;
+  };
+  card.append(
+    element("div", { className: "approval-head" }, icon("alert"), element("p", { className: "approval-title" }, approval.title), expires),
+    element("pre", { className: "approval-detail", tabIndex: 0, ariaLabel: "The exact action" }, approval.detail),
+    ...(approval.sensitive ? [element("p", { className: "approval-why" }, SENSITIVE[approval.sensitive] ?? "Crewdy asks you each time for this.")] : []),
+    element("div", { className: "buttons" },
+      button("refuse", "Refuse", ""),
+      ...(approval.sensitive ? [] : [button("always", "Always allow", "", `${assistant.name} can do this from now on. You can change it in Rules.`)]),
+      // A step with a high price gets no button that stands out.
+      button("once", "Allow once", approval.sensitive ? "" : "default")));
+  return card;
+}
+
+// What to do when the agent of a bot is not ready.
+function agentFix(assistant) {
+  const harness = view.harnesses.find((item) => item.id === assistant.harness);
+  return harness && ["missing", "signed_out"].includes(harness.status) ? harness.fix : "";
+}
+
+function errorNode(assistant, turn) {
+  const fix = turn.status === "failed" ? agentFix(assistant) : "";
+  return element("div", { className: "turn-error" }, icon("alert"),
+    element("div", {}, element("p", {}, turn.error || (turn.status === "interrupted" ? "This turn stopped before the end." : `${assistant.name} could not answer.`)),
+      fix && fix !== turn.error ? element("p", { className: "muted" }, fix) : ""));
+}
+
+const count = new Intl.NumberFormat();
+
+// The agent, the model, the time, and the tokens of a reply. It shows on hover and on keyboard focus.
+function metaText(turn) {
+  return [turn.harness, turn.model, clock.format(new Date((turn.answered || turn.time) * 1000)),
+    turn.tokens ? `${count.format(turn.tokens.input)} tokens in, ${count.format(turn.tokens.output)} out` : ""].filter(Boolean).join(" · ");
+}
+
+function replyNode(assistant, turn, body, final) {
+  return element("div", { className: `message them${final ? " latest" : ""}`, dataset: { key: `m${turn.id}-them` } },
+    element("div", { className: "reply" }, ...markdown(body, MARKDOWN_ACTIONS)),
+    element("div", { className: "acts" },
+      actionButton("copy", "Copy", (button) => copyText(turn.answer, button)),
+      actionButton("speak", "Read aloud", () => invoke("speak_text", { bot: assistant.id, text: turn.answer }).catch((error) => toast(String(error)))),
+      element("span", { className: "meta" }, metaText(turn))));
+}
+
+// The parts of one turn, top to bottom: the prompt, the tools, the reply, and what waits for the person.
+function turnParts(assistant, turn, { label, final, approvals }) {
+  const parts = label ? [element("p", { className: "time" }, label)] : [];
+  if (isNote(turn)) return [...parts, element("p", { className: "note-line" }, turn.answer)];
+  if (turn.prompt) {
+    parts.push(element("div", { className: "message you", dataset: { key: `m${turn.id}-you` } },
+      element("p", { className: "bubble you" }, turn.prompt),
+      element("div", { className: "acts" },
+        actionButton("copy", "Copy", (button) => copyText(turn.prompt, button)),
+        actionButton("again", "Send again", () => send(assistant, turn.prompt)))));
+  }
+  const open = isOpen(turn);
+  if (!open && turn.prompt && turn.answer && turn.answered >= turn.time) {
+    parts.push(element("p", { className: "took" }, `Replied in ${duration(turn.answered - turn.time)}`));
+  }
+  if (turn.calls?.length) parts.push(callList(turn));
+  if (open) {
+    // showLive fills this from the stream events, with no redraw of the turn.
+    if (turn.status !== "queued") parts.push(element("div", { className: "message them live", hidden: true }, element("div", { className: "reply" })));
+    parts.push(waitingNode(assistant, turn), ...approvals.map((approval) => approvalCard(assistant, approval)));
+    return parts;
+  }
+  const choices = turn.answer && turn.choices?.length ? turn.choices : null;
+  const body = choices ? splitQuestion(turn.answer).body : turn.answer;
+  if (body) parts.push(replyNode(assistant, turn, body, final));
+  if (turn.error || ["failed", "interrupted"].includes(turn.status)) parts.push(errorNode(assistant, turn));
+  // Only the newest card takes a click. Older questions have their answer below them.
+  if (choices && final) parts.push(choiceCard(assistant, turn, !sending));
+  return parts;
+}
+
+// One box for each turn, by its ID. A refresh builds only the turns that changed, so a long chat stays fast and a
+// text selection stays in place.
+const rows = new Map();
+
+function clearThread(box) {
+  rows.clear();
+  box.replaceChildren();
+  delete box.dataset.empty;
+}
+
+function timeLabelFor(turn, before) {
+  if (before) {
+    const sameDay = new Date(before * 1000).toDateString() === new Date(turn.time * 1000).toDateString();
+    if (sameDay && turn.time - before <= TIME_GAP_S) return "";
+  }
+  return timeLabel(turn.time);
+}
+
+// Puts the turns of the open chat on the page. Returns true when something changed.
+function patchThread(box, assistant) {
+  const turns = historyOf(assistant);
+  let changed = false;
+  if (!turns.length) {
+    const key = JSON.stringify([assistant.id, assistant.name, assistant.avatar, Boolean(photoOf(assistant))]);
+    if (box.dataset.empty === key) return false;
+    clearThread(box);
+    box.dataset.empty = key;
+    keepFocus(box, () => box.replaceChildren(emptyChat(assistant)));
+    return true;
+  }
+  if (box.dataset.empty) clearThread(box);
+  const top = box.querySelector(":scope > .older");
+  if (top && log.complete) { top.remove(); changed = true; }
+  if (!top && !log.complete) { box.prepend(element("p", { className: "older" }, "Loading older messages…")); changed = true; }
+
+  const last = turns.findLast((turn) => !isNote(turn));
+  const today = new Date().toDateString();
+  const seen = new Set();
+  let before = 0;
+  let place = log.complete ? box.firstElementChild : box.querySelector(":scope > .older").nextElementSibling;
+  for (const turn of turns) {
+    const final = turn === last;
+    const approvals = isOpen(turn) ? view.approvals.filter((approval) => approval.exchange === turn.id) : [];
+    const context = [before, final, final && sending, today, assistant.name, final && agentFix(assistant), allCalls.has(turn.id), approvals.map((a) => a.id)].join("|");
+    let row = rows.get(turn.id);
+    if (!row) rows.set(turn.id, row = { node: element("div", { className: "turn", dataset: { turn: String(turn.id) } }) });
+    // An older turn is the same object at each refresh, so most rows end at this test.
+    if (row.turn !== turn || row.context !== context) {
+      // The text of an open turn comes from the stream, so a new draft does not build the turn again.
+      const json = JSON.stringify(isOpen(turn) ? { ...turn, answer: "" } : turn);
+      if (row.json !== json || row.context !== context) {
+        const parts = turnParts(assistant, turn, { label: timeLabelFor(turn, before), final, approvals });
+        keepFocus(row.node, () => row.node.replaceChildren(...parts));
+        row.node.classList.remove("settled");
+        changed = true;
+      }
+      Object.assign(row, { turn, json, context });
     }
-    const choices = exchange.answer && exchange.choices?.length ? exchange.choices : null;
-    const body = choices ? splitQuestion(exchange.answer).body : exchange.answer;
-    if (exchange.prompt && exchange.answer && exchange.answered >= exchange.time) {
-      nodes.push(element("p", { className: "took" }, `Replied in ${duration(exchange.answered - exchange.time)}`));
-    }
-    if (body) {
-      nodes.push(element("div", { className: `message them${final ? " latest" : ""}`, dataset: { key: `m${index}-them` } },
-        element("div", { className: "reply" }, ...markdown(body, MARKDOWN_ACTIONS)),
-        element("div", { className: "acts" },
-          actionButton("copy", "Copy", (button) => copyText(exchange.answer, button)),
-          actionButton("speak", "Read aloud", () => invoke("speak_text", { bot: assistant.id, text: exchange.answer }).catch((error) => toast(String(error)))))));
-    } else if (!exchange.answer && final) {
-      nodes.push(waitingNode(assistant, exchange.time));
-    }
-    // Only the newest card takes a click. Older questions have their answer below them.
-    if (choices && final) nodes.push(choiceCard(assistant, exchange, !sending));
+    if (row.node === place) place = place.nextElementSibling;
+    else { box.insertBefore(row.node, place); changed = true; }
+    if (isOpen(turn)) showLive(row);
+    seen.add(turn.id);
+    before = turn.time;
+  }
+  if (rows.size > seen.size) {
+    for (const [id, row] of rows) if (!seen.has(id)) { row.node.remove(); rows.delete(id); }
+    changed = true;
+  }
+  if (changed) settleTurns();
+  return changed;
+}
+
+// WebKit lays out the whole chat again for each new line of a reply, which takes 300 ms in a chat of 5,000 messages.
+// So a finished turn gets its measured height, and leaves the layout while it is off screen.
+function settleTurns() {
+  const loose = [...rows.values()].filter((row) => !isOpen(row.turn) && !row.node.classList.contains("settled"));
+  if (!loose.length) return;
+  // The height for contain-intrinsic-size has no padding in it.
+  const padding = parseFloat(getComputedStyle(loose[0].node).paddingBottom);
+  const heights = loose.map((row) => row.node.getBoundingClientRect().height - padding);
+  loose.forEach((row, index) => {
+    row.node.style.containIntrinsicBlockSize = `auto ${heights[index]}px`;
+    row.node.classList.add("settled");
   });
-  return nodes;
+}
+
+// The text of each open turn from the stream events, by turn ID. It is newer than the text in the view.
+const live = new Map();
+let liveFrame = 0;
+
+function showStream({ chat, id, text }) {
+  live.set(id, text);
+  if (chat !== view?.page || liveFrame) return;
+  liveFrame = requestAnimationFrame(() => {
+    liveFrame = 0;
+    for (const row of rows.values()) if (isOpen(row.turn) && live.has(row.turn.id)) showLive(row);
+    const box = document.getElementById("messages");
+    if (stickToEnd) box.scrollTop = box.scrollHeight;
+  });
+}
+
+// Changes only the blocks that differ, so a selection in the text above the last line stays.
+function showLive(row) {
+  const message = row.node.querySelector(".message.live");
+  if (!message) return;
+  const newest = live.get(row.turn.id) ?? "";
+  const text = newest.length >= row.turn.answer.length ? newest : row.turn.answer;
+  if (message.dataset.length === String(text.length)) return;
+  message.dataset.length = String(text.length);
+  message.hidden = !text;
+  const reply = message.firstElementChild;
+  const blocks = markdown(text, MARKDOWN_ACTIONS);
+  blocks.forEach((block, index) => {
+    const old = reply.children[index];
+    if (!old) reply.append(block);
+    else if (!old.isEqualNode(block)) old.replaceWith(block);
+  });
+  while (reply.children.length > blocks.length) reply.lastElementChild.remove();
 }
 
 const STARTERS = ["Plan my day", "Draft a message"];
@@ -421,22 +694,23 @@ function renderWelcome() {
   const box = document.getElementById("messages");
   const first = !view.bots.length;
   const signature = first ? "welcome" : "choose";
-  if (box.dataset.signature === signature) return;
-  box.dataset.signature = signature;
+  if (box.dataset.empty === signature) return;
+  clearThread(box);
+  box.dataset.empty = signature;
   chatBot = null;
   const icon = element("span", { className: "avatar large add-avatar", ariaHidden: "true" });
   icon.innerHTML = PLUS;
   const add = element("button", { type: "button", className: "push default" }, first ? "Add Your First Bot" : "Add a Bot");
   add.addEventListener("click", () => openAddBot());
   const steps = [
-    ["Give your bot a name", "Use a short name that is easy to say."],
+    ["Give your bot a name and an agent", "Use a short name that is easy to say."],
     ["Teach the name", "Say the name 5 times, so Crewdy knows it."],
     ["Say the bot name, then your prompt", "Crewdy sends it and reads the reply aloud."],
   ];
   box.replaceChildren(first
     ? element("div", { className: "empty welcome" }, icon,
         element("p", { className: "empty-name" }, "Welcome to Crewdy"),
-        element("p", {}, "Talk to your AI bots by name. Add a bot to start."),
+        element("p", {}, "Talk to your AI bots by name. Each bot runs on Claude Code, Codex, or Antigravity, with the plan that you already have."),
         element("ol", { className: "welcome-steps" }, ...steps.map(([title, text]) =>
           element("li", {}, element("span", { className: "step-title" }, title), element("span", { className: "muted" }, text)))),
         add)
@@ -453,29 +727,171 @@ function atEnd(box) {
   return box.scrollHeight - box.scrollTop - box.clientHeight < 80;
 }
 
+// A screen reader hears one line when a turn ends or needs the person, and not each word of a reply.
+const heard = { chat: null, id: null, status: "" };
+const HEARD_LIMIT = 300;
+
+function announce(assistant) {
+  const turn = lastTurn(assistant);
+  const same = heard.chat === assistant.id;
+  if (same && heard.id === turn?.id && heard.status === turn?.status) return;
+  Object.assign(heard, { chat: assistant.id, id: turn?.id, status: turn?.status });
+  if (!same || !turn) return;
+  const line = {
+    done: `${assistant.name} replied: ${turn.answer.slice(0, HEARD_LIMIT)}`,
+    waiting: `${assistant.name} waits for your approval`,
+    failed: `${assistant.name} could not answer. ${turn.error}`,
+    interrupted: `${assistant.name} stopped. ${turn.error}`,
+  }[turn.status];
+  if (line) document.getElementById("announcer").textContent = line;
+}
+
 function renderChat(assistant) {
   document.getElementById("title").replaceChildren(avatar(assistant, "small"), assistant.name);
   const box = document.getElementById("messages");
   const changedBot = chatBot !== assistant.id;
-  const keep = box.scrollTop;
-  // An unchanged thread stays as it is, so a refresh keeps a text selection and the hover actions.
-  const signature = JSON.stringify([assistant.id, assistant.name, assistant.avatar, photoOf(assistant), sending, historyOf(assistant)]);
-  if (signature !== box.dataset.signature) {
-    box.dataset.signature = signature;
-    keepFocus(box, () => box.replaceChildren(...(historyOf(assistant).length ? thread(assistant) : [emptyChat(assistant)])));
-    if (changedBot || stickToEnd) box.scrollTop = box.scrollHeight;
-    else box.scrollTop = keep;
+  if (changedBot) {
+    clearThread(box);
+    stickToEnd = true;
   }
-  if (changedBot) stickToEnd = true;
+  const keep = box.scrollTop;
+  if (patchThread(box, assistant)) box.scrollTop = stickToEnd ? box.scrollHeight : keep;
   document.getElementById("jump").hidden = stickToEnd || atEnd(box);
   document.getElementById("share").disabled = !historyOf(assistant).length;
+  renderRetryBar(assistant);
   renderComposer(assistant, changedBot);
+  announce(assistant);
   chatBot = assistant.id;
+}
+
+// Near the top of the chat, the next older page loads. The messages on screen stay where they are.
+const LOAD_OLDER_PX = 400;
+
+function readOlder(chat) {
+  log.loading ??= invoke("history_page", { chat, before: log.turns[0].id })
+    .then((older) => {
+      if (log.chat !== chat) return;
+      log.turns = [...older, ...log.turns];
+      log.complete = older.length < PAGE_SIZE;
+    })
+    .finally(() => { if (log.chat === chat) log.loading = null; });
+  return log.loading;
+}
+
+async function loadOlder() {
+  const assistant = currentAssistant();
+  if (!assistant || log.complete || log.loading || log.chat !== assistant.id) return;
+  try { await readOlder(assistant.id); } catch (error) { return toast(String(error)); }
+  if (view.page !== assistant.id) return;
+  const box = document.getElementById("messages");
+  const fromEnd = box.scrollHeight - box.scrollTop;
+  patchThread(box, assistant);
+  box.scrollTop = box.scrollHeight - fromEnd;
+}
+
+// Opens a chat at one message, and loads older pages until the message is there.
+async function openMessage(chat, id) {
+  await openPage(chat);
+  const assistant = currentAssistant();
+  if (assistant?.id !== chat) return toast("This chat is not here any more");
+  try {
+    while (log.chat === chat && !log.complete && log.turns[0].id > id) await readOlder(chat);
+  } catch (error) { return toast(String(error)); }
+  if (view.page !== chat) return;
+  stickToEnd = false;
+  patchThread(document.getElementById("messages"), assistant);
+  const node = rows.get(id)?.node;
+  if (!node) return toast("This message is not here any more");
+  node.scrollIntoView({ block: "center" });
+  node.classList.add("found");
+  setTimeout(() => node.classList.remove("found"), FOUND_MS);
+}
+const FOUND_MS = 2000;
+
+function isBusy(assistant) {
+  return historyOf(assistant).some(isOpen);
+}
+
+async function stopTurn(assistant) {
+  try { await invoke("stop_turn", { chat: assistant.id }); } catch (error) { toast(String(error)); }
+  await refresh();
+}
+
+// What a stopped turn did already, so the person knows what Try again can repeat.
+function ranText(turn) {
+  const ran = (turn.calls ?? []).filter((call) => call.status === "done").map((call) => `${call.name} (${firstLine(call.input).slice(0, 40)})`);
+  if (!ran.length) return "No tool ran before it stopped.";
+  const more = ran.length > 2 ? ` and ${ran.length - 2} more` : "";
+  return `Already done: ${ran.slice(0, 2).join(", ")}${more}.`;
+}
+
+function renderRetryBar(assistant) {
+  const bar = document.getElementById("retry");
+  const turn = lastTurn(assistant);
+  const needed = turn?.prompt && ["failed", "interrupted"].includes(turn.status);
+  const key = needed ? `${turn.id}|${turn.status}|${assistant.name}` : "";
+  if (bar.dataset.key === key) return;
+  bar.dataset.key = key;
+  bar.hidden = !needed;
+  if (!needed) return bar.replaceChildren();
+  const again = element("button", { type: "button", className: "push" }, "Try again");
+  again.addEventListener("click", async () => {
+    again.disabled = true;
+    stickToEnd = true;
+    try { await invoke("retry", { turn: turn.id }); } catch (error) { toast(String(error)); again.disabled = false; }
+    await refresh();
+  });
+  bar.replaceChildren(element("div", { className: "text" },
+    element("p", {}, turn.status === "failed" ? `${assistant.name} could not finish your last prompt.` : `${assistant.name} stopped before the end.`),
+    element("p", { className: "muted" }, ranText(turn))), again);
+}
+
+// The approvals of other bots, in one bar above the chat. A click opens the chat that waited longest.
+function renderNeedsBar() {
+  tidyNotices();
+  const bar = document.getElementById("needs-bar");
+  const others = view.approvals.filter((approval) => approval.chat !== view.page).sort((a, b) => a.created - b.created);
+  bar.hidden = !others.length;
+  if (!others.length) return;
+  const names = new Set(others.map((approval) => approval.bot));
+  const name = view.bots.find((bot) => bot.id === others[0].bot)?.name ?? "A bot";
+  bar.querySelector(".label").textContent = names.size > 1 ? `${names.size} bots wait for your approval` : `${name} waits for your approval: ${others[0].title}`;
+  bar.dataset.chat = others[0].chat;
+}
+document.getElementById("needs-bar").addEventListener("click", (event) => openPage(event.currentTarget.dataset.chat));
+
+// An urgent line goes away when its chat opens, or when the approval that it was about has its answer.
+function tidyNotices() {
+  for (const node of document.querySelectorAll(".notice.urgent")) {
+    const waits = view.approvals.some((approval) => approval.chat === node.dataset.chat);
+    if (node.dataset.chat === view.page || (node.dataset.waits && !waits)) node.remove();
+    else if (waits) node.dataset.waits = "true";
+  }
+}
+
+// A line from a bot in another chat. An urgent one stays until the person closes it.
+const NOTICE_MS = 8000;
+const NOTICES_SHOWN = 3;
+
+function showNotice({ chat, title, text, level }) {
+  // The open chat shows the same thing itself.
+  if (chat && chat === view?.page && document.hasFocus()) return;
+  const list = document.getElementById("notices");
+  const node = element("div", { className: `notice ${level}`, dataset: { chat } });
+  const open = element("button", { type: "button", className: "notice-text" }, element("span", { className: "notice-title" }, title), element("span", { className: "muted" }, text));
+  open.addEventListener("click", () => { node.remove(); if (view.bots.some((bot) => bot.id === chat)) openPage(chat); });
+  const close = element("button", { type: "button", className: "close", ariaLabel: "Close" }, icon("close"));
+  close.addEventListener("click", () => node.remove());
+  node.append(open, close);
+  list.append(node);
+  while (list.children.length > NOTICES_SHOWN) list.firstElementChild.remove();
+  if (level !== "urgent") setTimeout(() => node.remove(), NOTICE_MS);
 }
 
 document.getElementById("messages").addEventListener("scroll", (event) => {
   stickToEnd = atEnd(event.target);
   document.getElementById("jump").hidden = stickToEnd;
+  if (event.target.scrollTop < LOAD_OLDER_PX) loadOlder();
 });
 document.getElementById("jump").addEventListener("click", () => {
   const box = document.getElementById("messages");
@@ -515,8 +931,12 @@ function renderComposer(assistant, changedBot) {
   const label = hasText ? "Send (Return)" : view.listening ? "Crewdy listens for wake names. Click to pause." : "Wake names are paused. Click to listen again.";
   voice.title = label;
   voice.ariaLabel = hasText ? "Send" : "Listening";
-  const asks = historyOf(assistant).at(-1)?.choices?.length > 0;
-  box.placeholder = asks ? "Type your answer, or talk about something else" : `Ask ${assistant.name} anything`;
+  const turn = lastTurn(assistant);
+  const asks = !isOpen(turn) && turn?.choices?.length > 0;
+  document.getElementById("stop").hidden = !isBusy(assistant);
+  document.getElementById("stop").title = `Stop ${assistant.name}`;
+  box.placeholder = asks ? "Type your answer, or talk about something else"
+    : isBusy(assistant) ? `Add a message. ${assistant.name} reads it next.` : `Ask ${assistant.name} anything`;
   const dictate = document.getElementById("dictate");
   dictate.title = `Talk to ${assistant.name} now, with no wake word`;
   dictate.ariaLabel = dictate.title;
@@ -637,6 +1057,7 @@ document.getElementById("composer").addEventListener("drop", (event) => {
   if (event.dataTransfer?.files.length) attachFiles([...event.dataTransfer.files]);
 });
 
+document.getElementById("stop").addEventListener("click", () => { const a = currentAssistant(); if (a) stopTurn(a); });
 document.getElementById("composer").addEventListener("submit", (event) => { event.preventDefault(); sendTyped(); });
 promptBox().addEventListener("input", () => { fitPrompt(); const a = currentAssistant(); if (a) renderComposer(a, false); });
 promptBox().addEventListener("keydown", (event) => {
@@ -788,21 +1209,26 @@ function tabBar() {
   return bar;
 }
 
-// A bot is asleep between prompts and works while a prompt waits for its answer.
-function botState(assistant) {
-  const exchange = exchangeOf(assistant);
-  return exchange.prompt && !exchange.answer ? "Working" : "Asleep";
-}
+const STATES = {
+  working: ["Working", "Works on your last prompt"],
+  waiting: ["Needs your approval", "Waits for your answer in the chat"],
+  interrupted: ["Interrupted", "The last prompt stopped before the end"],
+  idle: ["Asleep", "Waits for your next prompt"],
+};
 
+// A bot is asleep between prompts.
 function statusCard(assistant) {
-  const state = botState(assistant);
-  const art = element("div", { className: `status-art ${state.toLowerCase()}`, ariaHidden: "true" }, avatar(assistant));
-  if (state === "Asleep") art.append(element("span", { className: "zz" }, "z"), element("span", { className: "zz small" }, "z"));
-  return element("div", { className: "card status-card" },
-    element("span", { className: "text" },
-      element("p", { className: "label" }, state),
-      element("p", { className: "muted" }, state === "Working" ? "Works on your last prompt" : "Waits for your next prompt")),
-    art);
+  const state = STATES[assistant.state] ? assistant.state : "idle";
+  const [label, text] = STATES[state];
+  const art = element("div", { className: `status-art ${state}`, ariaHidden: "true" }, avatar(assistant));
+  if (state === "idle") art.append(element("span", { className: "zz" }, "z"), element("span", { className: "zz small" }, "z"));
+  const words = element("span", { className: "text" }, element("p", { className: "label" }, label), element("p", { className: "muted" }, text));
+  if (["working", "waiting"].includes(state)) {
+    const stop = element("button", { type: "button", className: "push stop-turn" }, "Stop");
+    stop.addEventListener("click", () => stopTurn(assistant));
+    words.append(stop);
+  }
+  return element("div", { className: "card status-card" }, words, art);
 }
 
 // System voices load once. They read the replies aloud.
@@ -816,13 +1242,49 @@ function popup(label, options, chosen, change) {
   return select;
 }
 
-// The harness runs the bot, such as Claude Code. A harness that this build does not know stays in the list, so the select shows it.
+const AGENT_STATUS = { ready: ["Ready", "ok"], missing: ["Not installed", "no"], signed_out: ["Signed out", "no"], unknown: ["Checking…", "muted"] };
+
+const readyAgents = () => view.harnesses.filter((harness) => harness.status === "ready");
+
+// Asks each agent again whether it is installed and signed in. This can take a few seconds.
+let checking = null;
+
+function checkAgents() {
+  checking ??= invoke("check_harnesses", {})
+    .then((harnesses) => { view.harnesses = harnesses; })
+    .catch((error) => toast(String(error)))
+    .finally(() => { checking = null; drawAgents(); });
+  drawAgents();
+  return checking;
+}
+
+function drawAgents() {
+  if (add.dialog.open) drawAddAgents();
+  redraw();
+}
+
+// The agents as radio buttons, with the state of each one, and what to do when it is not ready.
+function agentList(name, chosen, pick, extra = []) {
+  const line = (harness) => {
+    const [text, tone] = AGENT_STATUS[harness.status] ?? ["", "muted"];
+    const input = element("input", { type: "radio", name, value: harness.id, checked: harness.id === chosen, dataset: { key: `${name}-${harness.id}` } });
+    input.addEventListener("change", () => pick(harness.id));
+    return element("label", { className: "agent" }, input,
+      element("span", { className: "agent-name", title: harness.version ? `Version ${harness.version}` : "" }, harness.name),
+      element("span", { className: tone }, text),
+      harness.fix && harness.status !== "ready" ? element("span", { className: "agent-fix muted" }, harness.fix) : "");
+  };
+  const again = element("button", { type: "button", className: "link-button", disabled: Boolean(checking), dataset: { key: `${name}-check` } }, checking ? "Checking…" : "Check again");
+  again.addEventListener("click", checkAgents);
+  return element("div", { className: "card agents", role: "radiogroup", ariaLabel: "Agent" }, ...[...extra, ...view.harnesses].map(line), again);
+}
+
+// An old bot can have an agent that this list does not have. It stays on the list, so the choice is clear.
 function harnessCard(assistant) {
   const known = view.harnesses.some((harness) => harness.id === assistant.harness);
-  const options = [...(known ? [] : [[assistant.harness, assistant.harness_name]]), ...view.harnesses.map((harness) => [harness.id, harness.name])];
-  const select = popup("Harness", options, assistant.harness, (harness) =>
-    invoke("set_harness", { bot: assistant.id, harness }).then(refresh).catch((error) => { toast(String(error)); redraw(); }));
-  return element("div", { className: "card" }, element("div", { className: "row" }, element("span", {}, "Runs on"), select));
+  return agentList("agent", assistant.harness,
+    (harness) => invoke("set_harness", { bot: assistant.id, harness }).then(refresh).catch((error) => { toast(String(error)); redraw(); }),
+    known ? [] : [{ id: assistant.harness, name: assistant.harness_name, status: "", fix: "Choose an agent, so this bot can answer." }]);
 }
 
 function voiceCard(assistant) {
@@ -858,16 +1320,110 @@ function group(id, title, done, label, ...body) {
   return box;
 }
 
-function profileTab(assistant) {
+// The role and the instructions of the open bot. They save when the person leaves a box. The node stays the same
+// between redraws, so a redraw never moves the caret or drops typed text.
+const PROFILE_STATE = { loading: "Loading…", saved: "Saved", edited: "Not saved yet. It saves when you leave the box.", saving: "Saving…" };
+
+function profileEditor(assistant) {
+  const role = element("input", { type: "text", maxLength: 80, disabled: true, placeholder: "For example, Travel planner" });
+  const instructions = element("textarea", { rows: 5, disabled: true, placeholder: "How this bot works, what it must do, and what it must not do" });
+  const line = element("p", { className: "muted profile-state", role: "status" });
+  let saved = null;
+  const show = (state, text = PROFILE_STATE[state]) => { line.textContent = text; line.className = `profile-state ${state === "failed" ? "no" : "muted"}`; };
+  const fill = (profile) => { saved = profile; };
+  const edited = () => role.value !== saved.role || instructions.value !== saved.instructions;
+  const store = async () => {
+    if (!saved || !edited()) return;
+    const next = { role: role.value, instructions: instructions.value };
+    show("saving");
+    try {
+      await invoke("set_bot_profile", { bot: assistant.id, ...next });
+      fill(next);
+      show(edited() ? "edited" : "saved");
+      await refresh();
+    } catch (error) {
+      show("failed", String(error));
+    }
+  };
+  for (const box of [role, instructions]) {
+    box.addEventListener("input", () => show(edited() ? "edited" : "saved"));
+    box.addEventListener("blur", store);
+  }
+  role.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing) store(); });
+  show("loading");
+  invoke("bot_profile", { bot: assistant.id }).then((profile) => {
+    fill(profile);
+    role.value = profile.role;
+    instructions.value = profile.instructions;
+    role.disabled = instructions.disabled = false;
+    show("saved", "");
+  }).catch((error) => show("failed", String(error)));
+  return element("div", { className: "profile-editor", dataset: { key: "editor" } },
+    element("label", { className: "field" }, element("span", {}, "Role"), role),
+    element("label", { className: "field" }, element("span", {}, "Instructions"), instructions), line);
+}
+
+// The saved choices from Always allow, by bot. The last list of a bot shows until its new one loads.
+const rules = { bot: null, lists: new Map() };
+const RULE_LEVELS = [["allow", "Always allow"], ["ask", "Ask first"], ["never", "Never allow"]];
+
+function ruleText(tool) {
+  const [kind, rest] = tool.split(/: (.*)/s);
+  if (kind !== "Shell" || !rest) return tool === "Shell" ? "Run any command" : tool;
+  return /^\S+$/.test(rest) ? `Run ${rest} commands` : `Run this command: ${rest}`;
+}
+
+function forgetRules() {
+  rules.bot = null;
+  settingsSheet.rules = null;
+}
+
+async function changeRule(command, args) {
+  try { await invoke(command, args); } catch (error) { toast(String(error)); }
+  forgetRules();
+  redraw();
+  if (settingsSheet.dialog.open) loadSection();
+}
+
+function ruleRow(rule) {
+  const text = ruleText(rule.tool);
+  const level = popup(`Rule for ${text}`, RULE_LEVELS, rule.level, (value) => changeRule("set_rule", { bot: rule.bot, tool: rule.tool, level: value }));
+  const remove = element("button", { type: "button", className: "chip-remove", ariaLabel: `Remove the rule ${text}`, title: "Remove" }, "×");
+  remove.addEventListener("click", () => changeRule("remove_rule", { id: rule.id }));
+  return element("div", { className: "rule", dataset: { key: `rule-${rule.id}` } }, element("span", { className: "rule-text", title: text }, text), level, remove);
+}
+
+function loadRules(bot) {
+  if (rules.bot === bot) return;
+  rules.bot = bot;
+  invoke("list_rules", { bot }).then((list) => {
+    if (JSON.stringify(list) === JSON.stringify(rules.lists.get(bot))) return;
+    rules.lists.set(bot, list);
+    redraw();
+  }).catch(() => {});
+}
+
+function rulesGroup(assistant) {
+  loadRules(assistant.id);
+  const list = rules.lists.get(assistant.id);
+  return group("rules", "Rules", true, String(list?.length ?? "…"),
+    list?.length ? element("div", { className: "card rules" }, ...list.map(ruleRow))
+      : element("p", { className: "muted note" }, `No rules yet. When ${assistant.name} asks and you click Always allow, the rule shows here.`));
+}
+
+const headParts = (assistant) => [
+  element("div", { className: "who" }, photoButton(assistant), nameLine(assistant)),
+  element("p", { className: "section" }, "Status"),
+  statusCard(assistant)];
+
+function moreParts(assistant) {
   const teach = element("button", { type: "button", className: "push wide" }, "Teach wake name…");
   teach.addEventListener("click", () => openTeach(assistant, assistant.name));
   const taught = assistant.has_word && !assistant.name_problem;
   return [
-    element("div", { className: "who" }, photoButton(assistant), nameLine(assistant)),
-    element("p", { className: "section" }, "Status"),
-    statusCard(assistant),
-    element("p", { className: "section" }, "Harness"),
+    element("p", { className: "section" }, "Agent"),
     harnessCard(assistant),
+    rulesGroup(assistant),
     group("voice", "Configure voice", true, `${assistant.voice ?? "System voice"}, ${assistant.speed.toFixed(1)}x`, voiceCard(assistant)),
     group("wake", "Configure wake", taught, "",
       element("div", { className: "card wake" },
@@ -877,21 +1433,40 @@ function profileTab(assistant) {
 }
 
 const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+// The Activity tab shows the newest turns. The chat has them all.
+const ACTIVITY_SHOWN = 50;
 
-function activityTab(assistant) {
-  const items = historyOf(assistant).slice().reverse().map((exchange) => element("li", { className: "card activity" },
-    element("p", { className: "muted time" }, clock.format(new Date(exchange.time * 1000))),
-    ...(exchange.prompt ? [element("p", { className: "said" }, exchange.prompt)] : []),
-    element("p", { className: exchange.answer ? "answer" : "answer muted" }, exchange.answer || `Waiting for ${assistant.name}…`)));
+function activityParts(assistant) {
+  const items = historyOf(assistant).filter((turn) => !isNote(turn)).slice(-ACTIVITY_SHOWN).reverse().map((turn) => element("li", { className: "card activity" },
+    element("p", { className: "muted time" }, clock.format(new Date(turn.time * 1000))),
+    ...(turn.prompt ? [element("p", { className: "said" }, turn.prompt)] : []),
+    element("p", { className: !isOpen(turn) && turn.answer ? "answer" : "answer muted" },
+      isOpen(turn) ? `Waiting for ${assistant.name}…` : turn.answer || turn.error)));
   return items.length
     ? [element("ol", { className: "activity-list", ariaLabel: "Activity" }, ...items)]
     : [element("p", { className: "tab-empty" }, `Prompts and replies with ${assistant.name} show up here`)];
 }
 
+// The panel has regions, so a redraw touches only the parts that can change and never the text that the person edits.
+let detailsKey = "";
+
 function renderDetails(assistant) {
-  const body = { Profile: profileTab, Activity: activityTab }[detailsTab](assistant);
   const profile = document.getElementById("profile");
-  keepFocus(profile, () => profile.replaceChildren(tabBar(), ...body));
+  const key = `${detailsTab}|${assistant.id}`;
+  if (key !== detailsKey) {
+    detailsKey = key;
+    const region = (name) => element("div", { className: "region", dataset: { region: name } });
+    keepFocus(profile, () => profile.replaceChildren(region("tabs"), region("head"),
+      ...(detailsTab === "Profile" ? [profileEditor(assistant), region("more")] : [])));
+  }
+  const fill = (name, nodes) => {
+    const box = profile.querySelector(`[data-region="${name}"]`);
+    keepFocus(box, () => box.replaceChildren(...nodes));
+  };
+  fill("tabs", [tabBar()]);
+  if (detailsTab === "Activity") return fill("head", activityParts(assistant));
+  fill("head", headParts(assistant));
+  fill("more", moreParts(assistant));
 }
 
 // Teach wake name: the shown name is the wake word, so Crewdy hears it 5 times before it is saved.
@@ -1118,6 +1693,7 @@ const MENU_ICONS = {
   hide: "M3 3l18 18M10.6 6.1A9 9 0 0 1 21 12a13 13 0 0 1-2.2 2.9M6.6 6.6A13 13 0 0 0 3 12s3.5 6 9 6a8 8 0 0 0 4.2-1.2M9.9 9.9a3 3 0 0 0 4.2 4.2",
   show: "M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
   swap: "M7 7h13l-3-3M17 17H4l3 3",
+  export: "M12 4v11m0 0-4-4m4 4 4-4M5 19h14",
   trash: "M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12",
 };
 
@@ -1141,10 +1717,9 @@ function closeBotMenu() {
 function botMenu(event, assistant) {
   event.preventDefault();
   hideHoverCard();
-  const run = (action) => async () => { closeBotMenu(); await action(); };
   const call = (command, args) => () => invoke(command, { bot: assistant.id, ...args }).then(refresh).catch((error) => toast(String(error)));
   const onPage = (action) => async () => { await openPage(assistant.id); action(); };
-  const groups = [
+  showMenu(event.clientX, event.clientY, [
     [
       assistant.primary ? null : assistant.pinned
         ? ["unpin", "Unpin", call("set_pinned", { pinned: false })]
@@ -1169,12 +1744,44 @@ function botMenu(event, assistant) {
         ? ["swap", "Replace with Different Bot", () => choosePrimary(assistant)]
         : ["trash", "Delete", () => confirmDelete(assistant), "danger"],
     ],
-  ];
+  ]);
+}
+
+// The menu of the open chat, from the three-dot button beside Share.
+function chatMenu(button, assistant) {
+  const box = button.getBoundingClientRect();
+  const empty = !historyOf(assistant).length;
+  showMenu(box.right, box.bottom + 6, [
+    [["export", "Export Chat", () => exportChat(assistant), "", empty]],
+    [["trash", "Delete Chat…", () => confirmDeleteChat(assistant), "danger", empty]],
+  ], true);
+}
+
+async function exportChat(assistant) {
+  try { toast(`Chat saved to ${await invoke("export_chat", { bot: assistant.id })}`, TOAST_PATH_MS); } catch (error) { toast(String(error)); }
+}
+
+async function confirmDeleteChat(assistant) {
+  const yes = await confirmSheet(`Delete the chat with ${assistant.name}?`,
+    `Crewdy deletes every message of this chat from this computer. ${assistant.name} and the activity log stay. You cannot undo this.`, "Delete Chat");
+  if (!yes) return;
+  try {
+    await invoke("delete_chat", { bot: assistant.id });
+    toast("Chat deleted");
+    await refresh();
+  } catch (error) {
+    toast(String(error));
+  }
+}
+
+// Each item is [icon, label, action, class, disabled]. A line separates the groups. x is the left edge, or the right one.
+function showMenu(x, y, groups, fromRight = false) {
+  const run = (action) => async () => { closeBotMenu(); await action(); };
   const nodes = [];
   for (const group of groups.map((items) => items.filter(Boolean)).filter((items) => items.length)) {
     if (nodes.length) nodes.push(element("hr", { role: "separator" }));
-    for (const [iconName, label, action, tone] of group) {
-      const item = element("button", { type: "button", role: "menuitem", className: tone ?? "" }, menuIcon(iconName), label);
+    for (const [iconName, label, action, tone = "", disabled = false] of group) {
+      const item = element("button", { type: "button", role: "menuitem", className: tone, disabled }, menuIcon(iconName), label);
       item.addEventListener("click", run(action));
       nodes.push(item);
     }
@@ -1182,13 +1789,13 @@ function botMenu(event, assistant) {
   botMenuNode.replaceChildren(...nodes);
   botMenuNode.hidden = false;
   const box = botMenuNode.getBoundingClientRect();
-  botMenuNode.style.left = `${Math.min(event.clientX, innerWidth - box.width - 8)}px`;
-  botMenuNode.style.top = `${Math.max(8, Math.min(event.clientY, innerHeight - box.height - 8))}px`;
-  botMenuNode.querySelector("button").focus();
+  botMenuNode.style.left = `${Math.max(8, Math.min(fromRight ? x - box.width : x, innerWidth - box.width - 8))}px`;
+  botMenuNode.style.top = `${Math.max(8, Math.min(y, innerHeight - box.height - 8))}px`;
+  botMenuNode.querySelector("button:not(:disabled)")?.focus();
 }
 
 botMenuNode.addEventListener("keydown", (event) => {
-  const items = [...botMenuNode.querySelectorAll("button")];
+  const items = [...botMenuNode.querySelectorAll("button:not(:disabled)")];
   const index = items.indexOf(document.activeElement);
   if (event.key === "Escape") { event.stopPropagation(); closeBotMenu(); }
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -1232,14 +1839,26 @@ function choosePrimary(current) {
   });
 }
 
-async function refresh() {
+async function readView() {
   view = await invoke("view");
+  mergeLog();
+  for (const turns of Object.values(view.history)) for (const turn of turns) if (!isOpen(turn)) live.delete(turn.id);
   follow(view.page);
   // Draw again only on change, so hover and clicks are not lost every few seconds.
   const json = JSON.stringify(view);
   if (json === shown) return;
   shown = json;
   redraw();
+}
+
+// Events can come faster than the view loads. One read runs at a time, and one more waits, so the last read is always
+// newer than the last event.
+let reading = null;
+let readNext = null;
+
+function refresh() {
+  if (!reading) return (reading = readView().finally(() => { reading = null; }));
+  return (readNext ??= reading.catch(() => {}).then(() => { readNext = null; return refresh(); }));
 }
 
 function renderListenPill() {
@@ -1255,16 +1874,16 @@ function renderListenPill() {
 function redraw() {
   renderListenPill();
   if (setupSheet.open) renderSetup();
-  // A rename in progress keeps its text box until the person ends it.
-  if (document.querySelector(".rename-box")) return renderSidebar();
   const assistant = view.bots.find((a) => a.id === view.page);
   renderSidebar();
+  renderNeedsBar();
   // With no bot open, the page shows the welcome, and the details panel has nothing to show.
   document.body.classList.toggle("no-bot", !assistant);
   applyWidth("details");
   if (!assistant) return renderWelcome();
   renderChat(assistant);
-  renderDetails(assistant);
+  // A rename in progress keeps its text box until the person ends it.
+  if (!document.querySelector(".rename-box")) renderDetails(assistant);
 }
 
 // The wake word can change the page too, so the history follows each page change that refresh sees.
@@ -1528,11 +2147,13 @@ document.addEventListener("pointerdown", (event) => {
 });
 for (const kbd of document.querySelectorAll("kbd[data-mac]")) kbd.textContent = MAC ? kbd.dataset.mac : "";
 
-// Add Bot: a name, which is also the wake word, and a harness. Then Teach wake name opens for the new bot.
+// Add Bot: a name, which is also the wake word, and an agent. Then Teach wake name opens for the new bot.
 const add = {
   dialog: document.getElementById("add-bot"),
   name: document.getElementById("add-name"),
-  harness: document.getElementById("add-harness"),
+  agents: document.getElementById("add-agents"),
+  // The agent that the person picked, or null while Crewdy picks the first ready one.
+  picked: null,
   error: document.getElementById("add-error"),
   submit: document.getElementById("add-submit"),
 };
@@ -1546,7 +2167,9 @@ function addError(text) {
 function openAddBot() {
   if (!view || add.dialog.open) return;
   add.name.value = "";
-  add.harness.replaceChildren(...view.harnesses.map((harness) => element("option", { value: harness.id }, harness.name)));
+  add.picked = null;
+  drawAddAgents();
+  checkAgents();
   add.submit.disabled = false;
   addError("");
   const ideas = wakeIdeas(null);
@@ -1556,12 +2179,18 @@ function openAddBot() {
   add.name.focus();
 }
 
+const addAgent = () => add.picked ?? view.harnesses.find((harness) => harness.status === "ready")?.id ?? view.harnesses[0]?.id;
+
+function drawAddAgents() {
+  keepFocus(add.agents, () => add.agents.replaceChildren(agentList("add-agent", addAgent(), (id) => { add.picked = id; drawAddAgents(); })));
+}
+
 async function submitAddBot() {
   const name = add.name.value.trim();
   if (!name) return addError("Type a name for the bot");
   add.submit.disabled = true;
   try {
-    const id = await invoke("add_bot", { name, harness: add.harness.value });
+    const id = await invoke("add_bot", { name, harness: addAgent() });
     add.dialog.close();
     await openPage(id);
     const assistant = view.bots.find((a) => a.id === id);
@@ -1585,6 +2214,7 @@ function renderSetup() {
   const taught = view.bots.filter((a) => a.has_word && !a.name_problem).length;
   const words = view.bots.length > 0 && taught === view.bots.length;
   document.getElementById("setup-list").replaceChildren(
+    row("Agents", readyAgents().length > 0, `${readyAgents().map((harness) => harness.name).join(", ")} ready`, "None ready", "Install an agent, or sign in to it. Add Bot shows how."),
     row("Speech models", view.models, "Installed", "Not installed", "Run ./scripts/fetch-models.sh, then open Crewdy again."),
     row("Voice print", view.voice, "Ready", "Not made", "Teach a wake name. Crewdy makes the voice print from the takes."),
     row("Wake names", words, "Taught", view.bots.length ? `${taught} of ${view.bots.length} taught` : "No bots yet", "Teach the wake name of each bot."));
@@ -1597,7 +2227,7 @@ function openSetup() {
 }
 
 // Settings, in the sections that the Claude, Codex, and Grok desktop apps use and that apply to Crewdy.
-const SECTIONS = ["General", "Appearance", "Voice", "Listening", "Privacy"];
+const SECTIONS = ["General", "Appearance", "Voice", "Listening", "Rules", "Activity log", "Privacy"];
 const settingsSheet = { dialog: document.getElementById("settings"), section: "General", values: null };
 
 function toggle(label, key, hint = "") {
@@ -1655,24 +2285,108 @@ const SECTION_BODY = {
     toggle("Listen for wake names", "listening", "Off: Crewdy does not use the microphone."),
     toggle("Play the wake sound", "wake_sound", "A short tone when Crewdy hears a wake name."),
   ],
+  Rules: () => rulesSection(),
+  "Activity log": () => logSection(),
   Privacy: () => [
-    element("p", { className: "muted" }, "Crewdy listens on this computer. Only the text of a prompt goes to the harness of your bot."),
-    setting("Activity", clearButton(), "The prompts and replies that Crewdy keeps since it started."),
+    setting("Your words", "", "Crewdy listens on this computer. Only the text of a prompt goes to the agent of your bot, and to the company that runs that agent."),
+    setting("Keep chats", daysPopup("Keep chats", "history_days", [0, 30, 90, 365]), "Crewdy deletes older messages by itself."),
+    setting("Chats", clearButton(), "All messages with all bots. The activity log stays."),
     setting("Privacy policy", action("Open", () => invoke("open_link", { name: "privacy" }))),
   ],
 };
 
+const DAY_NAMES = { 0: "Forever" };
+
+function daysPopup(label, key, choices) {
+  const now = settingsSheet.values[key];
+  const days = choices.includes(now) ? choices : [...choices, now].sort((a, b) => a - b);
+  return popup(label, days.map((value) => [String(value), DAY_NAMES[value] ?? `${value} days`]), String(now), (value) => saveSettings({ [key]: Number(value) }));
+}
+
+const nameOf = (id) => view.bots.find((bot) => bot.id === id)?.name ?? "Deleted bot";
+
+function rulesSection() {
+  const list = settingsSheet.rules;
+  if (!list) return [element("p", { className: "setting muted" }, "Loading…")];
+  if (!list.length) return [element("p", { className: "setting muted" }, "No rules yet. When a bot asks and you click Always allow, the rule shows here.")];
+  const bots = [...new Set(list.map((rule) => rule.bot))];
+  return bots.map((bot) => element("div", { className: "rules-of" }, element("p", { className: "rules-name" }, nameOf(bot)),
+    ...list.filter((rule) => rule.bot === bot).map(ruleRow)));
+}
+
+// The activity log: newest first, one page at a time.
+const audit = { bot: "", tool: "", rows: null, more: false, tools: new Set() };
+const WHO = { you: "You", rule: "A rule", sandbox: "The sandbox", "agent review": "The agent", "read tool": "Only reads", "no answer": "No answer" };
+const upperFirst = (text) => text.slice(0, 1).toUpperCase() + text.slice(1);
+const auditTime = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+async function loadAudit(more) {
+  const { bot, tool } = audit;
+  const before = more ? audit.rows.at(-1).id : null;
+  try {
+    const page = await invoke("audit_page", { bot: bot || null, tool: tool || null, before });
+    // The person changed a filter while this page loaded.
+    if (bot !== audit.bot || tool !== audit.tool) return;
+    for (const line of page) audit.tools.add(line.tool);
+    audit.rows = more ? [...audit.rows, ...page] : page;
+    audit.more = page.length === PAGE_SIZE;
+  } catch (error) {
+    settingsStatus(String(error), "no");
+  }
+  if (settingsSheet.section === "Activity log") renderSettings();
+}
+
+function logTable() {
+  if (!audit.rows) return element("p", { className: "log-empty muted" }, "Loading…");
+  if (!audit.rows.length) return element("p", { className: "log-empty muted" }, audit.bot || audit.tool ? "Nothing matches these filters" : "Each action of your bots shows here");
+  const cell = (text, className = "") => element("td", { className, title: text }, text);
+  const table = element("table", { className: "log" },
+    element("thead", {}, element("tr", {}, ...["Time", "Bot", "Tool", "What", "Result", "Who"].map((name) => element("th", { scope: "col" }, name)))),
+    element("tbody", {}, ...audit.rows.map((line) => element("tr", {},
+      cell(auditTime.format(new Date(line.time * 1000))), cell(nameOf(line.bot)), cell(line.tool), cell(line.input, "what"),
+      cell(upperFirst(firstLine(line.result)), line.result.startsWith("failed") || line.result.startsWith("refused") ? "no" : ""), cell(WHO[line.who] ?? line.who)))));
+  return element("div", { className: "log-scroll", tabIndex: 0, role: "region", ariaLabel: "Activity log", dataset: { key: "log-scroll" } }, table);
+}
+
+function logSection() {
+  const filter = (key) => (value) => { audit[key] = value; audit.rows = null; renderSettings(); loadAudit(false); };
+  const scroll = document.querySelector(".log-scroll")?.scrollTop ?? 0;
+  const table = logTable();
+  requestAnimationFrame(() => { table.scrollTop = scroll; });
+  const more = action("Load more", () => loadAudit(true));
+  more.hidden = !audit.more;
+  return [
+    element("div", { className: "log-tools" },
+      popup("Bot", [["", "All bots"], ...view.bots.map((bot) => [bot.id, bot.name])], audit.bot, filter("bot")),
+      popup("Tool", [["", "All tools"], ...[...audit.tools].sort().map((tool) => [tool, tool])], audit.tool, filter("tool")),
+      element("span", { className: "grow" }), more,
+      action("Export CSV", async () => {
+        try { settingsStatus(`Saved to ${await invoke("export_audit", {})}`, "ok"); } catch (error) { settingsStatus(String(error), "no"); }
+      })),
+    table,
+    setting("Keep the log", daysPopup("Keep the log", "audit_days", [30, 90, 180, 365]), "Crewdy writes this log, not the bots. No row can change."),
+  ];
+}
+
+// The data that a section reads when it opens.
+async function loadSection() {
+  if (settingsSheet.section === "Activity log") return loadAudit(false);
+  if (settingsSheet.section !== "Rules") return;
+  try { settingsSheet.rules = await invoke("list_rules", { bot: null }); } catch (error) { return settingsStatus(String(error), "no"); }
+  renderSettings();
+}
+
 // You cannot undo a clear, so the first click only asks, as a macOS destructive button does.
 function clearButton() {
-  const button = action("Clear Activity", async () => {
+  const button = action("Clear All Chats", async () => {
     if (!button.classList.contains("confirm")) {
       button.classList.add("confirm");
       button.textContent = "Click Again to Clear";
-      settingsStatus("This clears the activity of all bots. You cannot undo this.", "no");
+      settingsStatus("This deletes the chats of all bots. You cannot undo this.", "no");
       return;
     }
     await invoke("clear_history");
-    settingsStatus("Activity cleared", "ok");
+    settingsStatus("Chats cleared", "ok");
     await refresh();
     renderSettings();
   });
@@ -1682,12 +2396,13 @@ function clearButton() {
 function renderSettings() {
   const nav = SECTIONS.map((name) => {
     const tab = element("button", { type: "button", role: "tab", ariaSelected: String(name === settingsSheet.section) }, name);
-    tab.addEventListener("click", () => { settingsSheet.section = name; settingsStatus(""); renderSettings(); });
+    tab.addEventListener("click", () => { settingsSheet.section = name; settingsStatus(""); renderSettings(); loadSection(); });
     return tab;
   });
   document.getElementById("settings-nav").replaceChildren(...nav);
   document.getElementById("settings-title").textContent = settingsSheet.section;
-  document.getElementById("settings-body").replaceChildren(...SECTION_BODY[settingsSheet.section]());
+  const body = document.getElementById("settings-body");
+  keepFocus(body, () => body.replaceChildren(...SECTION_BODY[settingsSheet.section]()));
 }
 
 async function saveSettings(change) {
@@ -1707,6 +2422,7 @@ async function openSettings(section) {
   if (section) settingsSheet.section = section;
   settingsStatus("");
   renderSettings();
+  loadSection();
   if (!settingsSheet.dialog.open) settingsSheet.dialog.showModal();
 }
 
@@ -1854,7 +2570,7 @@ document.addEventListener("contextmenu", (event) => {
 });
 
 // The palette: one box to open any bot or run any command, as ⌘K does in Claude, Codex, and T3 Code.
-const palette = { dialog: document.getElementById("palette"), input: document.getElementById("palette-input"), list: document.getElementById("palette-list"), items: [], active: 0 };
+const palette = { dialog: document.getElementById("palette"), input: document.getElementById("palette-input"), list: document.getElementById("palette-list"), items: [], hits: [], active: 0 };
 const PALETTE_COMMANDS = [
   ["Add a bot", "add-bot"], ["Settings", "settings"], ["Keyboard shortcuts", "shortcuts"],
   ["Pause or resume listening", "toggle-listening"], ["Copy last reply", "copy-reply"], ["Share this chat", "share"],
@@ -1885,12 +2601,37 @@ function paletteEntries() {
   return [...bots, ...commands];
 }
 
+// Messages of any chat that hold the typed text. They come a moment later, under the bots and commands.
+const MESSAGE_SEARCH_MS = 200;
+const MESSAGE_SEARCH_MIN = 2;
+
+function searchMessages() {
+  clearTimeout(palette.timer);
+  const text = palette.input.value.trim();
+  palette.hits = [];
+  if (palette.mode || text.length < MESSAGE_SEARCH_MIN) return;
+  palette.timer = setTimeout(async () => {
+    const hits = await invoke("search_history", { text }).catch(() => []);
+    // An answer for an older text is of no use.
+    if (!palette.dialog.open || palette.input.value.trim() !== text) return;
+    palette.hits = hits;
+    renderPalette();
+  }, MESSAGE_SEARCH_MS);
+}
+
+function messageEntry(hit) {
+  const assistant = view.bots.find((a) => a.id === hit.bot);
+  return { group: "Messages", label: hit.line, hint: `${assistant?.name ?? "Deleted bot"} · ${age(hit.time)}`,
+    lead: assistant ? avatar(assistant, "small") : null, run: () => openMessage(hit.chat, hit.id) };
+}
+
 function renderPalette() {
   const query = palette.input.value.trim().toLowerCase();
   palette.items = paletteEntries()
     .map((entry, order) => ({ ...entry, score: paletteScore(entry.label, query), order }))
     .filter((entry) => entry.score > 0)
-    .sort((a, b) => b.score - a.score || a.order - b.order);
+    .sort((a, b) => b.score - a.score || a.order - b.order)
+    .concat(palette.hits.map(messageEntry));
   palette.active = Math.min(palette.active, Math.max(0, palette.items.length - 1));
   palette.list.replaceChildren(...(palette.items.length ? palette.items.flatMap((entry, index) => {
     const row = element("li", { id: `palette-${index}`, role: "option", ariaSelected: String(index === palette.active) },
@@ -1898,10 +2639,10 @@ function renderPalette() {
       entry.hint ? element("span", { className: "hint" }, entry.hint) : "");
     row.addEventListener("mousemove", () => { if (palette.active !== index) { palette.active = index; renderPalette(); } });
     row.addEventListener("click", () => runPalette(index));
-    // Group labels only on the full list: a search sorts by match, so groups would mix.
-    const head = !query && entry.group && entry.group !== palette.items[index - 1]?.group;
+    // A search sorts bots and commands by match, so their groups would mix. Messages always come last.
+    const head = (!query || entry.group === "Messages") && entry.group && entry.group !== palette.items[index - 1]?.group;
     return head ? [element("li", { className: "palette-group", role: "presentation" }, entry.group), row] : [row];
-  }) : [element("li", { className: "palette-empty" }, "No bot or command matches")]));
+  }) : [element("li", { className: "palette-empty" }, "No bot, command, or message matches")]));
   palette.input.setAttribute("aria-activedescendant", palette.items.length ? `palette-${palette.active}` : "");
   document.getElementById(`palette-${palette.active}`)?.scrollIntoView({ block: "nearest" });
 }
@@ -1909,9 +2650,10 @@ function renderPalette() {
 function openPalette(mode = null) {
   if (!view || palette.dialog.open) return;
   palette.mode = mode?.entries ? mode : null;
-  palette.input.placeholder = palette.mode?.placeholder ?? "Go to a bot or run a command";
+  palette.input.placeholder = palette.mode?.placeholder ?? "Find a bot, a command, or a message";
   palette.input.value = "";
   palette.active = 0;
+  searchMessages();
   renderPalette();
   palette.dialog.showModal();
   palette.input.focus();
@@ -1924,7 +2666,7 @@ function runPalette(index) {
   entry.run();
 }
 
-palette.input.addEventListener("input", () => { palette.active = 0; renderPalette(); });
+palette.input.addEventListener("input", () => { palette.active = 0; searchMessages(); renderPalette(); });
 palette.input.addEventListener("keydown", (event) => {
   const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
   if (step && palette.items.length) {
@@ -1962,6 +2704,10 @@ promptBox().addEventListener("keydown", (event) => {
 document.getElementById("side-search").addEventListener("click", () => openPalette());
 document.getElementById("side-add").addEventListener("click", () => openAddBot());
 
+document.getElementById("chat-menu").addEventListener("click", (event) => { const a = currentAssistant(); if (a) chatMenu(event.currentTarget, a); });
+
+listen("stream", ({ payload }) => showStream(payload));
+listen("notice", ({ payload }) => showNotice(payload));
 listen("menu", (event) => COMMANDS[event.payload]?.());
 if (zoom !== 1) setZoom(zoom);
 listen("changed", refresh);
