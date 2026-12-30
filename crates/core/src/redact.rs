@@ -56,6 +56,14 @@ fn names_a_secret(before: &str) -> bool {
     (has_sign || flag) && NAMES.iter().any(|secret| name.ends_with(secret))
 }
 
+/// True when a word looks like a secret and not like a word of a sentence, as in "Password: must be long".
+fn looks_secret(word: &str) -> bool {
+    word.len() >= 4 && (word.len() >= 20 || word.chars().any(|c| c.is_ascii_digit() || "_+/=~".contains(c)) || {
+        let small = word.chars().skip(1).filter(char::is_ascii_uppercase).count();
+        small > 0 && word.chars().any(|c| c.is_ascii_lowercase())
+    })
+}
+
 /// The same text with each secret replaced by dots.
 pub fn redact(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -83,7 +91,7 @@ pub fn redact(text: &str) -> String {
         // `KEY=value` is one word here, so the name and the value split at the first sign.
         match word.split_once('=').filter(|(name, value)| !value.is_empty() && names_a_secret(&format!("{name}="))) {
             Some((name, _)) => out.push_str(&format!("{name}={MASK}")),
-            None if bearer || is_known_key(word) || (word.len() >= 4 && names_a_secret(&out)) => out.push_str(MASK),
+            None if bearer || is_known_key(word) || (names_a_secret(&out) && (looks_secret(word) || (word.len() >= 4 && out.ends_with(['"', '\'', '='])))) => out.push_str(MASK),
             None => match word.split_once('=').filter(|(_, value)| is_known_key(value)) {
                 Some((name, _)) => out.push_str(&format!("{name}={MASK}")),
                 None => out.push_str(word),
@@ -112,6 +120,7 @@ mod tests {
             r#"{"password": "hunter2"}"#.into(),
             r#"{\"client_secret\":\"hunter2\"}"#.into(),
             "mysql --password hunter2 -u me".into(),
+            "password: hunter2".into(),
             format!("URL=https://x.example KEY={key}"),
         ] {
             let clean = redact(&text);
@@ -128,6 +137,8 @@ mod tests {
             "The secret of a good crew is trust.",
             "Read src/token.rs and ask-me-later, then say naïve façade ✅",
             "tokens: 12",
+            "Password: must be at least ten characters.",
+            "The secret: practice. And the next token: comma",
             "a=b c = d",
         ] {
             assert_eq!(redact(text), text);

@@ -1,16 +1,19 @@
 //! Codex through `codex app-server`, which talks JSON lines over stdio.
 //!
-//! Crewdy starts each session with the policy "untrusted" and the workspace sandbox. So Codex asks Crewdy before each
+//! Crewdy starts each session with the policy "untrusted" and its own sandbox settings. So Codex asks Crewdy before each
 //! command, and a command that Crewdy lets through still runs in the sandbox: it writes only in the bot's folder and
-//! has no network. A request to leave the sandbox goes to the person.
+//! the temp folder, has no network, and cannot read the places that hold keys. A request to leave the sandbox goes to
+//! the person.
 
 use super::process::{self, Agent, Stop};
 use super::{Decision, Halt, Harness, Listen, MISSING, READY, SIGNED_OUT, Turn, Update, detail, info};
 use crate::approvals::{Ask, EDIT, SHELL};
 use crate::gateway::{Access, NAME};
+use crate::shell::{self, is_inside};
 use crewdy_protocol::{Harness as HarnessInfo, Tokens};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
+use std::path::Path;
 
 const PROGRAM: &str = "codex";
 /// Parts of Codex that could act outside Crewdy's approvals, or that belong to the person's own setup.
@@ -27,30 +30,26 @@ const CONFIG: u64 = 2;
 const THREAD: u64 = 3;
 const TURN: u64 = 4;
 
+/// The name of the sandbox settings that Crewdy gives to Codex.
+const PROFILE: &str = "crewdy";
+/// Places in the home folder that hold keys, passwords, and tokens.
+const SECRET_PLACES: [&str; 17] = [
+    ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker", ".config/gcloud", ".config/gh", ".netrc", ".npmrc", ".pypirc",
+    ".pgpass", ".git-credentials", ".codex/auth.json", ".zsh_history", ".bash_history", "Library/Keychains",
+];
+
 pub struct Codex;
 
-/// Codex wraps a command as `/bin/zsh -lc '…'`. The card shows the inner command.
-fn unwrap_shell(command: &str) -> String {
-    let Some((shell, inner)) = command.split_once(" -lc ").or_else(|| command.split_once(" -c ")) else {
-        return command.into();
+/// The tool call of an item. None for an item that is not a tool.
+fn tool(item: &Value) -> Option<Ask> {
+    let ask = |tool: &str, input: String| Ask {
+        call: item["id"].as_str().unwrap_or_default().into(),
+        tool: tool.into(),
+        input,
+        ..Ask::default()
     };
-    if !["sh", "bash", "zsh"].contains(&shell.rsplit('/').next().unwrap_or_default()) {
-        return command.into();
-    }
-    let inner = inner.trim();
-    if let Some(text) = inner.strip_prefix('\'').and_then(|text| text.strip_suffix('\'')) {
-        return text.replace("'\\''", "'").replace("'\"'\"'", "'");
-    }
-    if let Some(text) = inner.strip_prefix('"').and_then(|text| text.strip_suffix('"')) {
-        return ["\\\"", "\\$", "\\`", "\\\\"].iter().fold(text.to_string(), |text, escaped| text.replace(escaped, &escaped[1..]));
-    }
-    inner.into()
-}
-
-/// The name, the input, and whether it deletes a file. None for an item that is not a tool.
-fn tool(item: &Value) -> Option<(String, String, bool)> {
     Some(match item["type"].as_str()? {
-        "commandExecution" => (SHELL.into(), unwrap_shell(item["command"].as_str().unwrap_or_default()), false),
+        "commandExecution" => ask(SHELL, shell::unwrap(item["command"].as_str().unwrap_or_default())),
         "fileChange" => {
             let changes = item["changes"].as_array().cloned().unwrap_or_default();
             let deletes = changes.iter().any(|change| change["kind"]["type"] == "delete");
@@ -58,10 +57,11 @@ fn tool(item: &Value) -> Option<(String, String, bool)> {
                 let kind = change["kind"]["type"].as_str().unwrap_or("change");
                 format!("{kind} {}\n{}", change["path"].as_str().unwrap_or_default(), change["diff"].as_str().unwrap_or_default())
             });
-            (EDIT.into(), lines.collect::<Vec<_>>().join("\n"), deletes)
+            let paths = changes.iter().filter_map(|change| change["path"].as_str().map(Into::into)).collect();
+            Ask { deletes, paths, ..ask(EDIT, lines.collect::<Vec<_>>().join("\n")) }
         }
-        "webSearch" => ("Web search".into(), item["query"].as_str().unwrap_or_default().into(), false),
-        "mcpToolCall" | "dynamicToolCall" => (item["tool"].as_str()?.into(), detail(&item["arguments"]), false),
+        "webSearch" => ask("Web search", item["query"].as_str().unwrap_or_default().into()),
+        "mcpToolCall" | "dynamicToolCall" => ask(item["tool"].as_str()?, detail(&item["arguments"])),
         _ => return None,
     })
 }
@@ -95,7 +95,7 @@ fn halt(error: &str) -> Halt {
 #[derive(Default)]
 struct Reader {
     /// The tools of this turn, because an approval request for a file change has only the ID.
-    tools: HashMap<String, (String, String, bool)>,
+    tools: HashMap<String, Ask>,
     open: usize,
 }
 
@@ -103,27 +103,26 @@ impl Reader {
     /// Reads one notification. True when the turn is done.
     fn read(&mut self, method: &str, params: &Value, listen: &dyn Listen) -> Result<bool, Halt> {
         let item = &params["item"];
-        let id = || item["id"].as_str().unwrap_or_default().to_string();
         match method {
             "item/started" if item["type"] == "agentMessage" => listen.update(Update::Break),
             "item/agentMessage/delta" => listen.update(Update::Text(params["delta"].as_str().unwrap_or_default().into())),
             "item/started" => {
                 if let Some(tool) = tool(item) {
                     self.open += 1;
-                    listen.update(Update::Tool { id: id(), name: tool.0.clone(), input: tool.1.clone() });
-                    self.tools.insert(id(), tool);
+                    listen.update(Update::Tool { id: tool.call.clone(), name: tool.tool.clone(), input: tool.input.clone() });
+                    self.tools.insert(tool.call.clone(), tool);
                 }
             }
             "item/completed" => {
                 if let Some(tool) = tool(item) {
                     // Some items come only when they are complete.
-                    if self.tools.insert(id(), tool.clone()).is_none() {
+                    if self.tools.insert(tool.call.clone(), tool.clone()).is_none() {
                         self.open += 1;
                     }
-                    listen.update(Update::Tool { id: id(), name: tool.0, input: tool.1 });
+                    listen.update(Update::Tool { id: tool.call.clone(), name: tool.tool, input: tool.input });
                     self.open = self.open.saturating_sub(1);
                     let failed = ["failed", "declined"].contains(&item["status"].as_str().unwrap_or_default());
-                    listen.update(Update::ToolEnd { id: id(), output: output(item), ok: !failed });
+                    listen.update(Update::ToolEnd { id: tool.call, output: output(item), ok: !failed });
                 }
             }
             "thread/tokenUsage/updated" => {
@@ -146,33 +145,57 @@ impl Reader {
     }
 
     /// The answer to a request from Codex. Crewdy grants no lasting permission and answers no form.
-    fn answer(&self, method: &str, params: &Value, listen: &dyn Listen) -> Value {
+    fn answer(&self, method: &str, params: &Value, folder: &Path, listen: &dyn Listen) -> Value {
         let call = params["itemId"].as_str().unwrap_or_default();
         let known = self.tools.get(call).cloned();
-        // A reason, a second request for the same command, or a network request means that it leaves the sandbox.
-        let flagged = ["reason", "approvalId", "networkApprovalContext", "grantRoot"].iter().any(|field| !params[*field].is_null());
-        let (tool, input, deletes) = match method {
+        let unknown = |tool: &str| Ask { call: call.into(), tool: tool.into(), input: "Unknown".into(), deletes: true, ..Ask::default() };
+        let mut ask = match method {
             "item/commandExecution/requestApproval" => {
-                let command = params["command"].as_str().map(unwrap_shell).or(known.map(|tool| tool.1)).unwrap_or_default();
-                let host = params["networkApprovalContext"]["host"].as_str().map(|host| format!("\n(connects to {host})"));
-                (SHELL.to_string(), command + &host.unwrap_or_default(), false)
+                let mut ask = known.unwrap_or_else(|| unknown(SHELL));
+                if let Some(command) = params["command"].as_str().filter(|command| !command.trim().is_empty()) {
+                    (ask.input, ask.deletes) = (shell::unwrap(command), false);
+                } else if ask.input.trim().is_empty() {
+                    ask = unknown(SHELL);
+                }
+                ask
             }
-            "item/fileChange/requestApproval" => known.unwrap_or_else(|| (EDIT.into(), "Unknown files".into(), true)),
+            "item/fileChange/requestApproval" => known.unwrap_or_else(|| unknown(EDIT)),
             "item/permissions/requestApproval" => return json!({"permissions": {}, "scope": "turn"}),
             "mcpServer/elicitation/request" => return json!({"action": "decline", "content": null, "_meta": null}),
             _ => return json!({"decision": "decline"}),
         };
-        let decision = listen.ask(Ask { call: call.into(), tool, input, flagged, deletes, own: false });
-        json!({"decision": if decision == Decision::Refuse { "decline" } else { "accept" }})
+        // A reason, a second request for the same command, or a network request means that it leaves the sandbox.
+        ask.flagged = ["reason", "approvalId", "networkApprovalContext", "grantRoot"].iter().any(|field| !params[*field].is_null())
+            || !ask.paths.iter().all(|path| is_inside(path, folder));
+        if let Some(host) = params["networkApprovalContext"]["host"].as_str() {
+            ask.input += &format!("\n(connects to {host})");
+        }
+        if let Some(place) = params["cwd"].as_str().filter(|place| !is_inside(place, folder)) {
+            ask.input += &format!("\n(in the folder {place})");
+            ask.flagged = true;
+        }
+        json!({"decision": if listen.ask(ask) == Decision::Refuse { "decline" } else { "accept" }})
     }
 }
 
+/// The sandbox of a bot. It hides the places that hold keys also from a script that the person allowed. The `sandbox`
+/// field of a session must stay out, because Codex then drops these settings and takes the person's own.
+fn permissions(data: &Path) -> Value {
+    let mut files: Map<String, Value> = SECRET_PLACES.iter().map(|place| (format!("~/{place}"), json!("deny"))).collect();
+    for file in ["state.json", "crewdy.db", "crewdy.db-wal", "settings.json"] {
+        files.insert(data.join(file).display().to_string(), json!("deny"));
+    }
+    files.insert(":workspace_roots".into(), json!({".": "write"}));
+    json!({"extends": ":workspace", "filesystem": files, "network": {"enabled": false}})
+}
+
 /// The settings of a bot's session: the person's own servers, skills, and project files stay out.
-fn thread_config(config: &Value, gateway: Option<&Access>) -> Value {
+fn thread_config(config: &Value, data: &Path, gateway: Option<&Access>) -> Value {
     let mut settings = Map::new();
     settings.insert("project_doc_max_bytes".into(), json!(0));
     settings.insert("skills".into(), json!({"include_instructions": false}));
-    settings.insert("sandbox_workspace_write".into(), json!({"network_access": false, "writable_roots": []}));
+    settings.insert("default_permissions".into(), json!(PROFILE));
+    settings.insert("permissions".into(), json!({PROFILE: permissions(data)}));
     for name in config["mcp_servers"].as_object().into_iter().flatten().map(|(name, _)| name) {
         settings.insert(format!("mcp_servers.{name}.enabled"), json!(false));
     }
@@ -233,7 +256,7 @@ impl Harness for Codex {
             let params = &message["params"];
             if let Some(method) = message["method"].as_str() {
                 if message.get("id").is_some() {
-                    agent.send(&json!({"id": message["id"], "result": reader.answer(method, params, listen)}))?;
+                    agent.send(&json!({"id": message["id"], "result": reader.answer(method, params, turn.folder, listen)}))?;
                 } else if reader.read(method, params, listen)? {
                     agent.finish();
                     return Ok(());
@@ -254,7 +277,7 @@ impl Harness for Codex {
                 Some(CONFIG) => {
                     let mut params = json!({
                         "cwd": turn.folder, "approvalPolicy": "untrusted", "approvalsReviewer": "user",
-                        "sandbox": "workspace-write", "config": thread_config(&result["config"], turn.gateway),
+                        "config": thread_config(&result["config"], &crate::data_dir(), turn.gateway),
                         "developerInstructions": format!("{}{OWN_RULES}", turn.instructions),
                     });
                     let method = match turn.session {
@@ -267,6 +290,9 @@ impl Harness for Codex {
                     agent.send(&json!({"id": THREAD, "method": method, "params": params}))?;
                 }
                 Some(THREAD) => {
+                    if result["activePermissionProfile"]["id"] != PROFILE || result["sandbox"]["networkAccess"] != false {
+                        return Err(Halt::Failed("This version of Codex does not take the sandbox settings of Crewdy. Update Codex.".into()));
+                    }
                     let id = result["thread"]["id"].as_str().ok_or("Codex started no session")?;
                     listen.update(Update::Session(id.into()));
                     listen.update(Update::Model(result["model"].as_str().unwrap_or_default().into()));
@@ -285,24 +311,19 @@ mod tests {
     use crate::harness::tests::Log;
 
     #[test]
-    fn the_card_shows_the_command_without_its_shell() {
-        assert_eq!(unwrap_shell("/bin/zsh -lc 'echo hi'"), "echo hi");
-        assert_eq!(unwrap_shell("/bin/bash -lc \"echo \\\"a\\\" \\$HOME\""), "echo \"a\" $HOME");
-        assert_eq!(unwrap_shell("/bin/zsh -lc 'echo '\\''x'\\'''"), "echo 'x'");
-        assert_eq!(unwrap_shell("grep -c a b"), "grep -c a b");
-    }
-
-    #[test]
     fn a_command_reads_as_a_tool_and_asks() {
         let log = Log::new(Decision::Pass);
         let mut reader = Reader::default();
         let item = json!({"type": "commandExecution", "id": "c1", "command": "/bin/zsh -lc 'ls'", "status": "inProgress"});
         reader.read("item/started", &json!({"item": item}), &log).unwrap();
         let ask = json!({"itemId": "c1", "command": "/bin/zsh -lc 'ls'", "reason": null});
-        assert_eq!(reader.answer("item/commandExecution/requestApproval", &ask, &log), json!({"decision": "accept"}));
+        assert_eq!(reader.answer("item/commandExecution/requestApproval", &ask, Path::new("/tmp"), &log), json!({"decision": "accept"}));
         let leave = json!({"itemId": "c1", "command": "/bin/zsh -lc 'ls'", "reason": "needs network"});
-        reader.answer("item/commandExecution/requestApproval", &leave, &log);
+        reader.answer("item/commandExecution/requestApproval", &leave, Path::new("/tmp"), &log);
         let asks = log.asks();
+        let empty = json!({"itemId": "none", "command": null});
+        reader.answer("item/commandExecution/requestApproval", &empty, Path::new("/tmp"), &log);
+        assert!(log.asks()[2].deletes);
         assert_eq!((asks[0].tool.as_str(), asks[0].input.as_str(), asks[0].flagged, asks[1].flagged), (SHELL, "ls", false, true));
         let done = json!({"type": "commandExecution", "id": "c1", "command": "ls", "status": "failed", "aggregatedOutput": "no"});
         reader.read("item/completed", &json!({"item": done}), &log).unwrap();
@@ -316,18 +337,20 @@ mod tests {
         let mut reader = Reader::default();
         let item = json!({"type": "fileChange", "id": "f1", "changes": [{"path": "a.md", "kind": {"type": "delete"}, "diff": "-a"}]});
         reader.read("item/started", &json!({"item": item}), &log).unwrap();
-        assert_eq!(reader.answer("item/fileChange/requestApproval", &json!({"itemId": "f1"}), &log), json!({"decision": "decline"}));
+        assert_eq!(reader.answer("item/fileChange/requestApproval", &json!({"itemId": "f1"}), Path::new("/tmp"), &log), json!({"decision": "decline"}));
         assert!(log.asks()[0].deletes);
-        assert_eq!(reader.answer("other", &json!({}), &log), json!({"decision": "decline"}));
-        assert_eq!(reader.answer("item/permissions/requestApproval", &json!({}), &log)["permissions"], json!({}));
+        assert_eq!(reader.answer("other", &json!({}), Path::new("/tmp"), &log), json!({"decision": "decline"}));
+        assert_eq!(reader.answer("item/permissions/requestApproval", &json!({}), Path::new("/tmp"), &log)["permissions"], json!({}));
     }
 
     #[test]
     fn the_session_turns_off_each_server_of_the_person() {
-        let config = thread_config(&json!({"mcp_servers": {"blender": {}, "pencil": {}}}), None);
+        let config = thread_config(&json!({"mcp_servers": {"blender": {}, "pencil": {}}}), Path::new("/data"), None);
         assert_eq!(config["mcp_servers.blender.enabled"], false);
         assert_eq!(config["mcp_servers.pencil.enabled"], false);
-        assert_eq!(config["sandbox_workspace_write"]["network_access"], false);
+        let profile = &config["permissions"][PROFILE];
+        assert_eq!((&profile["network"]["enabled"], &profile["filesystem"]["~/.ssh"]), (&json!(false), &json!("deny")));
+        assert_eq!(profile["filesystem"]["/data/crewdy.db"], "deny");
     }
 
     #[test]

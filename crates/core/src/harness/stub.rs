@@ -48,7 +48,14 @@ impl Harness for Stub {
         match prompt.split_once(' ').unwrap_or((prompt, "")) {
             ("run", command) => {
                 listen.update(Update::Tool { id: "call-1".into(), name: SHELL.into(), input: command.into() });
-                let ask = Ask { call: "call-1".into(), tool: SHELL.into(), input: command.into(), flagged: true, ..Ask::default() };
+                let ask = Ask {
+                    call: "call-1".into(),
+                    tool: SHELL.into(),
+                    input: command.into(),
+                    flagged: true,
+                    reviewed: true,
+                    ..Ask::default()
+                };
                 let ran = listen.ask(ask) != Decision::Refuse;
                 stop.check()?;
                 let output = if ran { "ok" } else { "refused" };

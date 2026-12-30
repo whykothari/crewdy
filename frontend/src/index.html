@@ -71,6 +71,7 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14m0 0-6-6m6 6 6-6"/></svg>
       </button>
       <div id="retry" class="retry-bar" role="group" aria-label="Last prompt" hidden></div>
+      <div id="interview" class="retry-bar" role="group" aria-label="First questions" hidden></div>
       <form id="composer" class="composer">
         <div id="attachments" class="attachments" hidden></div>
         <div class="composer-row">
@@ -128,6 +129,21 @@
       <div class="buttons">
         <button id="add-cancel" type="button" class="push">Cancel</button>
         <button id="add-submit" type="submit" class="push default">Add</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="routine" class="sheet" aria-labelledby="routine-title">
+    <form id="routine-form" method="dialog" novalidate>
+      <h2 id="routine-title"></h2>
+      <label class="field"><span>Name</span><input id="routine-name" type="text" maxlength="60" autocomplete="off" placeholder="For example, Morning plan"></label>
+      <label class="field"><span>Instruction</span><textarea id="routine-instruction" rows="4" maxlength="5000" placeholder="For example, Read my calendar and tell me what needs me today"></textarea></label>
+      <div class="field"><span>When</span><div id="routine-when" class="when"></div></div>
+      <p id="routine-text" class="when-text" role="status"></p>
+      <p class="muted">Routines run only while this computer is awake and Crewdy is open.</p>
+      <p id="routine-error" class="field-error" role="alert" hidden></p>
+      <div class="buttons">
+        <button id="routine-cancel" type="button" class="push">Cancel</button>
+        <button type="submit" class="push default">Save</button>
       </div>
     </form>
   </dialog>
