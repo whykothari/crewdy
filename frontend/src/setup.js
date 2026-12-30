@@ -278,7 +278,7 @@ function usageCard(harness) {
     if (["signed_out", "missing"].includes(status)) {
       return [element("p", { className: "problem" }, icon("alert"), element("span", {}, `${AGENT_STATUS[status][0]}, so there are no numbers.${problem ? ` ${problem}` : ""}`)), element("p", { className: "muted" }, fix)];
     }
-    if (!found) return [element("p", { className: "muted" }, usage.running || status === "unknown" ? "Checking…" : "Not reported")];
+    if (!found) return [element("p", { className: "muted" }, usage.running || status === "unknown" ? "Checking…" : "Not checked")];
     if (found.problem) return [element("p", { className: "problem" }, icon("alert"), element("span", {}, found.problem))];
     if (!found.limits.length) return [element("p", {}, "Not reported"), element("p", { className: "muted" }, `${name} gives no numbers for this plan.`)];
     return found.limits.map((limit) => limitLine(name, limit));
