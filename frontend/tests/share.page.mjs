@@ -212,7 +212,7 @@ await test("Share shows the exact file, with the private details taken out", asy
   assert.match(await file(page), /Shell: ls ~\/trips/);
   assert.equal(await page.locator(".share-gone").count(), 3);
   await page.uncheck("[aria-label='Take out sam@example.com']");
-  assert.match(await file(page), /Mail Sam at sam@example\.com, or call \[phone\]/);
+  await page.waitForFunction(() => document.querySelector(".share-file").textContent.includes("Mail Sam at sam@example.com, or call [phone]"));
   assert.match(await page.textContent(".share-details"), /stays in the file/);
   await shot(page, "share-tools");
   await press(page, "share-chat", "Save File");
