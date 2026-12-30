@@ -33,7 +33,7 @@ async function open(size = { width: 1180, height: 720 }, scheme = "light") {
 }
 
 const width = (page, selector) => page.$eval(selector, (node) => Math.round(node.getBoundingClientRect().width));
-const title = (page) => page.$eval("#title", (node) => node.textContent.slice(1));
+const title = (page) => page.$eval("#title", (node) => node.textContent);
 const edge = async (page, id) => {
   const box = await page.locator(`#${id}`).boundingBox();
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -290,7 +290,7 @@ await test("the details panel flags a name that cannot be a wake word", async (p
 });
 
 await test("the details panel shows status, agent, voice, and an Activity tab", async (page) => {
-  assert.deepEqual(await page.$$eval(".tabs [role=tab]", (nodes) => nodes.map((node) => node.textContent)), ["Profile", "Activity"]);
+  assert.deepEqual(await page.$$eval(".tabs [role=tab]", (nodes) => nodes.map((node) => node.textContent)), ["Profile", "Memories", "Routines", "Activity"]);
   assert.match(await page.textContent(".status-card"), /Asleep/);
   assert.deepEqual(await page.$$eval("#profile .section", (n) => n.map((x) => x.textContent)), ["Status", "Agent"]);
   await page.click("[data-group=voice] summary");
@@ -513,28 +513,30 @@ async function pickImage(page) {
     return canvas.toDataURL("image/png").split(",")[1];
   });
   await page.click(".photo");
+  await page.click("#avatar-editor [role=tab] >> text=Photo");
   const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.click("text=Choose Image…")]);
   await chooser.setFiles({ name: "bot.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
   await page.waitForSelector(".crop");
   assert.match(await page.textContent(".editor-body"), /bot\.png · 300×200/);
   await page.click(".editor-buttons >> text=Set Avatar");
-  await page.waitForSelector(".who .avatar img");
+  await page.waitForSelector(".who .avatar img:not(.mascot)");
 }
 
-await test("the avatar editor takes an upload only, and Reset goes back to the letter", async (page) => {
+await test("the avatar editor takes a photo, and Remove Photo goes back to the mascot", async (page) => {
   await page.click(".photo");
   assert.equal(await page.isVisible("#avatar-editor"), true);
   assert.equal(await page.isDisabled(".editor-head .reset"), true);
-  assert.equal(await page.locator("#avatar-editor [role=tab]").count(), 0);
-  assert.equal(await page.evaluate(() => document.activeElement.textContent), "Choose Image…");
+  await page.focus("#avatar-editor [role=tab][aria-selected=true]");
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), "Photo");
   await page.keyboard.press("Escape");
   assert.equal(await page.isVisible("#avatar-editor"), false);
   await pickImage(page);
   assert.equal(await page.isVisible("#avatar-editor"), false);
   await page.click(".photo");
   await page.click(".editor-head .reset");
-  await page.waitForFunction(() => !document.querySelector(".who .avatar img"));
-  assert.equal(await page.textContent(".who .avatar"), "N");
+  await page.waitForFunction(() => !document.querySelector(".who .avatar img:not(.mascot)"));
+  assert.ok(await page.isVisible(".who .avatar .mascot"));
   assert.ok(await page.evaluate(() => calls.some(([cmd, a]) => cmd === "remove_avatar" && a.bot === "NOVA")));
 });
 
@@ -546,9 +548,9 @@ await test("an avatar is cropped square, shows in the sidebar, and the bot menu 
   const png = await page.evaluate(() => calls.find(([cmd]) => cmd === "set_avatar")[1].png);
   assert.ok(!png.startsWith("data:"), "the PNG goes as base64 with no data: prefix");
   await page.click("nav button[data-bot=NOVA]", { button: "right" });
-  await page.click("#bot-menu >> text=Remove Avatar");
-  await page.waitForFunction(() => !document.querySelector(".who .avatar img"));
-  assert.equal(await page.textContent(".who .avatar"), "N");
+  await page.click("#bot-menu >> text=Remove Photo");
+  await page.waitForFunction(() => !document.querySelector(".who .avatar img:not(.mascot)"));
+  assert.ok(await page.isVisible(".who .avatar .mascot"));
 });
 
 await test("right-click on a bot opens the bot menu with pin, primary, unread, rename, avatar, hide, and delete", async (page) => {
@@ -611,7 +613,7 @@ await test("pinned tiles and rail icons show a hover card with the last message"
   await page.waitForSelector(".pins .tile");
   await page.hover(".pins .tile");
   await page.waitForSelector("#hover-card:not([hidden])");
-  assert.match(await page.textContent("#hover-card"), /^NNovaYou have two meetings/);
+  assert.match(await page.textContent("#hover-card"), /^NovaYou have two meetings/);
   await page.mouse.move(700, 400);
   assert.ok(await page.isHidden("#hover-card"));
   await page.click("#sidebar-toggle");
@@ -896,10 +898,10 @@ await test("a refresh keeps the keyboard focus, the text selection, and the deta
   await page.waitForTimeout(100);
   assert.equal(await page.evaluate(() => getSelection().toString()), chosen);
   await page.focus(".tabs [aria-selected=true]");
-  assert.deepEqual(await page.$$eval(".tabs button", (n) => n.map((b) => b.tabIndex)), [0, -1]);
+  assert.deepEqual(await page.$$eval(".tabs button", (n) => n.map((b) => b.tabIndex)), [0, -1, -1, -1]);
   await page.keyboard.press("ArrowRight");
-  assert.equal(await page.evaluate(() => document.activeElement.textContent), "Activity");
-  assert.equal(await page.getAttribute(".tabs [aria-selected=true]", "data-key"), "tab-Activity");
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), "Memories");
+  assert.equal(await page.getAttribute(".tabs [aria-selected=true]", "data-key"), "tab-Memories");
   await page.keyboard.press("Home");
   assert.equal(await page.evaluate(() => document.activeElement.textContent), "Profile");
   await page.keyboard.press("End");
@@ -1326,6 +1328,279 @@ await test("a screen reader hears one line when a reply ends, and not each word"
   await page.evaluate(() => mockReply("NOVA", "Hi there."));
   await page.waitForFunction(() => document.getElementById("announcer").textContent === "Nova replied: Hi there.");
 });
+
+const mod = process.platform === "darwin" ? "Meta" : "Control";
+const invoked = (page, name) => page.evaluate((cmd) => calls.filter(([c]) => c === cmd).map(([, args]) => args), name);
+const tab = (page, name) => page.click(`#profile [data-key="tab-${name}"]`);
+const face = (page, selector) => page.getAttribute(`${selector} img`, "src");
+
+await test("each bot shows its mascot, and a rename changes the letter", async (page) => {
+  assert.equal(await face(page, "nav button[data-bot=NOVA]"), "brand/mascot/N/cobalt.webp");
+  assert.equal(await face(page, "nav button[data-bot=GROK]"), "brand/mascot/G/terracotta.webp");
+  for (const place of ["#title", ".who", ".status-art"]) assert.equal(await face(page, place), "brand/mascot/N/cobalt.webp", place);
+  assert.ok(await page.$$eval(".avatar img", (images) => images.every((image) => image.complete && image.naturalWidth === 256)), "an image did not load");
+  await page.evaluate(() => { mockState().bots[0].name = "Ziggy"; mockEmit("changed"); });
+  await page.waitForSelector(".who img[src='brand/mascot/Z/cobalt.webp']");
+  // Chat and notices have the same face.
+  await page.keyboard.press(`${mod}+KeyK`);
+  assert.equal(await face(page, "#palette-list li[role=option]"), "brand/mascot/Z/cobalt.webp");
+});
+
+await test("the Mascot tab sets one of 16 colors with the keyboard, and removes the photo", async (page) => {
+  await pickImage(page);
+  await page.click(".photo");
+  assert.deepEqual(await page.$$eval("#avatar-editor [role=tab]", (n) => n.map((b) => b.textContent)), ["Mascot", "Photo"]);
+  assert.equal(await page.locator(".color input").count(), 16);
+  assert.equal(await page.evaluate(() => document.activeElement.ariaLabel), "Cobalt");
+  assert.match(await page.textContent(".editor-body"), /The mascot replaces the photo/);
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await page.evaluate(() => document.activeElement.ariaLabel), "Ice blue");
+  assert.equal(await page.textContent(".editor-body .center"), "Ice blue");
+  assert.deepEqual(await invoked(page, "set_mascot"), [], "the arrows only choose");
+  await shot(page, "mascot-editor");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".who img[src='brand/mascot/N/ice-blue.webp']");
+  assert.deepEqual(await invoked(page, "set_mascot"), [{ bot: "NOVA", color: "ice-blue" }]);
+  assert.equal(await page.isVisible("#avatar-editor"), false);
+  assert.equal(await page.evaluate(() => document.activeElement.className), "photo", "the focus goes back to the avatar");
+});
+
+await test("a skipped wake name starts the interview once, and Skip ends it with no trace", async (page) => {
+  await page.click("#side-add");
+  await page.fill("#add-name", "Ziggy");
+  await page.click("#add-submit");
+  await page.waitForSelector("#teach[open]");
+  assert.deepEqual(await invoked(page, "start_interview"), [], "the interview waits for the wake name step");
+  await page.click("#teach-cancel");
+  await page.waitForSelector("#interview:not([hidden])");
+  assert.deepEqual(await invoked(page, "start_interview"), [{ bot: "BOT1" }]);
+  assert.equal(await page.locator(".bubble.you").count(), 0, "an empty prompt has no bubble");
+  assert.match(await page.textContent("#interview"), /Ziggy has a few questions first/);
+  await page.click("#interview button");
+  await page.waitForSelector(".empty .starters");
+  assert.deepEqual(await invoked(page, "stop_turn"), [{ chat: "BOT1" }]);
+  for (const id of ["interview", "retry"]) assert.ok(await page.isHidden(`#${id}`), id);
+  assert.match(await page.textContent(".status-card"), /Asleep/);
+  assert.equal(await page.textContent("nav button[data-bot=BOT1] .preview"), "No messages yet");
+  // Teach again is not a new bot.
+  await page.click(".push.wide >> text=Teach wake name…");
+  await page.click("#teach-cancel");
+  assert.equal((await invoked(page, "start_interview")).length, 1);
+});
+
+await test("the interview shows the questions, and Skip after them stays after a reload", async (page) => {
+  await page.evaluate(() => {
+    mockState().history.NOVA = [];
+    __TAURI__.core.invoke("start_interview", { bot: "NOVA" });
+    mockReply("NOVA", "Hi, I am Nova. What do you do? What do you want from me? How do you like your answers?");
+  });
+  await page.waitForSelector(".message.latest >> text=Hi, I am Nova");
+  await page.waitForSelector("#interview:not([hidden])");
+  await shot(page, "interview");
+  await page.click("#interview button");
+  assert.ok(await page.isHidden("#interview"));
+  assert.equal(await page.evaluate(() => document.activeElement.id), "prompt");
+  assert.deepEqual(await invoked(page, "stop_turn"), [], "a finished turn needs no stop");
+  assert.ok(await page.isVisible(".message.latest"));
+  await page.evaluate(() => mockEmit("changed"));
+  await page.waitForTimeout(100);
+  assert.ok(await page.isHidden("#interview"));
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("skipped-interviews")).length), 1);
+});
+
+await test("an answer to the interview closes the bar, and the bot can then check the facts", async (page) => {
+  await page.evaluate(() => {
+    mockState().history.NOVA = [];
+    __TAURI__.core.invoke("start_interview", { bot: "NOVA" });
+    mockReply("NOVA", "Hi, I am Nova. What do you do?");
+  });
+  await page.waitForSelector("#interview:not([hidden])");
+  await ask(page, "I make desk lamps");
+  assert.ok(await page.isHidden("#interview"));
+  await page.evaluate(() => {
+    mockTool("NOVA", { name: "remember", input: JSON.stringify({ text: "Makes desk lamps", evidence: "I make desk lamps" }), status: "done", who: "Crewdy", output: "Proposed as memory 1." });
+    mockReply("NOVA", "You make desk lamps. I can plan launches, write listings, and track orders. Is this right?", ["Sounds right", "Something's off"]);
+  });
+  await page.waitForSelector(".ask-card >> text=Sounds right");
+  assert.equal(await page.textContent(".call-name"), "Remember");
+  assert.equal(await page.textContent(".call-input"), "Makes desk lamps");
+  await page.click(".call summary");
+  assert.match(await page.textContent(".call-body"), /You saidI make desk lamps/);
+  assert.equal(await page.textContent(".call-who"), "Changes only what Crewdy keeps, so it needs no approval");
+  await shot(page, "interview-facts");
+});
+
+await test("Memories: add, see why, edit, turn off for one bot, and delete", async (page) => {
+  await page.evaluate(() => mockMemory({ text: "Lives in Pune", author: "learned", source: "GROK", evidence: "I moved to Pune last year" }));
+  await tab(page, "Memories");
+  await page.waitForSelector(".item >> text=Lives in Pune");
+  assert.match(await page.textContent(".item"), /All bots · Learned in your chat with Grok · /);
+  await page.click(".why summary");
+  await page.waitForSelector(".said-line >> text=You said: “I moved to Pune last year”");
+  await page.getByLabel("Add a memory").fill("Likes window seats");
+  await page.selectOption("[aria-label='Who gets it']", "NOVA");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".item >> text=Likes window seats");
+  assert.deepEqual(await invoked(page, "add_memory"), [{ bot: "NOVA", text: "Likes window seats" }]);
+  assert.equal(await page.inputValue("[data-key=memory-new]"), "");
+  assert.match(await page.locator(".item").first().textContent(), /Only this bot · Added by you/);
+  await page.click("[aria-label='Edit: Likes window seats']");
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.key), "memory-edit");
+  await page.keyboard.press("End");
+  await page.keyboard.type(" on trains");
+  // A redraw keeps the text and the caret of the edit.
+  await page.evaluate(() => { mockState().bots[1].name = "Grokky"; mockEmit("changed"); });
+  await page.waitForSelector("nav .name >> text=Grokky");
+  assert.equal(await page.inputValue("[data-key=memory-edit]"), "Likes window seats on trains");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".item-text >> text=Likes window seats on trains");
+  await page.locator(".item:has-text('Pune') .switch").click();
+  await page.waitForSelector(".item.is-off");
+  assert.equal((await invoked(page, "set_memory_off"))[0].off, true);
+  await shot(page, "memories");
+  await page.click("[aria-label='Delete: Lives in Pune']");
+  assert.match(await page.textContent("#confirm-text"), /All bots forget “Lives in Pune”/);
+  await page.click("#confirm-ok");
+  await page.waitForFunction(() => document.querySelectorAll(".item").length === 1);
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.key), "memory-new", "the focus stays in the tab");
+});
+
+await test("a memory that a bot proposes comes first, with Yes and No", async (page) => {
+  await page.evaluate(() => {
+    mockMemory({ text: "Has a dog", author: "bot", source: "NOVA", evidence: "my dog Rex", confirmed: false });
+    mockMemory({ text: "Hates mornings", author: "bot", source: "NOVA", evidence: "not before 10", confirmed: false });
+    mockMemory({ text: "Drinks tea" });
+  });
+  await tab(page, "Memories");
+  await page.waitForSelector(".proposal");
+  assert.deepEqual(await page.$$eval("#profile .item-text", (n) => n.map((p) => p.textContent)), ["Hates mornings", "Has a dog", "Drinks tea"]);
+  assert.match(await page.locator(".proposal").first().textContent(), /You said: “not before 10”/);
+  await shot(page, "proposals");
+  await page.locator(".proposal").first().getByRole("button", { name: "No" }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".proposal").length === 1);
+  await page.click(".proposal >> text=Yes");
+  await page.waitForFunction(() => !document.querySelector(".proposal"));
+  assert.deepEqual(await page.$$eval("#profile .item-text", (n) => n.map((p) => p.textContent)), ["Drinks tea", "Has a dog"]);
+});
+
+await test("a new routine saves its schedule, runs now, and shows its run here and in the chat", async (page) => {
+  await tab(page, "Routines");
+  await page.waitForSelector("text=No routines yet");
+  await page.click("text=New routine…");
+  assert.equal(await page.textContent("#routine-title"), "New routine for Nova");
+  await page.click("#routine >> text=Save");
+  assert.equal(await page.textContent("#routine-error"), "Type a name");
+  await page.fill("#routine-name", "Morning plan");
+  await page.fill("#routine-instruction", "Read my calendar and list what needs me today");
+  assert.match(await page.textContent("#routine-text"), /^Weekdays at 0?8:00/);
+  await page.fill("#routine-when [type=time]", "07:30");
+  assert.match(await page.textContent("#routine-text"), /^Weekdays at 0?7:30/);
+  await shot(page, "routine-editor");
+  await page.click("#routine >> text=Save");
+  await page.waitForSelector(".item >> text=Morning plan");
+  const [{ routine }] = await invoked(page, "save_routine");
+  assert.deepEqual(routine, { id: 0, bot: "NOVA", name: "Morning plan", instruction: "Read my calendar and list what needs me today", schedule: "30 7 * * mon-fri", on: true });
+  assert.match(await page.textContent(".item"), /Next run: (Today|Tomorrow)/);
+  await page.click("[aria-label='Run Morning plan now']");
+  await page.waitForSelector(".runs >> text=You started it");
+  assert.equal(await page.textContent(".routine-line"), "Routine: Morning plan");
+  assert.equal(await page.locator(".bubble.you >> text=Read my calendar").count(), 0, "the person did not say this");
+  await page.evaluate(() => mockReply("NOVA", "Two meetings, and a call with Sam."));
+  await page.waitForSelector(".run-status >> text=Done");
+  assert.match(await page.textContent(".runs li"), /Two meetings, and a call with Sam/);
+  await shot(page, "routines");
+  await page.click(".runs >> text=Open in chat");
+  await page.waitForSelector(".turn.found .routine-line");
+  await page.locator(".item .switch").click();
+  await page.waitForSelector(".item >> text=Paused");
+});
+
+await test("a failed run shows the steps that ran before it runs again", async (page) => {
+  await page.evaluate(() => {
+    __TAURI__.core.invoke("save_routine", { routine: { id: 0, bot: "NOVA", name: "Backup", instruction: "Copy my notes", schedule: "0 */6 * * *", on: true } })
+      .then((id) => __TAURI__.core.invoke("run_routine", { id }));
+  });
+  await tab(page, "Routines");
+  await page.waitForSelector("text=Every 6 hours");
+  await page.evaluate(() => { mockTool("NOVA", { name: "Shell", input: "cp notes backup", status: "done" }); mockFail("NOVA", "The disk is full"); });
+  await page.click("[aria-label='Runs of Backup']");
+  await page.waitForSelector(".run-status.no >> text=Failed");
+  assert.match(await page.textContent("#retry"), /Nova could not finish its routine/);
+  await page.click(".runs >> text=Try again");
+  await page.waitForSelector("#confirm[open]");
+  assert.equal(await page.textContent("#confirm-text"), "Already done: Shell (cp notes backup).");
+  await shot(page, "routine-again");
+  await page.click("#confirm-ok");
+  await page.waitForFunction(() => document.querySelectorAll(".runs li").length === 2);
+  await page.click("[aria-label='Delete Backup']");
+  await page.click("#confirm-ok");
+  await page.waitForSelector("text=No routines yet");
+  assert.equal(await page.locator(".routine-line").first().textContent(), "Routine");
+});
+
+await test("the routine editor reads common cron lines, and Custom takes the rest", async (page) => {
+  const plans = [["0 8 * * mon-fri", "weekdays", /^Weekdays at/], ["5 9 * * 1,3,5", "days", /^Mon, Wed, Fri at/], ["0 10 * * sat,sun", "days", /^Weekends at/],
+    ["0 10 * * 7", "days", /^Every Sunday at/], ["15 * * * *", "hour", /^Every hour, 15 min/], ["0 6 1 * *", "month", /^Day 1 of each month at/], ["0 0 * * *", "day", /^Every day at/],
+    ["*/20 * * * *", "custom", /^Every 20 minutes/], ["0 8 1 jan mon", "custom", /^Custom schedule: 0 8 1 jan mon/]];
+  for (const [line, kind, words] of plans) {
+    await page.evaluate((schedule) => openRoutine({ id: 9, bot: "NOVA", name: "A", instruction: "B", schedule, on: true }), line);
+    assert.equal(await page.inputValue("[aria-label='How often']"), kind, line);
+    assert.match(await page.textContent("#routine-text"), words);
+    await page.click("#routine-cancel");
+  }
+  await tab(page, "Routines");
+  await page.click("text=New routine…");
+  await page.fill("#routine-name", "Standup");
+  await page.fill("#routine-instruction", "Ask me for my news");
+  await page.selectOption("[aria-label='How often']", "days");
+  for (const day of ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]) await page.getByLabel(day).uncheck({ force: true });
+  await page.click("#routine >> text=Save");
+  assert.equal(await page.textContent("#routine-error"), "Choose one day or more");
+  await page.getByLabel("Tuesday").focus();
+  await page.keyboard.press("Space");
+  await page.getByLabel("Sunday").check({ force: true });
+  await shot(page, "routine-days");
+  await page.selectOption("[aria-label='How often']", "custom");
+  assert.equal(await page.inputValue("[aria-label=Schedule]"), "0 8 * * tue,sun");
+  await page.fill("[aria-label=Schedule]", "0 8");
+  await page.click("#routine >> text=Save");
+  await page.waitForFunction(() => /A schedule has 5 fields/.test(document.getElementById("routine-error").textContent));
+  await page.fill("[aria-label=Schedule]", "0 8 * jan tue");
+  await page.click("#routine >> text=Save");
+  await page.waitForSelector(".item >> text=Custom schedule: 0 8 * jan tue");
+});
+
+await test("Privacy has a switch for learning, with its cost and its limit", async (page) => {
+  await page.keyboard.press(`${mod}+,`);
+  await page.click("#settings-nav >> text=Privacy");
+  const line = page.locator(".setting:has-text('Learn about you')");
+  assert.match(await line.textContent(), /your own messages only.*a little of your agent's plan/);
+  await shot(page, "learn");
+  await line.locator("input").click();
+  await page.waitForFunction(() => mockSettings().learn_memories === false);
+});
+
+// The new tabs in the dark, in the narrowest panel, with all the mascot colors.
+const inTheDark = async (page) => {
+  await page.evaluate(() => {
+    const state = mockState();
+    const names = ["Ada", "Bo", "Cleo", "Dot", "Echo", "Fizz", "Gus", "Hal", "Ivy", "Juno", "Kiwi", "Luna", "Milo", "Otto", "Pia", "Wren"];
+    state.bots.push(...names.map((name, index) => ({ ...state.bots[1], id: name, name, color: state.colors[index][0], pinned: index < 3 })));
+    mockMemory({ text: "Prefers short answers with the result first", author: "learned", source: "GROK", evidence: "keep it short" });
+    mockMemory({ text: "Has a dog", author: "bot", source: "NOVA", evidence: "my dog Rex", confirmed: false });
+    localStorage.setItem("details-width", "280");
+    mockEmit("changed");
+  });
+  await tab(page, "Memories");
+  await page.waitForSelector(".proposal");
+  await page.evaluate(() => choose("details", 280));
+  assert.ok(await page.$eval(".tabs", (bar) => bar.scrollWidth <= bar.clientWidth), "the tabs fit the narrowest panel");
+  await shot(page, `crew-${page.viewportSize().width}-dark`);
+};
+inTheDark.size = { width: 1180, height: 860 };
+inTheDark.scheme = "dark";
+await test("the new tabs fit a narrow panel, and every mascot color shows in the dark", inTheDark);
 
 await browser.close();
 for (const [status, name, why] of results) console.log(`${status}  ${name}${why ? `: ${why}` : ""}`);

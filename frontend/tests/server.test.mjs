@@ -88,7 +88,9 @@ async function addBot(page, name) {
   // Teach needs the microphone, which test mode does not have.
   await page.waitForSelector("#teach[open]");
   await page.click("#teach-cancel");
-  await page.waitForSelector("#composer");
+  // The bot then speaks first. The tests go on with their own prompts.
+  await page.waitForSelector(".message.latest .reply");
+  await page.click("#interview button");
 }
 
 // Sends a raw HTTP request, so a test can set the Host and Origin headers that a browser sets itself.
@@ -141,11 +143,11 @@ await test("the chat and the bot stay after a reload", async ({ page, server }) 
   await addBot(page, "Nova");
   await page.fill("#prompt", "Remember this");
   await page.press("#prompt", "Enter");
-  await page.waitForSelector(".reply >> text=I am Nova");
+  await page.waitForSelector(".reply >> text=You said: Remember this");
   await page.reload();
   await page.waitForSelector(".bubble.you >> text=Remember this");
-  await page.waitForSelector(".reply >> text=I am Nova");
-  assert.equal(await page.$eval("#title", (node) => node.textContent.slice(1)), "Nova");
+  await page.waitForSelector(".reply >> text=You said: Remember this");
+  assert.equal(await page.$eval("#title", (node) => node.textContent), "Nova");
 });
 
 await test("a command waits for approval, runs after Allow once, and leaves a receipt and a log line", async ({ page, server }) => {
@@ -274,6 +276,97 @@ await test("commands at the same time do not break state.json", async ({ server 
   assert.deepEqual(added.map((reply) => reply.error), names.map(() => undefined));
   const [view] = await calls(server, [["view", {}]]);
   assert.deepEqual(view.ok.bots.map((bot) => bot.name).sort(), names);
+});
+
+const tab = (page, name) => page.click(`#profile [data-key="tab-${name}"]`);
+
+await test("a new bot speaks first, and Skip ends the interview for good", async ({ page, server }) => {
+  await open(page, server);
+  await addBot(page, "Nova");
+  assert.equal(await page.locator(".bubble.you").count(), 0, "the interview has no prompt bubble");
+  assert.match(await page.textContent(".message.latest .reply"), /^I am Nova, a test agent/);
+  await page.reload();
+  await page.waitForSelector(".message.latest");
+  assert.ok(await page.isHidden("#interview"), "a reload does not ask again");
+  assert.equal(server.log.filter((line) => line.startsWith("start_interview ok")).length, 1);
+});
+
+await test("a memory is added, edited, turned off, and deleted, and stays after a reload", async ({ page, server }) => {
+  await open(page, server);
+  await addBot(page, "Nova");
+  await tab(page, "Memories");
+  await page.getByLabel("Add a memory").fill("Likes window seats");
+  await page.click(".memory-form button");
+  await page.waitForSelector(".item-text >> text=Likes window seats");
+  await page.click("[aria-label='Edit: Likes window seats']");
+  await page.fill("[data-key=memory-edit]", "Likes aisle seats");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".item-text >> text=Likes aisle seats");
+  await page.click(".item .switch");
+  await page.waitForSelector(".item.is-off");
+  await page.reload();
+  await page.waitForSelector(".item.is-off >> text=Likes aisle seats");
+  await shot(page, "memories");
+  await page.click("[aria-label='Delete: Likes aisle seats']");
+  await page.click("#confirm-ok");
+  await page.waitForSelector("text=Nova knows nothing about you yet");
+});
+
+await test("a routine is saved, runs now, and shows its run in the details and in the chat", async ({ page, server }) => {
+  await open(page, server);
+  await addBot(page, "Nova");
+  await tab(page, "Routines");
+  await page.click("text=New routine…");
+  await page.fill("#routine-name", "Morning plan");
+  await page.fill("#routine-instruction", "run touch plan.txt");
+  await page.selectOption("[aria-label='How often']", "custom");
+  await page.fill("[aria-label=Schedule]", "0 25 * * *");
+  await page.click("#routine >> text=Save");
+  await page.waitForFunction(() => /outside 0 to 23/.test(document.getElementById("routine-error").textContent));
+  await page.selectOption("[aria-label='How often']", "weekdays");
+  await page.fill("#routine-when [type=time]", "07:30");
+  await page.click("#routine >> text=Save");
+  await page.waitForSelector(".item >> text=/Weekdays at 0?7:30/");
+  assert.match(await page.textContent(".item"), /Next run: /);
+  await page.click("[aria-label='Run Morning plan now']");
+  await page.click(".approval >> text=Refuse");
+  await page.waitForSelector(".run-status >> text=Done");
+  assert.match(await page.textContent(".runs li"), /You started it/);
+  assert.equal(await page.textContent(".routine-line"), "Routine: Morning plan");
+  await shot(page, "routine");
+  await page.click("[aria-label='Edit Morning plan']");
+  await page.fill("#routine-instruction", "fail");
+  await page.click("#routine >> text=Save");
+  await page.waitForFunction(() => document.querySelector(".item .clamp").textContent === "fail");
+  await page.click("[aria-label='Run Morning plan now']");
+  await page.waitForSelector(".run-status.no >> text=Failed");
+  await page.click(".runs >> text=Try again");
+  await page.waitForSelector("#confirm[open] >> text=No tool ran before it stopped.");
+  await page.click("#confirm-ok");
+  await page.waitForFunction(() => document.querySelectorAll(".run-status.no").length === 2);
+  assert.match(await page.locator(".runs li").first().textContent(), /Tried again/);
+});
+
+await test("a mascot color stays after a reload, and Delete also removes the routines of the bot", async ({ page, server }) => {
+  await open(page, server);
+  await addBot(page, "Nova");
+  await page.click(".photo");
+  assert.equal(await page.locator(".color input").count(), 16);
+  await page.getByLabel("Ochre").check({ force: true });
+  await shot(page, "mascot");
+  await page.click(".editor-buttons >> text=Set Avatar");
+  await page.waitForSelector(".who img[src='brand/mascot/N/ochre.webp']");
+  await page.reload();
+  await page.waitForSelector(".who img[src='brand/mascot/N/ochre.webp']");
+  assert.ok(await page.$eval(".who img", async (image) => { await image.decode(); return image.naturalWidth === 256; }), "the server serves the image");
+  const [{ ok: view }] = await calls(server, [["view", {}]]);
+  await calls(server, [["save_routine", { routine: { id: 0, bot: view.page, name: "Plan", instruction: "Plan", schedule: "0 8 * * *", on: true } }]]);
+  assert.equal((await calls(server, [["list_routines", { bot: null }]]))[0].ok.length, 1);
+  await page.click("nav button[data-bot]", { button: "right" });
+  await page.click("#bot-menu >> text=Delete");
+  await page.click("#confirm-ok");
+  await page.waitForSelector("text=Welcome to Crewdy");
+  assert.deepEqual((await calls(server, [["list_routines", { bot: null }]]))[0].ok, []);
 });
 
 await browser.close();

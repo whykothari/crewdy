@@ -1,9 +1,13 @@
 // Test double for the Tauri bridge, so the page renders in a plain browser. It follows the View in crates/protocol.
-const newBot = (id, name, change = {}) => ({ id, name, harness: "claude", harness_name: "Claude Code", role: "", avatar: null, voice: null, speed: 1,
+const COLORS = [["charcoal", "#322F2B"], ["moss", "#51592C"], ["terracotta", "#C05025"], ["lilac", "#B499CC"], ["oat", "#DEC19E"], ["espresso", "#574338"],
+  ["slate", "#50667C"], ["cobalt", "#4767BC"], ["ice-blue", "#9BBFD7"], ["deep-teal", "#327871"], ["sage", "#8AA88B"], ["ochre", "#C69C46"],
+  ["peach", "#E7A58E"], ["rose", "#BB7888"], ["berry", "#934862"], ["plum", "#765A91"]];
+const newBot = (id, name, change = {}) => ({ id, name, color: "cobalt", harness: "claude", harness_name: "Claude Code", role: "", avatar: null, voice: null, speed: 1,
   name_problem: null, has_word: false, primary: false, pinned: false, hidden: false, unread: false, ...change });
 const views = {
   page: "NOVA",
-  bots: [newBot("NOVA", "Nova", { has_word: true }), newBot("GROK", "Grok")],
+  bots: [newBot("NOVA", "Nova", { has_word: true }), newBot("GROK", "Grok", { color: "terracotta" })],
+  colors: COLORS,
   harnesses: [
     { id: "claude", name: "Claude Code", status: "ready", fix: "", version: "2.1.0" },
     { id: "codex", name: "Codex", status: "signed_out", fix: "Run codex login in a terminal, then check again.", version: "0.90.0" },
@@ -18,10 +22,13 @@ const views = {
   approvals: [],
 };
 window.calls = [];
-const mockSettings = { launch_at_login: false, menu_bar: true, appearance: "system", voice: null, speed: 1, speak_replies: true, listening: true, wake_sound: true, audit_days: 90, history_days: 0 };
+const mockSettings = { launch_at_login: false, menu_bar: true, appearance: "system", voice: null, speed: 1, speak_replies: true, listening: true, wake_sound: true, audit_days: 90, history_days: 0, learn_memories: true };
 window.mockSettings = () => mockSettings;
 const profiles = {};
 let rules = [];
+let memories = [];
+let routines = [];
+const memory = (id) => memories.find((item) => item.id === id);
 let audit = [];
 let lastId = 0;
 const PAGE = 100;
@@ -39,6 +46,7 @@ function turnsOf(chat) {
   return list;
 }
 const openTurn = (chat) => turnsOf(chat).find((turn) => isOpen(turn) && turn.status !== "queued");
+const queueTurn = (chat, change) => { turnsOf(chat).push({ time: now(), status: openTurn(chat) ? "queued" : "working", ...change }); };
 // A bot does one turn at a time, so the next one in the queue starts when a turn ends.
 function endTurn(chat, change) {
   Object.assign(openTurn(chat), { answered: now(), ...change });
@@ -74,11 +82,13 @@ const commands = {
       const all = turnsOf(id);
       history[id] = id === views.page ? all.slice(-PAGE) : all.filter((turn) => turn.status !== "note").slice(-1);
     }
-    const bots = views.bots.map((bot) => {
+    const bots = views.bots.map(({ color, ...bot }) => {
+      const first = bot.name[0].toUpperCase();
+      const mascot = { letter: /[A-Z]/.test(first) ? first : "W", color, hex: COLORS.find(([name]) => name === color)[1] };
       const needs = views.approvals.filter((approval) => approval.bot === bot.id).length;
       const last = turnsOf(bot.id).filter((turn) => turn.status !== "note").at(-1);
       const state = needs ? "waiting" : openTurn(bot.id) ? "working" : last?.status === "interrupted" ? "interrupted" : "idle";
-      return { ...bot, needs, state };
+      return { ...bot, mascot, needs, state };
     });
     return structuredClone({ ...views, bots, history, needs: views.approvals.length });
   },
@@ -105,8 +115,35 @@ const commands = {
   },
   retry: ({ turn: id }) => {
     const chat = Object.keys(views.history).find((key) => turnsOf(key).some((turn) => turn.id === id));
-    commands.send_prompt({ bot: chat, text: turnsOf(chat).find((turn) => turn.id === id).prompt });
+    const { prompt, origin } = turnsOf(chat).find((turn) => turn.id === id);
+    queueTurn(chat, { prompt, origin });
   },
+  start_interview: ({ bot: id }) => queueTurn(id, { origin: "interview" }),
+  set_mascot: ({ bot: id, color }) => {
+    if (!COLORS.some(([name]) => name === color)) throw "Crewdy has no such color";
+    Object.assign(bot(id), { color, avatar: null });
+  },
+  list_memories: ({ bot: id }) => structuredClone(memories.filter((item) => !id || !item.bot || item.bot === id)).reverse(),
+  add_memory: ({ bot: id, text }) => { mockMemory({ bot: id, text }); },
+  edit_memory: ({ id, text }) => { Object.assign(memory(id), { text, author: "you", confirmed: true }); },
+  confirm_memory: ({ id }) => { memory(id).confirmed = true; },
+  delete_memory: ({ id }) => { memories = memories.filter((item) => item.id !== id); },
+  set_memory_off: ({ id, bot: from, off }) => { memory(id).off_for = [...memory(id).off_for.filter((item) => item !== from), ...(off ? [from] : [])]; },
+  list_routines: ({ bot: id }) => structuredClone(routines.filter((item) => !id || item.bot === id)),
+  save_routine: ({ routine }) => {
+    if (routine.schedule.split(/\s+/).length !== 5) throw "A schedule has 5 fields: minute, hour, day, month, weekday. For example: 0 8 * * mon-fri";
+    const old = routines.find((item) => item.id === routine.id);
+    if (old) return Object.assign(old, routine).id;
+    routines.push({ next: now() + 3600, last: 0, ...routine, id: (lastId += 1) });
+    return lastId;
+  },
+  delete_routine: ({ id }) => { routines = routines.filter((item) => item.id !== id); },
+  run_routine: ({ id }) => {
+    const { bot: owner, instruction } = routines.find((item) => item.id === id);
+    queueTurn(owner, { prompt: instruction, origin: `routine:${id}`, note: "You started it" });
+  },
+  routine_runs: ({ id }) => Object.keys(views.history).flatMap(turnsOf).filter((turn) => turn.origin === `routine:${id}`).reverse()
+    .map((turn) => ({ turn: turn.id, routine: id, time: turn.time, status: turn.status, note: turn.note ?? "", result: turn.answer, error: turn.error })),
   decide_approval: ({ id, decision }) => {
     const approval = views.approvals.find((item) => item.id === id);
     if (!approval) throw "This request ended already";
@@ -162,7 +199,7 @@ const commands = {
   send_prompt: ({ bot: id, text }) => {
     if (!text.trim()) throw "Type a prompt first";
     if (window.mockSendError) throw window.mockSendError;
-    turnsOf(id).push({ time: now(), prompt: text.trim(), status: openTurn(id) ? "queued" : "working" });
+    queueTurn(id, { prompt: text.trim() });
   },
   dictate: ({ bot: id, task }) => { if (!views.listening) throw "Wake names are paused. Click Paused in the top bar to listen again."; },
   copy_chat: ({ bot: id }) => { if (!views.history[id]?.length) throw "This chat is empty"; },
@@ -183,6 +220,8 @@ const commands = {
     if (bot(id).primary) throw "Replace the primary bot before you delete it";
     views.bots = views.bots.filter((a) => a.id !== id);
     delete views.history[id];
+    routines = routines.filter((item) => item.bot !== id);
+    memories = memories.filter((item) => item.bot !== id);
     if (views.page === id) views.page = views.bots[0]?.id ?? "";
   },
   speak_text: () => {},
@@ -226,4 +265,9 @@ window.mockAsk = (chat, command, change = {}) => {
   mockEmit("changed");
 };
 window.mockFail = (chat, error, status = "failed") => { endTurn(chat, { status, error }); mockEmit("changed"); };
+// A memory from the person, or one that a bot saved or proposes.
+window.mockMemory = (change) => {
+  memories.push({ id: (lastId += 1), text: "", bot: null, author: "you", source: "", evidence: "", time: now(), confirmed: true, off_for: [], ...change });
+  return lastId;
+};
 window.mockAudit = (rows) => { audit = rows; };
