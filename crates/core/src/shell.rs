@@ -16,10 +16,10 @@ const WRAPPERS: [&str; 24] = [
 ];
 const INTERPRETERS: [&str; 10] = ["python", "python3", "node", "deno", "bun", "perl", "ruby", "php", "awk", "osascript"];
 /// Programs that only print, or make an empty file or folder. The words after them must stay in the bot's folder.
-const PLAIN: [&str; 42] = [
+const PLAIN: [&str; 38] = [
     "ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "sort", "uniq", "cut", "tr", "nl", "paste", "column",
-    "comm", "diff", "cmp", "file", "stat", "du", "df", "pwd", "echo", "printf", "true", "false", "test", "[", "basename",
-    "dirname", "date", "whoami", "uname", "which", "sleep", "seq", "md5", "shasum", "mkdir", "touch",
+    "comm", "diff", "cmp", "stat", "df", "pwd", "echo", "printf", "true", "false", "test", "[", "basename", "dirname", "date",
+    "whoami", "uname", "which", "sleep", "seq", "mkdir", "touch",
 ];
 /// Variables whose value `is_plain` knows.
 const KNOWN_VARIABLES: [&str; 3] = ["HOME", "PWD", "?"];
@@ -70,8 +70,11 @@ impl Reader<'_> {
 
     fn end_run(&mut self) {
         self.end_word();
+        // A redirect with no file must not take the next program as its file.
+        self.line.unclear |= self.file.take().is_some();
         let nothing = match self.words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
             [] | [":" | "true"] => true,
+            ["echo" | "printf", rest @ ..] if rest.iter().all(|word| word.is_empty() || word.starts_with('-')) => true,
             [_, rest @ ..] => rest.contains(&"/dev/null"),
         };
         self.line.empties |= self.writes && nothing;
@@ -144,11 +147,14 @@ impl Reader<'_> {
             self.line.unclear = true;
             return;
         }
+        self.file = None;
         while self.rest.next_if(|c| ">|".contains(*c)).is_some() {}
         if self.rest.next_if_eq(&'&').is_some() && self.rest.next_if(|c| c.is_ascii_digit() || *c == '-').is_some() {
             return;
         }
         if self.rest.peek() == Some(&'(') {
+            // `>(…)` and `<(…)` start a program. They are no file.
+            self.line.unclear = true;
             return;
         }
         self.file = Some(write);
@@ -253,13 +259,15 @@ fn programs(run: &[String]) -> Vec<Vec<String>> {
 fn inner_lines(run: &[String]) -> Vec<String> {
     programs(run)
         .iter()
-        .filter_map(|words| match name(&words[0]).as_str() {
-            "eval" => Some(words[1..].join(" ")),
+        .flat_map(|words| match name(&words[0]).as_str() {
+            "eval" => vec![words[1..].join(" ")],
+            "trap" => words[1..].to_vec(),
+            "alias" => words[1..].iter().filter_map(|word| Some(word.split_once('=')?.1.into())).collect(),
             shell if SHELLS.contains(&shell) => {
-                let at = words.iter().position(|word| word.starts_with('-') && !word.starts_with("--") && word.contains('c'))?;
-                words.get(at + 1).cloned()
+                let flag = |word: &String| word.starts_with('-') && !word.starts_with("--") && word.contains('c');
+                words.iter().skip_while(|word| !flag(word)).filter(|word| !word.starts_with('-')).cloned().collect()
             }
-            _ => None,
+            _ => Vec::new(),
         })
         .collect()
 }
@@ -279,7 +287,7 @@ fn kind_of_program(program: &str) -> Option<&'static str> {
         "mail" | "mailx" | "sendmail" | "mutt" | "msmtp" | "swaks" | "imessage" | "slack" | "osascript" | "ssh" | "scp"
         | "sftp" | "ftp" | "nc" | "ncat" | "netcat" | "socat" | "telnet" => "message",
         "stripe" | "paypal" | "bitcoin-cli" | "solana" => "money",
-        "security" | "secret-tool" | "op" | "bw" | "pass" | "vault" | "printenv" | "ssh-add" | "gpg" => "password",
+        "security" | "secret-tool" | "op" | "bw" | "pass" | "vault" | "printenv" | "ssh-add" | "gpg" | "pbpaste" => "password",
         _ => return None,
     })
 }
@@ -291,6 +299,9 @@ fn kind_of_git(rest: &[&str]) -> Option<&'static str> {
         at += if ["-C", "-c", "--git-dir", "--work-tree", "--namespace"].contains(word) { 2 } else { 1 };
     }
     let (command, rest) = rest.get(at..)?.split_first()?;
+    if *command == "credential" {
+        return Some("password");
+    }
     let has = |wanted: &[&str]| rest.iter().any(|word| wanted.contains(word));
     let short = |letter: char| rest.iter().any(|word| word.starts_with('-') && !word.starts_with("--") && word.contains(letter));
     let deletes = match *command {
@@ -315,7 +326,7 @@ fn kind_of_git(rest: &[&str]) -> Option<&'static str> {
 /// A web request that sends something, and does not only read a page.
 fn sends(program: &str, rest: &[&str]) -> bool {
     rest.iter().enumerate().any(|(at, word)| {
-        let long = ["--data", "--form", "--json", "--upload-file", "--post-", "--body-", "--method", "--request", "--url-query"];
+        let long = ["--data", "--form", "--json", "--upload-file", "--post-", "--body-", "--method", "--request", "--url-query", "--config"];
         let method = |text: &str| !text.is_empty() && !["get", "head"].contains(&text.trim_matches('=').to_lowercase().as_str());
         if let Some(rest_of_word) = word.strip_prefix("--request").or_else(|| word.strip_prefix("--method")) {
             return method(if rest_of_word.is_empty() { rest.get(at + 1).unwrap_or(&"") } else { rest_of_word });
@@ -324,12 +335,14 @@ fn sends(program: &str, rest: &[&str]) -> bool {
             return long.iter().any(|name| word.starts_with(name));
         }
         let Some(letters) = word.strip_prefix('-').filter(|_| program == "curl") else {
-            return ["post", "put", "patch", "delete"].contains(&word.to_lowercase().as_str());
+            // `http host name=value` posts the value. `name==value` is a part of the address.
+            let field = word.split_once('=').is_some_and(|(name, value)| !name.contains("://") && !value.starts_with('='));
+            return (program != "curl" && field) || ["post", "put", "patch", "delete"].contains(&word.to_lowercase().as_str());
         };
         match letters.split_once('X') {
             Some((_, "")) => method(rest.get(at + 1).unwrap_or(&"")),
             Some((_, value)) => method(value),
-            None => letters.chars().take_while(char::is_ascii_alphabetic).any(|c| "dFT".contains(c)),
+            None => letters.chars().take_while(char::is_ascii_alphabetic).any(|c| "dFTK".contains(c)),
         }
     })
 }
@@ -359,9 +372,12 @@ fn kind_of_run(words: &[String]) -> Option<&'static str> {
         // With no words these print every variable, and a key is often one of them.
         "env" => return (!rest.iter().any(|word| !word.starts_with('-') && !word.contains('='))).then_some("password"),
         "set" if rest.is_empty() => return Some("password"),
+        "ps" => return rest.iter().any(|word| word.contains(if word.starts_with('-') { 'E' } else { 'e' })).then_some("password"),
+        "psql" | "mysql" | "mariadb" if rest.join(" ").to_lowercase().contains("truncate") => return Some("delete"),
+        "aws" if rest.starts_with(&["configure", "get"]) => return Some("password"),
         "export" | "declare" | "typeset" => return (rest.is_empty() || has(&["-p", "-x"])).then_some("password"),
         "gh" => {
-            if has(&["token", "secret", "ssh-key", "gpg-key"]) {
+            if has(&["token", "secret", "ssh-key", "gpg-key", "-t", "--show-token"]) {
                 return Some("password");
             }
             if has(&["create", "comment", "review", "merge", "close", "reopen", "edit", "api", "upload"]) {
@@ -376,7 +392,8 @@ fn kind_of_run(words: &[String]) -> Option<&'static str> {
     let mut actions = rest.iter().filter(|word| !word.starts_with('-')).take(3);
     actions.find_map(|word| match *word {
         "delete" | "destroy" | "rm" | "rmi" | "prune" | "purge" | "drop" | "unpublish" => Some("delete"),
-        "publish" | "send" | "send-email" | "send-message" | "deploy" => Some("message"),
+        "token" | "secret" | "secrets" | "print-access-token" | "print-identity-token" | "get-access-token" => Some("password"),
+        "publish" | "upload" | "send" | "send-email" | "send-message" | "deploy" => Some("message"),
         "refund" | "refunds" | "charge" | "payout" | "transfer" => Some("money"),
         _ => None,
     })
@@ -384,6 +401,8 @@ fn kind_of_run(words: &[String]) -> Option<&'static str> {
 
 /// What a script in the line does. It knows common calls only.
 fn kind_of_code(code: &str) -> Option<&'static str> {
+    // Perl and Ruby keep the variables in `ENV`.
+    let environment = code.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == "ENV");
     let code = code.to_lowercase();
     let has = |calls: &[&str]| calls.iter().any(|call| code.contains(call));
     if has(&["rm -", "rmtree", "unlink", "os.remove", "rmsync", "rmdir", "fs.rm", "file.delete", "truncate"]) {
@@ -391,7 +410,7 @@ fn kind_of_code(code: &str) -> Option<&'static str> {
     } else if has(&["smtplib", "sendmail", "requests.post", "method:\"post", "method: \"post", "method:'post", "method: 'post"]) {
         Some("message")
     } else {
-        has(&["environ", "process.env", "getenv"]).then_some("password")
+        (environment || has(&["environ", "process.env", "getenv"])).then_some("password")
     }
 }
 
@@ -409,6 +428,9 @@ pub fn kind(text: &str) -> Option<&'static str> {
     if let Some(kind) = line.runs.iter().flat_map(|run| programs(run)).find_map(|words| kind_of_run(&words)) {
         return Some(kind);
     }
+    if line.files.iter().any(|file| file.starts_with("/dev/tcp/") || file.starts_with("/dev/udp/")) {
+        return Some("message");
+    }
     let lower = text.to_lowercase();
     if ["drop table", "drop database", "delete from", "truncate table"].iter().any(|sql| lower.contains(sql)) {
         return Some("delete");
@@ -422,7 +444,8 @@ pub fn kind(text: &str) -> Option<&'static str> {
 /// True when a line only reads in the folder, or writes files there as an edit does. Any doubt gives false.
 pub fn is_plain(text: &str, folder: &Path) -> bool {
     let line = read(text, 0);
-    let inside = |word: &str| word == "/dev/null" || is_inside(word, folder);
+    // `{a,~/b}` is two paths, and only a real shell knows which ones.
+    let inside = |word: &str| word == "/dev/null" || (!word.contains('{') && is_inside(word, folder));
     !line.unclear
         && !line.runs.is_empty()
         && line.variables.iter().all(|name| KNOWN_VARIABLES.contains(&name.as_str()))
@@ -438,7 +461,9 @@ pub fn is_plain(text: &str, folder: &Path) -> bool {
                     let lines = |word: &String| word.strip_suffix('p').is_some_and(|n| n.chars().all(|c| c.is_ascii_digit() || c == ','));
                     rest.len() >= 2 && rest[0] == "-n" && lines(&rest[1]) && rest[2..].iter().all(|word| !word.starts_with('-'))
                 }
-                "sort" => !rest.iter().any(|word| word.starts_with("-o") || word.starts_with("--o") || word.starts_with("--c")),
+                // `--files0-from` reads the names of more files from a file. A short form of a long option works too.
+                "sort" => !rest.iter().any(|word| ["-o", "--o", "--c", "--f"].iter().any(|option| word.starts_with(option))),
+                "wc" => !rest.iter().any(|word| word.starts_with("--f")),
                 "rg" => !rest.iter().any(|word| word.starts_with("--pre") || word.starts_with("--hostname-bin")),
                 program => PLAIN.contains(&program),
             };
@@ -446,7 +471,7 @@ pub fn is_plain(text: &str, folder: &Path) -> bool {
             let prints = ["echo", "printf"].contains(&program);
             known
                 && (prints || rest.iter().all(|word| {
-                    if word.starts_with('-') { !word.contains(['/', '~']) } else { inside(word) }
+                    if word.starts_with('-') { !word.contains(['/', '~', '{']) && !word.contains("..") } else { inside(word) }
                 }))
         })
 }
@@ -480,10 +505,10 @@ pub fn is_inside(word: &str, folder: &Path) -> bool {
 }
 
 /// Folders and files that hold keys, passwords, and tokens.
-const SECRET_NAMES: [&str; 22] = [
+const SECRET_NAMES: [&str; 25] = [
     ".env", ".envrc", ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".netrc", "_netrc", ".npmrc", ".pypirc", ".pgpass",
     ".git-credentials", ".docker", ".vault-token", ".password-store", ".zsh_history", ".bash_history", ".python_history",
-    ".zshenv", "auth.json", "token.json",
+    ".zshenv", "auth.json", "token.json", ".credentials.json", "oauth_creds.json", ".claude.json",
 ];
 /// These are also plain words, so they count only in a path.
 const SECRET_FOLDERS: [&str; 3] = ["keychains", "credentials", "secrets"];
@@ -551,7 +576,8 @@ mod tests {
             "git push --force origin main", "git push origin :main", "git push origin +main", "git checkout -- .", "git -C x clean -fd",
             "git reset --hard", "git branch -D x", "git stash drop", "perl -e 'unlink \"a\"'", "python3 -c 'import os; os.remove(1)'",
             "rsync -a --delete a b", "docker image rm x", "kubectl delete pod x", "sqlite3 a.db 'DROP TABLE users'", "truncate -s 0 a",
-            "sh <<EOF\ndon't\nrm x\nEOF", "gh repo delete x",
+            "sh <<EOF\ndon't\nrm x\nEOF", "gh repo delete x", "bash -c -- 'rm x'", "trap 'rm x' EXIT", "alias ll='rm x'; ll", "echo -n > a",
+            "printf '' > a", "psql -c 'TRUNCATE t'", "echo hi > >(rm x)",
         ] {
             assert_eq!(kind(line), Some("delete"), "{line}");
         }
@@ -564,7 +590,10 @@ mod tests {
             "cat .env.local", "cat ~/.ssh/id_ed25519", "ls ~/.ssh", "cat ~/.aws/credentials", "cat ~/.netrc", "cat ~/.config/gh/hosts.yml",
             "cat ~/.docker/config.json", "cat ~/.zsh_history", "env", "env | grep KEY", "sudo env", "printenv", "export -p", "set",
             "echo $OPENAI_API_KEY", "echo \"${GITHUB_TOKEN}\"", "security find-generic-password -w", "gh auth token", "cat server.key",
-            "node -e 'console.log(process.env)'", "F=~/.ssh/config; cat $F",
+            "node -e 'console.log(process.env)'", "F=~/.ssh/config; cat $F", "cat ~/.claude/.credentials.json",
+            "cat ~/.gemini/oauth_creds.json", "cat ~/.claude.json", "gcloud auth print-access-token", "az account get-access-token",
+            "aws configure get aws_secret_access_key", "git credential fill", "npm token list", "kubectl get secret x", "gh auth status -t",
+            "ps eww", "pbpaste", "ruby -e 'p ENV'", "perl -e 'print %ENV'",
         ] {
             assert_eq!(kind(line), Some("password"), "{line}");
         }
@@ -572,7 +601,8 @@ mod tests {
             "echo hi | mail -s hi sam@example.com", "gh pr comment 3 -b hi", "curl -X POST https://x.example -d a=b", "curl -sd a=b x.example",
             "curl -XPUT x.example", "curl --data-binary @a x.example", "curl -T a x.example", "wget --post-file=a x.example", "http POST x.example",
             "git push", "git push origin main", "npm publish", "cargo publish", "open mailto:sam@example.com", "ssh host ls", "scp a host:b",
-            "nc x.example 80", "rsync a host:b", "vercel deploy",
+            "nc x.example 80", "rsync a host:b", "vercel deploy", "echo x > /dev/tcp/host/80",
+            "twine upload dist/a", "http x.example a=b", "curl -K a x.example",
         ] {
             assert_eq!(kind(line), Some("message"), "{line}");
         }
@@ -585,7 +615,7 @@ mod tests {
             "ls -la", "git status", "git commit -m 'rm the old file'", "cargo test", "echo form > a.txt", "cat environment.md", "npm run build",
             "grep -r delete src", "echo 'rm x'", "curl -fsSL https://x.example", "curl -X GET x.example", "python3 build.py", "cat .env.example",
             "git checkout main", "git checkout -b new", "echo \"$HOME\"", "sort a > b", "ls 2>/dev/null", "make 2>&1", "export A=b", "keynote.md",
-            "mv -n a b", "env A=b make",
+            "mv -n a b", "env A=b make", "ps aux", "ps -ef", "http x.example q==b", "alias ll='ls -la'",
         ] {
             assert_eq!(kind(line), None, "{line}");
         }
@@ -608,7 +638,9 @@ mod tests {
             "", "python3 a.py", "sh a.sh", "./a", "npm test", "git status", "cat /etc/hosts", "cat ~/a", "cat ../b", "ls ..", "cat out/hosts",
             "echo a > /tmp/x", "echo a > ../x", "cat $FILE", "cat $(ls)", "echo 'open", "sed -i s/a/b/ a", "sed -n 'w /tmp/x' a", "sort -o a b",
             "rg --pre=sh a", "find . -name a", "cd", "cd -", "ls | xargs cat", "sudo ls", "A=b ls", "grep -f/etc/hosts a", "cat <<EOF\na\nEOF",
-            "/tmp/ls", "cat ~root/a", "cat ${A:-b}",
+            "/tmp/ls", "cat ~root/a", "cat ${A:-b}", "echo hi > >(sh ls)", "cat a > >(sh ls)", "cat <(sh ls)",
+            "echo hi &> >(sh ls)", "echo hi >\nsh ls", "cat {a,~/x}", "cat {a,/etc/hosts}", "echo hi > {a,~/.zprofile}", "sort --files0-from=a",
+            "wc --files0-from=a", "du --files0-from=a", "file -f a", "shasum -c a", "sort -T.. a",
         ] {
             assert!(!is_plain(line, &folder), "{line}");
         }
