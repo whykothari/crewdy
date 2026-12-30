@@ -36,6 +36,8 @@ pub struct Ask {
     pub flagged: bool,
     /// The agent says that this action deletes something.
     pub deletes: bool,
+    /// The tool belongs to Crewdy, and the gateway checks each call itself.
+    pub own: bool,
 }
 
 /// What Crewdy does with an action before it asks anyone.
@@ -166,6 +168,9 @@ pub fn title(ask: &Ask) -> String {
 }
 
 pub fn judge(db: &Db, bot: &str, ask: &Ask) -> Result<Verdict> {
+    if ask.own {
+        return Ok(Verdict::Allow("Crewdy"));
+    }
     let level = rule_level(db, bot, &rule_name(&ask.tool, &ask.input))?;
     if level.as_deref() == Some("never") {
         return Ok(Verdict::Refuse);

@@ -7,6 +7,7 @@
 use super::process::{self, Agent, Stop};
 use super::{Decision, Halt, Harness, Listen, MISSING, READY, SIGNED_OUT, Turn, Update, detail, info};
 use crate::approvals::{Ask, EDIT, SHELL};
+use crate::gateway::{Access, NAME};
 use crewdy_protocol::{Harness as HarnessInfo, Tokens};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -66,6 +67,10 @@ fn tool(item: &Value) -> Option<(String, String, bool)> {
 }
 
 fn output(item: &Value) -> String {
+    // The result of a gateway tool is a list of text parts.
+    if let Some(parts) = item["result"]["content"].as_array() {
+        return parts.iter().filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n");
+    }
     for field in ["aggregatedOutput", "error", "result"] {
         match &item[field] {
             Value::Null => {}
@@ -157,19 +162,26 @@ impl Reader {
             "mcpServer/elicitation/request" => return json!({"action": "decline", "content": null, "_meta": null}),
             _ => return json!({"decision": "decline"}),
         };
-        let decision = listen.ask(Ask { call: call.into(), tool, input, flagged, deletes });
+        let decision = listen.ask(Ask { call: call.into(), tool, input, flagged, deletes, own: false });
         json!({"decision": if decision == Decision::Refuse { "decline" } else { "accept" }})
     }
 }
 
 /// The settings of a bot's session: the person's own servers, skills, and project files stay out.
-fn thread_config(config: &Value) -> Value {
+fn thread_config(config: &Value, gateway: Option<&Access>) -> Value {
     let mut settings = Map::new();
     settings.insert("project_doc_max_bytes".into(), json!(0));
     settings.insert("skills".into(), json!({"include_instructions": false}));
     settings.insert("sandbox_workspace_write".into(), json!({"network_access": false, "writable_roots": []}));
     for name in config["mcp_servers"].as_object().into_iter().flatten().map(|(name, _)| name) {
         settings.insert(format!("mcp_servers.{name}.enabled"), json!(false));
+    }
+    if let Some(gateway) = gateway {
+        // The gateway checks each call itself, so Codex must not ask a second time.
+        settings.insert(format!("mcp_servers.{NAME}"), json!({
+            "url": gateway.url, "http_headers": {"Authorization": format!("Bearer {}", gateway.token)},
+            "default_tools_approval_mode": "approve"
+        }));
     }
     Value::Object(settings)
 }
@@ -242,7 +254,7 @@ impl Harness for Codex {
                 Some(CONFIG) => {
                     let mut params = json!({
                         "cwd": turn.folder, "approvalPolicy": "untrusted", "approvalsReviewer": "user",
-                        "sandbox": "workspace-write", "config": thread_config(&result["config"]),
+                        "sandbox": "workspace-write", "config": thread_config(&result["config"], turn.gateway),
                         "developerInstructions": format!("{}{OWN_RULES}", turn.instructions),
                     });
                     let method = match turn.session {
@@ -312,7 +324,7 @@ mod tests {
 
     #[test]
     fn the_session_turns_off_each_server_of_the_person() {
-        let config = thread_config(&json!({"mcp_servers": {"blender": {}, "pencil": {}}}));
+        let config = thread_config(&json!({"mcp_servers": {"blender": {}, "pencil": {}}}), None);
         assert_eq!(config["mcp_servers.blender.enabled"], false);
         assert_eq!(config["mcp_servers.pencil.enabled"], false);
         assert_eq!(config["sandbox_workspace_write"]["network_access"], false);

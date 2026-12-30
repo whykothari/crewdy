@@ -6,11 +6,17 @@ mod approvals;
 mod audit;
 pub mod bpe;
 mod db;
+pub mod gateway;
 mod harness;
 mod history;
+mod learn;
+mod mascot;
+mod memory;
 pub mod platform;
 mod profile;
 mod redact;
+mod routines;
+mod schedule;
 pub mod settings;
 pub mod speech;
 pub mod state;
@@ -19,6 +25,14 @@ mod turns;
 use std::path::PathBuf;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// A new secret for a client or an agent, with 256 random bits.
+pub fn new_token() -> Result<String> {
+    use base64::Engine as _;
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(base64::prelude::BASE64_URL_SAFE_NO_PAD.encode(bytes))
+}
 
 /// Makes a file or folder that only this user can open, because chats and instructions are private.
 fn only_mine(path: &std::path::Path) -> std::io::Result<()> {

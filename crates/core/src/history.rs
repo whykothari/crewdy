@@ -242,6 +242,12 @@ pub fn forget_session(db: &Db, chat: &str, bot: &str, harness: &str) -> Result<(
     Ok(())
 }
 
+/// Forgets the agents' sessions of a bot, or of all bots, so what the person deleted leaves them too.
+pub fn forget_sessions(db: &Db, bot: Option<&str>) -> Result<()> {
+    db.conn().execute("DELETE FROM sessions WHERE ?1 IS NULL OR bot = ?1", [bot])?;
+    Ok(())
+}
+
 /// Marks each turn that a crash or a quit cut off, and returns how many there were.
 pub fn interrupt_open(db: &Db) -> Result<usize> {
     let conn = db.conn();

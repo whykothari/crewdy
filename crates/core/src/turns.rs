@@ -3,11 +3,12 @@
 
 use crate::api::{Crewdy, PROMPT, REPLY, STATUS};
 use crate::approvals::{self, Ask, Choice, Verdict};
+use crate::gateway::{self, Access};
 use crate::harness::{self, Decision, Halt, Harness, Listen, Stop, Turn, Update};
 use crate::history::{self, Ending, Session, cut};
 use crate::platform::Sound;
 use crate::state::{Bot, State};
-use crate::{Result, audit, bot_dir, only_mine, profile, state_path};
+use crate::{Result, audit, bot_dir, memory, only_mine, profile, routines, state_path};
 use crewdy_protocol::{Exchange, NOTICE, Notice, STREAM, Stream, Tokens};
 use serde_json::json;
 use std::collections::{HashMap, VecDeque};
@@ -27,6 +28,15 @@ const HANDOFF_LINE: usize = 200;
 const CHOICE_START: &str = "[[choice:";
 const CHOICE_END: &str = "]]";
 const CHOICES: usize = 6;
+/// The origin of the turn where a new bot speaks first.
+const INTERVIEW: &str = "interview";
+const INTERVIEW_PROMPT: &str = "\
+This is your first talk with the person, and they did not write this message. You speak first. Greet them in one line \
+with your name and your role. Then ask three short questions, in one message, about them and what they want from you. \
+Say that they can skip it. After they answer, say in a few lines who you think they are and three ways you can help. Call \
+remember for each lasting fact, with their exact words as evidence. Then end with these two lines:\n\
+[[choice: Sounds right]]\n[[choice: Something's off]]\n\
+When they say that something is off, ask what is wrong, and correct the memory.";
 /// Quit waits this long for the agents to end.
 const QUIT_WAIT: Duration = Duration::from_millis(1_500);
 
@@ -34,7 +44,6 @@ const QUIT_WAIT: Duration = Duration::from_millis(1_500);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Lane {
     Person,
-    #[cfg_attr(not(test), expect(dead_code, reason = "routines (issue 13) bring the first background work"))]
     Background,
 }
 
@@ -142,6 +151,34 @@ fn shown_text(answer: &str) -> String {
         at if text[at..].starts_with("[[") => text[..at].trim_end().into(),
         _ => text,
     }
+}
+
+/// The lines that differ between two versions of a bot's instructions.
+fn changes(old: &str, new: &str) -> String {
+    let only_in = |these: &str, those: &str| {
+        let those: Vec<&str> = those.lines().collect();
+        these.lines().filter(|line| !line.is_empty() && !those.contains(line)).collect::<Vec<_>>().join("\n")
+    };
+    let mut text = String::from("The person changed your instructions or your memories.");
+    for (title, lines) in [("These lines are new", only_in(new, old)), ("These lines do not count any more", only_in(old, new))] {
+        if !lines.is_empty() {
+            text += &format!("\n\n{title}:\n{lines}");
+        }
+    }
+    text
+}
+
+/// What a turn already did before it stopped, so a retry does not repeat it blindly.
+fn done_before(turn: &Exchange) -> String {
+    let steps: Vec<String> = turn.calls.iter().map(|call| format!("- {}: {} ({})", call.name, short(&call.input), call.status)).collect();
+    if steps.is_empty() {
+        return String::new();
+    }
+    block("earlier_try", &format!(
+        "You tried this task before, and it stopped. These steps already ran:\n{}\nCheck what is done. Ask the person before you \
+         repeat a step that sends, pays, deletes, or changes something outside your folder.",
+        steps.join("\n")
+    ))
 }
 
 /// Text from the history for another agent, in a block that it cannot close itself.
@@ -307,8 +344,9 @@ impl Listen for Live<'_> {
             Update::ToolEnd { id, output, ok } => {
                 let (tool, who, refused) = {
                     let mut draft = self.draft.lock().unwrap();
-                    let who = draft.who.get(&id).copied().unwrap_or_else(|| self.harness.guard());
-                    (draft.open.remove(&id).unwrap_or_default(), who, draft.refused.contains(&id))
+                    let tool = draft.open.remove(&id).unwrap_or_default();
+                    let guard = if gateway::has(&tool.0) { "Crewdy" } else { self.harness.guard() };
+                    (tool, draft.who.get(&id).copied().unwrap_or(guard), draft.refused.contains(&id))
                 };
                 let status = if ok { "done" } else if refused { "refused" } else { "failed" };
                 self.save(history::end_call(db, turn, &id, &output, status));
@@ -343,8 +381,13 @@ fn work_folder(bot: &str) -> Result<PathBuf> {
 impl Crewdy {
     /// Saves a prompt and puts it in the bot's queue.
     pub(crate) fn queue_prompt(&'static self, chat: &str, bot: &str, text: &str, lane: Lane, origin: &str) -> Result<i64> {
-        let turn = history::add(&self.db, chat, bot, origin, text, "queued")?;
-        self.queue_job(Job { turn, chat: chat.into(), bot: bot.into(), text: text.into(), lane, paused: false });
+        self.queue_prompt_as(chat, bot, text, text.into(), lane, origin)
+    }
+
+    /// The chat shows `shown`, and the agent gets `text`.
+    pub(crate) fn queue_prompt_as(&'static self, chat: &str, bot: &str, shown: &str, text: String, lane: Lane, origin: &str) -> Result<i64> {
+        let turn = history::add(&self.db, chat, bot, origin, shown, "queued")?;
+        self.queue_job(Job { turn, chat: chat.into(), bot: bot.into(), text, lane, paused: false });
         Ok(turn)
     }
 
@@ -356,6 +399,9 @@ impl Crewdy {
                     self.work(job, &stop);
                 }
                 self.changed();
+                if let Err(error) = self.learn(&bot) {
+                    eprintln!("memories: {error}");
+                }
             });
         }
         self.changed();
@@ -369,7 +415,8 @@ impl Crewdy {
         let Some(harness) = harness::find(&bot.harness) else {
             return;
         };
-        let text = profile::text(&bot, &profile::instructions(&bot.id));
+        let memories = memory::for_prompt(&self.db, &bot.id).unwrap_or_default();
+        let text = profile::text(&bot, &profile::instructions(&bot.id), &memories);
         let live = Live {
             crewdy: self,
             job: &job,
@@ -392,7 +439,11 @@ impl Crewdy {
         };
         let _ = history::set_status(&self.db, job.turn, "working");
         self.show(STATUS, format!("Waiting for {}", bot.name));
-        let halt = self.run_agent(&live).err();
+        let gateway = self.gateway.open(&job).unwrap_or_default();
+        let halt = self.run_agent(&live, gateway.as_ref()).err();
+        if let Some(gateway) = &gateway {
+            self.gateway.close(gateway);
+        }
         // A call that a stop or a failure cut off still gets its row in the log.
         let cut_off: Vec<String> = live.draft.lock().unwrap().open.keys().cloned().collect();
         for id in cut_off {
@@ -410,7 +461,7 @@ impl Crewdy {
         self.finish_turn(&job, &bot, harness, &draft, halt);
     }
 
-    fn run_agent(&self, live: &Live) -> std::result::Result<(), Halt> {
+    fn run_agent(&self, live: &Live, gateway: Option<&Access>) -> std::result::Result<(), Halt> {
         let (job, bot, harness) = (live.job, live.bot, live.harness);
         let folder = work_folder(&bot.id)?;
         let today: String =
@@ -419,9 +470,8 @@ impl Crewdy {
         let mut session = history::session(&self.db, &job.chat, &bot.id, harness.id())?;
         loop {
             let mut prompt = String::new();
-            let known = session.as_ref().filter(|session| session.profile != live.profile);
-            if known.is_some() {
-                prompt += &block("new_instructions", &format!("The person changed your instructions. Use these from now on.\n\n{}", live.profile));
+            if let Some(old) = session.as_ref().map(|session| &session.profile).filter(|old| *old != live.profile) {
+                prompt += &block("new_instructions", &changes(old, live.profile));
             }
             let seen = session.as_ref().map_or(0, |session| session.seen);
             prompt += &handoff(&history::between(&self.db, &job.chat, seen, job.turn)?, &bot.name);
@@ -436,6 +486,7 @@ impl Crewdy {
                 instructions: &instructions,
                 prompt: &prompt,
                 session: session.as_ref().map(|session| session.id.as_str()),
+                gateway,
             };
             match harness.run(&turn, live, live.stop) {
                 Err(Halt::NoSession) if session.is_some() => {
@@ -476,7 +527,10 @@ impl Crewdy {
                 self.show_idle();
                 self.notify(&job.chat, &bot.name, &answer, "info");
                 // The last part is the answer. The parts before a tool are only what the bot did.
-                self.say(Some(bot), answer.rsplit("\n\n").next().filter(|_| draft.used_tools).unwrap_or(&answer));
+                // Background work is quiet, because the person did not just ask for it.
+                if job.lane == Lane::Person {
+                    self.say(Some(bot), answer.rsplit("\n\n").next().filter(|_| draft.used_tools).unwrap_or(&answer));
+                }
             }
             "failed" => {
                 self.host.play(Sound::Refused);
@@ -516,12 +570,26 @@ impl Crewdy {
         if !["failed", "interrupted"].contains(&old.status.as_str()) {
             return Err("This turn needs no retry".into());
         }
+        if old.origin == INTERVIEW {
+            return self.start_interview(&old.bot);
+        }
         self.show(PROMPT, format!("{}: {}", self.name_of(&old.bot), cut(&old.prompt, 200)));
-        self.queue_prompt(&chat, &old.bot, &old.prompt, Lane::Person, &old.origin).map(drop)
+        let text = done_before(&old) + &old.prompt;
+        let new = self.queue_prompt_as(&chat, &old.bot, &old.prompt, text, Lane::Person, &old.origin)?;
+        match old.origin.strip_prefix(routines::ORIGIN).map(str::parse) {
+            Some(Ok(routine)) => routines::add_run(&self.db, routine, new, "Tried again"),
+            _ => Ok(()),
+        }
+    }
+
+    /// A new bot speaks first. The chat shows no prompt for it.
+    pub(crate) fn start_interview(&'static self, bot: &str) -> Result<()> {
+        self.queue_prompt_as(bot, bot, "", INTERVIEW_PROMPT.into(), Lane::Person, INTERVIEW).map(drop)
     }
 
     /// Ends every agent before Crewdy quits, so none works on with no one to ask.
     pub fn stop_all(&self) {
+        self.quiet.stop();
         self.drop_jobs(|_| true, "Crewdy closed before this turn");
         let start = Instant::now();
         while !self.queue.is_empty() && start.elapsed() < QUIT_WAIT {
@@ -575,6 +643,21 @@ mod tests {
         assert_eq!((text.as_str(), choices), ("Shall I?", vec!["Yes".to_string(), "Not now".into()]));
         assert_eq!(shown_text("Shall I?\n[[choi"), "Shall I?");
         assert_eq!(shown_text("a [[b]]"), "a [[b]]");
+    }
+
+    #[test]
+    fn a_change_shows_only_the_lines_that_differ() {
+        let text = changes("You are Nova\n- Likes tea\n\nRules", "You are Nova\n- Likes coffee\n\nRules");
+        assert!(text.contains("new:\n- Likes coffee") && text.contains("any more:\n- Likes tea"));
+        assert!(!text.contains("Rules"));
+    }
+
+    #[test]
+    fn a_retry_names_the_steps_that_ran() {
+        let mut turn = Exchange::default();
+        assert_eq!(done_before(&turn), "");
+        turn.calls.push(crewdy_protocol::ToolCall { name: "Shell".into(), input: "mail sam".into(), status: "done".into(), ..Default::default() });
+        assert!(done_before(&turn).contains("- Shell: mail sam (done)"));
     }
 
     #[test]

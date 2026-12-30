@@ -10,9 +10,9 @@ use axum::extract::{Request as HttpRequest, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use crewdy_core::Result;
+use axum::routing::{get, post};
 use crewdy_core::api::Crewdy;
+use crewdy_core::{Result, gateway, new_token};
 use crewdy_protocol::{Event, Hello, Reply, Request, SOCKET_PATH};
 use serde_json::Value;
 use std::net::{Ipv4Addr, TcpListener};
@@ -82,13 +82,6 @@ struct Shared {
     log: bool,
 }
 
-fn new_token() -> Result<String> {
-    use base64::Engine as _;
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
-    Ok(base64::prelude::BASE64_URL_SAFE_NO_PAD.encode(bytes))
-}
-
 /// Compares in constant time, so the time of a wrong guess tells nothing about the token.
 fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |acc, (x, y)| acc | (x ^ y)) == 0
@@ -118,6 +111,7 @@ pub fn start(crewdy: &'static Crewdy, events: Events, options: Options) -> Resul
     listener.set_nonblocking(true)?;
     let port = listener.local_addr()?.port();
     let token = new_token()?;
+    crewdy.gateway.set_port(port);
     let shared = Arc::new(Shared {
         crewdy,
         events,
@@ -147,7 +141,7 @@ pub fn start(crewdy: &'static Crewdy, events: Events, options: Options) -> Resul
 }
 
 fn router(shared: Arc<Shared>) -> Router {
-    let mut router = Router::new().route(SOCKET_PATH, get(socket));
+    let mut router = Router::new().route(SOCKET_PATH, get(socket)).route(gateway::PATH, post(tools));
     if shared.site.is_some() {
         router = router.fallback(get(page));
     }
@@ -167,6 +161,22 @@ async fn check_headers(State(shared): State<Arc<Shared>>, request: HttpRequest, 
         return StatusCode::FORBIDDEN.into_response();
     }
     next.run(request).await
+}
+
+/// The gateway for the agents. An agent has a token for its turn, which is not the token of the clients.
+async fn tools(State(shared): State<Arc<Shared>>, headers: HeaderMap, body: String) -> Response {
+    let token = headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok()).and_then(|value| value.strip_prefix("Bearer "));
+    let (Some(token), Ok(message)) = (token.map(String::from), serde_json::from_str::<Value>(&body)) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    // A call can wait for the person, so it runs off the async threads.
+    let answer = tokio::task::spawn_blocking(move || shared.crewdy.gateway_call(&token, &message)).await;
+    match answer {
+        Ok(Ok(Some(answer))) => ([(header::CONTENT_TYPE, "application/json")], answer.to_string()).into_response(),
+        Ok(Ok(None)) => StatusCode::ACCEPTED.into_response(),
+        Ok(Err(_)) => StatusCode::FORBIDDEN.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 async fn socket(State(shared): State<Arc<Shared>>, upgrade: WebSocketUpgrade) -> Response {
@@ -255,6 +265,7 @@ fn content_type(path: &Path) -> &'static str {
         Some("css") => "text/css; charset=utf-8",
         Some("svg") => "image/svg+xml",
         Some("png") => "image/png",
+        Some("webp") => "image/webp",
         Some("woff2") => "font/woff2",
         _ => "text/plain; charset=utf-8",
     }

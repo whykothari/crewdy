@@ -7,6 +7,7 @@
 use super::process::{self, Agent, Stop};
 use super::{Decision, Halt, Harness, Listen, MISSING, READY, SIGNED_OUT, Turn, Update, detail, info};
 use crate::approvals::{Ask, EDIT, SHELL};
+use crate::gateway::{Access, NAME};
 use crewdy_protocol::{Harness as HarnessInfo, Tokens};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -26,7 +27,18 @@ const OWN_RULES: &str = "\n\nDo not read or use skills or rules files from this 
 
 pub struct Antigravity;
 
+/// Antigravity reads the description of a gateway tool from this folder before it calls the tool.
+const TOOL_FILES: &str = "/antigravity-cli/mcp/crewdy/";
+
+/// True for a tool of the gateway, which checks each call itself.
+fn own(call: &Value) -> bool {
+    call["rawInput"]["ServerName"] == NAME
+}
+
 fn tool_name(call: &Value) -> String {
+    if own(call) {
+        return call["rawInput"]["ToolName"].as_str().unwrap_or("Tool").into();
+    }
     match call["kind"].as_str() {
         Some("execute") => SHELL.into(),
         Some("edit" | "delete" | "move") => EDIT.into(),
@@ -38,7 +50,7 @@ fn tool_name(call: &Value) -> String {
 }
 
 fn tool_input(call: &Value) -> String {
-    let input = detail(&call["rawInput"]);
+    let input = detail(if own(call) { &call["rawInput"]["Arguments"] } else { &call["rawInput"] });
     if input.is_empty() { call["title"].as_str().unwrap_or_default().into() } else { input }
 }
 
@@ -77,7 +89,7 @@ impl Reader {
         if kind != "tool_call" && kind != "tool_call_update" {
             return;
         }
-        if INNER_TOOLS.iter().any(|name| update["name"] == *name) {
+        if INNER_TOOLS.iter().any(|name| update["name"] == *name) || tool_input(update).contains(TOOL_FILES) {
             return;
         }
         self.writing = false;
@@ -96,6 +108,7 @@ impl Reader {
 /// True when an action leaves the sandbox or the bot's folder.
 fn leaves(call: &Value, folder: &Path) -> bool {
     match call["kind"].as_str() {
+        _ if own(call) => false,
         Some("execute") => call["rawInput"]["BypassSandbox"] == true,
         Some("read" | "search") => false,
         Some("edit" | "move" | "delete") => {
@@ -121,6 +134,7 @@ fn answer(params: &Value, folder: &Path, listen: &dyn Listen) -> Value {
         input: tool_input(call),
         flagged: leaves(call, folder),
         deletes: call["kind"] == "delete",
+        own: own(call),
     });
     let wanted = if decision == Decision::Refuse { "reject_once" } else { "allow_once" };
     let option = params["options"].as_array().into_iter().flatten().find(|option| option["kind"] == wanted);
@@ -128,6 +142,12 @@ fn answer(params: &Value, folder: &Path, listen: &dyn Listen) -> Value {
         Some(option) => json!({"outcome": {"outcome": "selected", "optionId": option["optionId"]}}),
         None => json!({"outcome": {"outcome": "cancelled"}}),
     }
+}
+
+/// The gateway, as this protocol lists servers.
+fn servers(gateway: Option<&Access>) -> Vec<Value> {
+    let header = |access: &Access| json!([{"name": "Authorization", "value": format!("Bearer {}", access.token)}]);
+    gateway.map(|access| json!({"type": "http", "name": NAME, "url": access.url, "headers": header(access)})).into_iter().collect()
 }
 
 fn request(id: u64, method: &str, params: Value) -> Value {
@@ -206,7 +226,7 @@ impl Harness for Antigravity {
             match id {
                 Some(START) => {
                     let mut params = json!({
-                        "cwd": turn.folder, "mcpServers": [],
+                        "cwd": turn.folder, "mcpServers": servers(turn.gateway),
                         "_meta": {"antigravity": {"systemPrompt": {"append": format!("{}{OWN_RULES}", turn.instructions)}}}
                     });
                     let method = if session.is_empty() {

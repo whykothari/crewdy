@@ -697,6 +697,7 @@ dependencies = [
  "base64 0.23.1",
  "cpal",
  "crewdy-protocol",
+ "getrandom 0.3.4",
  "rodio",
  "rusqlite",
  "serde",
@@ -717,10 +718,8 @@ name = "crewdy-server"
 version = "0.3.0"
 dependencies = [
  "axum",
- "base64 0.23.1",
  "crewdy-core",
  "crewdy-protocol",
- "getrandom 0.3.4",
  "serde",
  "serde_json",
  "tokio",
