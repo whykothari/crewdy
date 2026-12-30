@@ -143,7 +143,8 @@ pub struct Usage {
 pub struct Check {
     pub id: String,
     pub name: String,
-    /// "ready", "unchecked", or "needs".
+    /// "ready", "needs" (the person must do something), "optional" (Crewdy works without it), or "unchecked" (the sandbox
+    /// test did not run it).
     pub status: String,
     pub detail: String,
     pub fix: String,
@@ -190,6 +191,8 @@ pub struct ImportBot {
     pub routines: Vec<ImportRoutine>,
     /// Apps that the bot used. The person connects each one again.
     pub apps: Vec<String>,
+    /// What Crewdy changed or left out, in plain sentences.
+    pub notes: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -199,6 +202,28 @@ pub struct ImportRoutine {
     pub instruction: String,
     /// A cron line with 5 fields.
     pub schedule: String,
+    /// Crewdy could not read the time in the export, so the schedule is once a day.
+    pub guessed: bool,
+}
+
+/// What `share_preview` gives.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SharePreview {
+    /// The messages as they go in the file. Keys and passwords are hidden already.
+    pub turns: Vec<Exchange>,
+    /// What names a person in the chat. `share_chat` hides the ones that the person picks.
+    pub details: Vec<ShareDetail>,
+}
+
+/// A text in a chat that names a person.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ShareDetail {
+    /// "folder" (the home folder), "email", "phone", or "name" (the user name on this computer).
+    pub kind: String,
+    /// The exact text. `hide` of `share_chat` takes it.
+    pub text: String,
+    /// What stands in its place in the file, such as "[email]".
+    pub mark: String,
 }
 
 /// A bug report. The person sees exactly this text before it goes anywhere.
