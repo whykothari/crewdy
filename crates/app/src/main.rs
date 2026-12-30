@@ -193,7 +193,7 @@ fn add_word(name: &str) -> Result<()> {
     state.save(&state_path())?;
     if state.sentence.is_empty() {
         println!("Read this aloud: {SENTENCE}");
-        state.set_sentence(engine.read_sentence(rate, &record(api::SENTENCE_SECONDS)?)?, engine.voice_model);
+        state.set_sentence(engine.read_sentence(rate, &record(api::SENTENCE_SECONDS)?)?, engine.voice_model)?;
     }
     state.save(&state_path())
 }
