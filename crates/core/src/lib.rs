@@ -27,6 +27,7 @@ mod memory;
 mod outgoing;
 pub mod outside;
 mod pages;
+mod personal;
 pub mod platform;
 mod profile;
 mod redact;

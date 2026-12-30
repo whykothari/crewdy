@@ -17,11 +17,26 @@ pub const STANDARD: &str = "standard";
 pub const OPEN: &str = "open";
 const LEVELS: [&str; 3] = [STRICT, STANDARD, OPEN];
 
-/// Places in the home folder that hold keys, passwords, and tokens. No preset opens them.
-pub const SECRET_PLACES: [&str; 20] = [
+/// Places in the home folder that hold keys, passwords, tokens, and the sign-ins of browsers. No preset opens them. A
+/// place that is not there does no harm.
+const SECRET_PLACES: &[&str] = &[
     ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker", ".config/gcloud", ".config/gh", ".netrc", ".npmrc", ".pypirc",
     ".pgpass", ".git-credentials", ".codex/auth.json", ".zsh_history", ".bash_history", "Library/Keychains",
     ".claude/.credentials.json", ".claude.json", ".gemini/oauth_creds.json",
+    // Password stores, and the tokens of other command line tools.
+    ".password-store", ".vault-token", ".config/op", ".local/share/keyrings", ".local/share/kwalletd", ".cargo/credentials",
+    ".cargo/credentials.toml", ".gem/credentials", ".terraform.d/credentials.tfrc.json", ".config/hub", ".config/glab-cli",
+    ".config/doctl", ".config/rclone", ".boto", ".s3cfg", ".local/share/fish/fish_history",
+    // Browsers on macOS. The Google folder also holds Google Drive.
+    "Library/Application Support/Google", "Library/Application Support/Chromium", "Library/Application Support/BraveSoftware",
+    "Library/Application Support/Microsoft Edge", "Library/Application Support/Arc", "Library/Application Support/Vivaldi",
+    "Library/Application Support/com.operasoftware.Opera", "Library/Application Support/Firefox", "Library/Safari",
+    "Library/Cookies", "Library/HTTPStorages", "Library/Containers/com.apple.Safari",
+    // Browsers on Linux, also from Snap and Flatpak.
+    ".config/google-chrome", ".config/google-chrome-beta", ".config/chromium", ".config/BraveSoftware", ".config/microsoft-edge",
+    ".config/vivaldi", ".config/opera", ".mozilla", ".config/mozilla", "snap/firefox", "snap/chromium",
+    ".var/app/org.mozilla.firefox", ".var/app/com.google.Chrome", ".var/app/org.chromium.Chromium", ".var/app/com.brave.Browser",
+    ".var/app/com.microsoft.Edge",
 ];
 /// Folders in the home folder that hold programs, such as Node. A bot needs them to run its commands.
 const PROGRAM_PLACES: [&str; 11] = [
@@ -132,7 +147,9 @@ impl Walls {
         let inside = |place: &Path| shell::is_inside(path, place);
         let own = shell::is_inside(path, folder);
         let given = self.folders.iter().any(|(place, can_write)| (*can_write || !write) && absolute(path) && inside(place));
-        !own && !given && (write || !self.home)
+        let home = std::env::home_dir().unwrap_or_default();
+        let secret = || SECRET_PLACES.iter().any(|secret| inside(&home.join(secret)));
+        !own && !given && (write || !self.home || secret())
     }
 
     pub fn reaches(&self, host: &str) -> bool {
@@ -161,7 +178,7 @@ impl Walls {
         let mut open: Vec<PathBuf> = vec![folder.into()];
         open.extend(self.folders.iter().map(|(place, _)| place.clone()));
         if self.home {
-            closed.extend(in_home(&SECRET_PLACES));
+            closed.extend(in_home(SECRET_PLACES));
         } else {
             closed.push(home.clone());
             open.extend(in_home(&PROGRAM_PLACES));
@@ -390,6 +407,10 @@ mod tests {
         }
         let open = Walls::new(&sandbox(OPEN, &[]));
         assert!(!open.blocks("~/a", &own, false) && open.blocks("~/a", &own, true));
+        for secret in ["~/.ssh/id", "~/a/../.mozilla/x", "~/Library/Application Support/Google/Chrome/Default/Cookies", "~/.cargo/credentials.toml"] {
+            assert!(open.blocks(secret, &own, false), "{secret}");
+        }
+        assert!(!open.blocks("~/.cargo/config.toml", &own, false));
     }
 
     #[test]
@@ -426,6 +447,10 @@ mod tests {
         assert!(open.reaches("any.example") && !closes(&open.for_codex(own)["filesystem"]));
         let closed = open.for_claude(own);
         let closed = closed["sandbox"]["filesystem"]["denyRead"].as_array().unwrap();
-        assert!(!closed.contains(&json!(home)) && closed.contains(&json!(home.join(".ssh"))));
+        assert!(!closed.contains(&json!(home)));
+        for place in [".ssh", ".config/google-chrome", ".local/share/keyrings", "Library/Cookies"] {
+            assert!(closed.contains(&json!(home.join(place))), "{place}");
+            assert_eq!(open.for_codex(own)["filesystem"][home.join(place).display().to_string()], "deny");
+        }
     }
 }

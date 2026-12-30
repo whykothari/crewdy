@@ -1150,15 +1150,16 @@ impl Crewdy {
     }
 
     /// Saves the settings and puts each one in force at once.
-    pub fn set_settings(&'static self, settings: Settings) -> Result<()> {
-        if settings.voice.as_ref().is_some_and(|v| !self.voices().contains(v)) {
+    pub fn set_settings(&'static self, wanted: Settings) -> Result<()> {
+        if wanted.voice.as_ref().is_some_and(|v| !self.voices().contains(v)) {
             return Err("This voice is not on this computer".into());
         }
-        let old = {
+        let (old, settings) = {
             let _files = self.files.lock().unwrap();
             let old = settings::load();
+            let settings = settings::from_window(wanted, &old);
             settings::save(&settings)?;
-            old
+            (old, settings)
         };
         if old.launch_at_login != settings.launch_at_login {
             self.host.set_launch_at_login(settings.launch_at_login)?;

@@ -53,6 +53,12 @@ pub fn check(settings: &Settings) -> Result<()> {
     Ok(())
 }
 
+/// The settings that the window sends. The limits of the bots stay as they are on disk, because only `set_sandbox` checks
+/// them and asks before it opens something. The window can also send older ones back with another switch.
+pub fn from_window(wanted: Settings, old: &Settings) -> Settings {
+    Settings { sandbox: old.sandbox.clone(), ..wanted }
+}
+
 pub fn save(settings: &Settings) -> Result<()> {
     check(settings)?;
     std::fs::create_dir_all(data_dir())?;
@@ -77,6 +83,14 @@ mod tests {
         };
         assert!(check(&fast).is_err());
         assert!(check(&Settings::default()).is_ok());
+    }
+
+    #[test]
+    fn a_switch_in_the_window_never_changes_the_limits() {
+        let limits = |preset: &str| crewdy_protocol::Sandbox { preset: preset.into(), ..crewdy_protocol::Sandbox::default() };
+        let old = Settings { sandbox: limits("strict"), ..Settings::default() };
+        let wanted = Settings { sandbox: limits("open"), wake_sound: false, ..Settings::default() };
+        assert_eq!(from_window(wanted.clone(), &old), Settings { sandbox: limits("strict"), ..wanted });
     }
 
     #[test]
