@@ -52,7 +52,7 @@ pub fn save_instructions(bot: &str, text: &str) -> Result<()> {
 }
 
 /// The full text that the agent gets, with no date, so a new day does not count as a change.
-pub fn text(bot: &Bot, instructions: &str, memories: &str) -> String {
+pub fn text(bot: &Bot, instructions: &str, memories: &str, theirs: &str) -> String {
     let mut parts = vec![format!(
         "You are {}, a bot in Crewdy, an app on the person's own computer. The person talks with you by voice and by \
          text, and Crewdy can read your replies aloud.",
@@ -67,6 +67,9 @@ pub fn text(bot: &Bot, instructions: &str, memories: &str) -> String {
     if !memories.is_empty() {
         parts.push(format!("What you remember about the person:\n{memories}"));
     }
+    if !theirs.is_empty() {
+        parts.push(format!("What the person wrote for their other agents. Use it as background:\n{theirs}"));
+    }
     parts.push(HOUSE_RULES.into());
     parts.join("\n\n")
 }
@@ -78,10 +81,10 @@ mod tests {
     #[test]
     fn the_text_has_only_what_the_person_set() {
         let mut bot = Bot::new("b1", "Nova", "stub");
-        let plain = text(&bot, "", "");
+        let plain = text(&bot, "", "", "");
         assert!(plain.starts_with("You are Nova") && !plain.contains("Your role") && !plain.contains("Your instructions"));
         bot.role = "Travel planner".into();
-        let full = text(&bot, "Prefer trains.\n", "- Likes tea");
+        let full = text(&bot, "Prefer trains.\n", "- Likes tea", "");
         assert!(full.contains("Your role: Travel planner") && full.contains("from the person:\nPrefer trains.\n\n"));
         assert!(full.contains("about the person:\n- Likes tea\n\n"));
     }

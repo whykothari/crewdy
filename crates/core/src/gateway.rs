@@ -4,22 +4,28 @@
 
 use crate::Result;
 use crate::api::Crewdy;
-use crate::approvals::{Ask, Choice};
+use crate::approvals::Ask;
 use crate::memory::{self, New};
+use crate::outside;
 use crate::state::State;
-use crate::turns::{FILES, Job, Lane, NOTIFY};
-use crate::{audit, bot_dir, chats, history, pages, routines, state_path, tasks};
-use crewdy_protocol::{Page, Routine};
+use crate::turns::{Job, Lane, NOTIFY};
+use crate::{apps, chats, data_dir, history, only_mine, pages, routines, state_path, tasks};
+use crewdy_protocol::{OutsideAgent, Page, Routine};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The name of the server in each agent's config. Claude Code shows its tools as `mcp__crewdy__remember`.
 pub const NAME: &str = "crewdy";
 /// The path on the Crewdy server.
 pub const PATH: &str = "/mcp";
-const PROTOCOL: &str = "2025-06-18";
+/// The path of the page where the browser comes back after the sign-in to an app.
+pub const SIGNED_IN: &str = "/signed-in";
+pub(crate) const PROTOCOL: &str = "2025-06-18";
 const NO_METHOD: i32 = -32601;
 /// Tools that work only in a chat with more bots.
 const GROUP_TOOLS: [&str; 2] = ["ask_bot", "wait_for_bot"];
@@ -34,11 +40,11 @@ pub struct Access {
 }
 
 /// Who decided about a call, and whether they allowed it.
-type Decided = (&'static str, bool);
+pub(crate) type Decided = (&'static str, bool);
 
 #[derive(Default)]
 pub struct Gateway {
-    url: OnceLock<String>,
+    port: OnceLock<u16>,
     turns: Mutex<HashMap<String, Job>>,
     /// Who decided about the last call of a tool in a turn, until the turn reads it.
     who: Mutex<HashMap<(i64, String), Decided>>,
@@ -47,17 +53,27 @@ pub struct Gateway {
 impl Gateway {
     /// The server calls this once, when it knows its port.
     pub fn set_port(&self, port: u16) {
-        let _ = self.url.set(format!("http://127.0.0.1:{port}{PATH}"));
+        let _ = self.port.set(port);
+        // `crewdy mcp` is another program, so it finds the server through this file.
+        let path = port_path();
+        if let Err(error) = std::fs::write(&path, port.to_string()).and_then(|()| only_mine(&path)) {
+            eprintln!("Outside agents cannot find Crewdy: {error}");
+        }
+    }
+
+    /// A page of the Crewdy server.
+    pub(crate) fn address(&self, path: &str) -> Result<String> {
+        Ok(format!("http://127.0.0.1:{}{path}", self.port.get().ok_or("The server of Crewdy does not run")?))
     }
 
     /// Lets the agent of a turn in. None before the server runs.
     pub fn open(&self, job: &Job) -> Result<Option<Access>> {
-        let Some(url) = self.url.get() else {
+        let Ok(url) = self.address(PATH) else {
             return Ok(None);
         };
         let token = crate::new_token()?;
         self.turns.lock().unwrap().insert(token.clone(), job.clone());
-        Ok(Some(Access { url: url.clone(), token }))
+        Ok(Some(Access { url, token }))
     }
 
     /// Ends the access of a turn.
@@ -65,6 +81,10 @@ impl Gateway {
         if let Some(job) = self.turns.lock().unwrap().remove(&access.token) {
             self.who.lock().unwrap().retain(|(turn, _), _| *turn != job.turn);
         }
+    }
+
+    pub(crate) fn set_who(&self, turn: i64, tool: &str, decided: Decided) {
+        self.who.lock().unwrap().insert((turn, tool.into()), decided);
     }
 
     /// The decision about the call of a gateway tool that just ended.
@@ -77,12 +97,32 @@ impl Gateway {
     }
 }
 
+/// The file with the port of the server that runs now.
+pub fn port_path() -> PathBuf {
+    data_dir().join("port")
+}
+
+/// Sends one message to the gateway of a Crewdy that runs. Returns the status and the answer, which can be empty.
+pub fn post(port: u16, token: &str, message: &str) -> Result<(u16, String)> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port))?;
+    write!(
+        stream,
+        "POST {PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{message}",
+        message.len()
+    )?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer)?;
+    let (head, body) = answer.split_once("\r\n\r\n").ok_or("Crewdy gave no answer")?;
+    Ok((head.split(' ').nth(1).ok_or("Crewdy gave no status")?.parse()?, body.into()))
+}
+
 /// The text of a tool argument, or an empty text.
 fn text<'a>(input: &'a Value, name: &str) -> &'a str {
     input[name].as_str().unwrap_or_default()
 }
 
-fn tool(name: &str, about: &str, fields: &[(&str, &str, &str)], required: &[&str]) -> Value {
+pub fn tool(name: &str, about: &str, fields: &[(&str, &str, &str)], required: &[&str]) -> Value {
     let fields: serde_json::Map<String, Value> =
         fields.iter().map(|(name, kind, about)| ((*name).into(), json!({"type": kind, "description": about}))).collect();
     json!({"name": name, "description": about, "inputSchema": {"type": "object", "properties": fields, "required": required}})
@@ -195,13 +235,36 @@ fn routine_card(routine: &Routine) -> String {
 
 /// True for a tool that only the gateway has.
 pub fn has(name: &str) -> bool {
-    tools().iter().any(|tool| tool["name"] == name)
+    apps::is_app_tool(name) || tools().iter().any(|tool| tool["name"] == name)
+}
+
+/// Who sent a message.
+enum Caller {
+    Bot(Box<Job>),
+    Outside(OutsideAgent),
 }
 
 impl Crewdy {
-    /// Answers one MCP message from an agent. An error means a wrong or old token. None means that no answer is due.
+    /// The tools of the agent that works on a turn.
+    fn tools_of(&self, job: &Job) -> Result<Vec<Value>> {
+        let mut tools = tools();
+        if self.group_of(job)?.is_none() {
+            tools.retain(|tool| !GROUP_TOOLS.contains(&tool["name"].as_str().unwrap_or_default()));
+        }
+        tools.extend(apps::usable(&self.db, &job.bot)?.into_iter().map(|usable| {
+            let about = format!("[{}] {}", usable.app.name, usable.tool.description);
+            json!({"name": usable.name, "description": about, "inputSchema": usable.schema})
+        }));
+        Ok(tools)
+    }
+
+    /// Answers one MCP message, from the agent of a turn or from an agent outside Crewdy. An error means a wrong or old
+    /// token. None means that no answer is due.
     pub fn gateway_call(&'static self, token: &str, message: &Value) -> Result<Option<Value>> {
-        let job = self.gateway.turn(token).ok_or("This turn has ended")?;
+        let caller = match self.gateway.turn(token) {
+            Some(job) => Caller::Bot(Box::new(job)),
+            None => Caller::Outside(outside::by_token(&self.db, token)?.ok_or("Crewdy does not know this token")?),
+        };
         let Some(id) = message.get("id").filter(|id| !id.is_null()) else {
             return Ok(None);
         };
@@ -213,15 +276,16 @@ impl Crewdy {
                 "serverInfo": {"name": NAME, "version": env!("CARGO_PKG_VERSION")}
             }),
             "ping" => json!({}),
-            "tools/list" => {
-                let mut tools = tools();
-                if self.group_of(&job)?.is_none() {
-                    tools.retain(|tool| !GROUP_TOOLS.contains(&tool["name"].as_str().unwrap_or_default()));
-                }
-                json!({"tools": tools})
-            }
+            "tools/list" => json!({"tools": match &caller {
+                Caller::Bot(job) => self.tools_of(job)?,
+                Caller::Outside(agent) => outside::tools(agent),
+            }}),
             "tools/call" => {
-                let result = self.run_tool(&job, text(params, "name"), &params["arguments"]);
+                let (name, input) = (text(params, "name"), &params["arguments"]);
+                let result = match &caller {
+                    Caller::Bot(job) => self.run_tool(job, name, input),
+                    Caller::Outside(agent) => self.call_outside(agent, name, input),
+                };
                 self.changed();
                 let failed = result.is_err();
                 let text = result.unwrap_or_else(|error| error.to_string());
@@ -378,6 +442,7 @@ impl Crewdy {
                 routines::save(&self.db, &routine)?;
                 Ok(if routine.on { "It runs again." } else { "Paused." }.into())
             }
+            _ if apps::is_app_tool(name) => self.call_app(job, name, input),
             _ => Err(format!("Crewdy has no tool {name}").into()),
         }
     }
@@ -401,32 +466,10 @@ impl Crewdy {
         if page.bot == job.bot || shared() { Ok(page) } else { Err("You have no such page".into()) }
     }
 
-    /// Shows an action to the person and waits for the yes. Text that the bot read can be behind the action, so the bot's
-    /// word is not enough for something that stays.
+    /// Asks the person before a tool of Crewdy does something that stays.
     fn ask_first(&self, job: &Job, tool: &str, detail: &str) -> Result<()> {
-        let approval = match self.approvals.same(job.turn, tool, detail) {
-            Some(approval) => approval,
-            None => {
-                let ask = Ask { tool: tool.into(), input: detail.into(), own: true, ..Ask::default() };
-                let approval = self.approvals.add(&job.chat, &job.bot, job.turn, &ask, None, &bot_dir(&job.bot).join(FILES));
-                let state = State::load(&state_path())?;
-                self.announce(job, state.bot(&job.bot).ok_or("This bot is not in the crew any more")?, &approval);
-                approval
-            }
-        };
-        let start = Instant::now();
-        history::set_status(&self.db, job.turn, "waiting")?;
-        let choice = self.approvals.wait_until(&approval, || start.elapsed() > WAIT);
-        history::set_status(&self.db, job.turn, "working")?;
-        let Some(choice) = choice else {
-            return Err(format!("The person did not answer yet. Call {tool} again with the same input to wait longer.").into());
-        };
-        let allowed = matches!(choice, Choice::Once | Choice::Always);
-        let who = if choice == Choice::NoAnswer { "no answer" } else { "you" };
-        self.gateway.who.lock().unwrap().insert((job.turn, tool.into()), (who, allowed));
-        let result = if allowed { "allowed" } else { "refused" };
-        audit::write(&self.db, &audit::Event { bot: &job.bot, tool, kind: "decision", input: detail, result, who })?;
-        if allowed { Ok(()) } else { Err("The person said no. Do not try it again.".into()) }
+        let ask = Ask { tool: tool.into(), input: detail.into(), own: true, ..Ask::default() };
+        self.ask_person_first(job, &ask, None, WAIT)
     }
 
     /// A routine or another bot must not make more routines, because the person did not ask for them.

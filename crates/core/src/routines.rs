@@ -342,6 +342,7 @@ impl Crewdy {
                 }
                 Err(error) => eprintln!("routines: {error}"),
             }
+            self.connections.close_idle();
             thread::sleep(TICK);
         }
     }

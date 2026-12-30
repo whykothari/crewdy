@@ -38,15 +38,15 @@ fn is_public(ip: IpAddr) -> bool {
 }
 
 #[derive(Debug, PartialEq)]
-struct Address {
-    scheme: String,
-    host: String,
-    port: u16,
-    path: String,
+pub struct Address {
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+    pub path: String,
 }
 
 impl Address {
-    fn parse(url: &str) -> Result<Self> {
+    pub fn parse(url: &str) -> Result<Self> {
         let (scheme, rest) = url.split_once("://").ok_or("Use a full web address")?;
         let scheme = scheme.to_lowercase();
         let usual = match scheme.as_str() {
@@ -73,6 +73,18 @@ impl Address {
         format!("{}://{}:{}{}", self.scheme, self.host, self.port, self.path)
     }
 
+    /// True for this computer, by its usual names.
+    pub fn is_local(&self) -> bool {
+        ["localhost", "127.0.0.1"].contains(&self.host.as_str())
+    }
+
+    /// The scheme, the host, and the port, as in "https://example.com".
+    pub fn origin(&self) -> String {
+        let usual = if self.scheme == "https" { 443 } else { 80 };
+        let port = if self.port == usual { String::new() } else { format!(":{}", self.port) };
+        format!("{}://{}{port}", self.scheme, self.host)
+    }
+
     /// The address that a redirect from this page goes to.
     fn follow(&self, location: &str) -> Result<Self> {
         if location.contains("://") {
@@ -90,11 +102,11 @@ impl Address {
     }
 
     /// The address of the server. Each answer must be public, so a name cannot hide a private one behind a public one.
-    fn server(&self) -> Result<SocketAddr> {
+    pub fn server(&self) -> Result<SocketAddr> {
         let all: Vec<SocketAddr> =
             (self.host.as_str(), self.port).to_socket_addrs().map_err(|_| format!("{} was not found", self.host))?.collect();
         if all.iter().any(|address| !is_public(address.ip())) {
-            return Err("Crewdy does not read pages on this computer or a private network".into());
+            return Err("Crewdy does not open addresses on this computer or a private network here".into());
         }
         Ok(*all.first().ok_or("This site has no address")?)
     }

@@ -141,7 +141,7 @@ pub fn start(crewdy: &'static Crewdy, events: Events, options: Options) -> Resul
 }
 
 fn router(shared: Arc<Shared>) -> Router {
-    let mut router = Router::new().route(SOCKET_PATH, get(socket)).route(gateway::PATH, post(tools));
+    let mut router = Router::new().route(SOCKET_PATH, get(socket)).route(gateway::PATH, post(tools)).route(gateway::SIGNED_IN, get(signed_in));
     if shared.site.is_some() {
         router = router.fallback(get(page));
     }
@@ -177,6 +177,16 @@ async fn tools(State(shared): State<Arc<Shared>>, headers: HeaderMap, body: Stri
         Ok(Err(_)) => StatusCode::FORBIDDEN.into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+/// The page where the browser comes back from the sign-in to an app. It has no token, so it works only with the secret
+/// that Crewdy put in the address of the sign-in.
+async fn signed_in(State(shared): State<Arc<Shared>>, request: HttpRequest) -> Response {
+    let query = request.uri().query().unwrap_or_default().to_string();
+    let line = tokio::task::spawn_blocking(move || shared.crewdy.signed_in(&query)).await;
+    let line = line.unwrap_or_else(|_| "The sign-in did not work. Start it again in Crewdy.".into());
+    // Plain text, because the line can have words from the app.
+    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], line).into_response()
 }
 
 async fn socket(State(shared): State<Arc<Shared>>, upgrade: WebSocketUpgrade) -> Response {

@@ -101,6 +101,12 @@ pub fn cut(text: &str, limit: usize) -> String {
 }
 
 /// Saves a prompt, and returns the ID of its turn.
+/// Who wrote a prompt when it was not the person: another bot, or an agent outside Crewdy.
+pub fn author(origin: &str, name_of: impl Fn(&str) -> String) -> Option<String> {
+    let bot = origin.strip_prefix("bot:").map(name_of);
+    bot.or_else(|| origin.strip_prefix(crate::outside::ORIGIN).map(|name| format!("{name} (outside Crewdy)")))
+}
+
 pub fn add(db: &Db, chat: &str, bot: &str, origin: &str, prompt: &str, status: &str) -> Result<i64> {
     let conn = db.conn();
     conn.execute(
@@ -335,7 +341,7 @@ pub fn transcript(db: &Db, chat: &str, name: impl Fn(&str) -> String) -> Result<
     let mut parts = Vec::new();
     for turn in turns {
         if !turn.prompt.is_empty() {
-            let author = turn.origin.strip_prefix("bot:").map_or_else(|| "You".into(), &name);
+            let author = author(&turn.origin, &name).unwrap_or_else(|| "You".into());
             parts.push(format!("**{author}:** {}", turn.prompt));
         }
         for call in &turn.calls {

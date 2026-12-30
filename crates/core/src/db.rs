@@ -148,6 +148,50 @@ const STEPS: &[&str] = &["
     ALTER TABLE routines ADD COLUMN seen TEXT NOT NULL DEFAULT '';
     ALTER TABLE routines ADD COLUMN fails INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE routines ADD COLUMN problem TEXT NOT NULL DEFAULT '';
+", "
+    -- `server` is the JSON of `apps::Server`, with no secret in it. `origin` is empty, `source`, or the key of an item
+    -- in the person's own setup. `approved` is the fingerprint of the command and the code that the person approved.
+    CREATE TABLE apps (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        icon TEXT NOT NULL,
+        source TEXT NOT NULL,
+        origin TEXT NOT NULL,
+        server TEXT NOT NULL,
+        approved TEXT NOT NULL DEFAULT '',
+        state TEXT NOT NULL,
+        problem TEXT NOT NULL DEFAULT '',
+        bots TEXT NOT NULL DEFAULT '[]',
+        saved TEXT NOT NULL DEFAULT '[]'
+    );
+    CREATE TABLE app_tools (
+        app TEXT NOT NULL REFERENCES apps (id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        schema TEXT NOT NULL,
+        class TEXT NOT NULL,
+        says_read INTEGER NOT NULL,
+        off_for TEXT NOT NULL DEFAULT '[]',
+        PRIMARY KEY (app, name)
+    );
+    CREATE TABLE app_sources (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        place TEXT NOT NULL UNIQUE,
+        commit_id TEXT NOT NULL DEFAULT '',
+        problem TEXT NOT NULL DEFAULT ''
+    );
+    -- `token` is a hash, so the file cannot give access.
+    CREATE TABLE outside_agents (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE,
+        token TEXT NOT NULL,
+        level TEXT NOT NULL,
+        bots TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        used INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE setup (key TEXT PRIMARY KEY, bots TEXT NOT NULL);
 "];
 
 pub struct Db(Mutex<Connection>);

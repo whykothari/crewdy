@@ -8,8 +8,8 @@ use crate::harness::{self, Decision, Halt, Harness, Listen, Stop, Turn, Update};
 use crate::history::{self, Ending, Session, cut};
 use crate::platform::Sound;
 use crate::state::{Bot, State};
-use crate::delegate::Thread;
-use crate::{Result, audit, bot_dir, chats, data_dir, memory, only_mine, profile, routines, settings, skills, state_path, tasks};
+use crate::delegate::{self, Thread};
+use crate::{Result, audit, bot_dir, chats, data_dir, memory, only_mine, profile, routines, settings, setup, skills, state_path, tasks};
 use crewdy_protocol::{Approval, Exchange, NOTICE, Notice, STREAM, Stream, Tokens};
 use serde_json::json;
 use std::collections::{HashMap, VecDeque};
@@ -240,7 +240,7 @@ fn handoff(turns: &[Exchange], bot: &str, name_of: impl Fn(&str) -> String) -> S
             turn.calls.iter().map(|call| format!("[{name} used {}: {}]", call.name, short(&call.input))).collect();
         let mut lines = Vec::new();
         if !turn.prompt.is_empty() {
-            let author = turn.origin.strip_prefix("bot:").map_or_else(|| "Person".into(), &name_of);
+            let author = history::author(&turn.origin, &name_of).unwrap_or_else(|| "Person".into());
             let to = if turn.bot == bot { String::new() } else { format!(", to {name}") };
             lines.push(format!("{author}{to}: {}", turn.prompt));
         }
@@ -476,7 +476,8 @@ impl Crewdy {
             }
         };
         let memories = memory::for_prompt(&self.db, &bot.id).unwrap_or_default();
-        let text = format!("{}\n\n{about}", profile::text(&bot, &profile::instructions(&bot.id), &memories));
+        let theirs = setup::memory_for(&self.db, &bot.id).unwrap_or_default();
+        let text = format!("{}\n\n{about}", profile::text(&bot, &profile::instructions(&bot.id), &memories, &theirs));
         let text = text.trim_end();
         let live = Live {
             crewdy: self,
@@ -507,6 +508,7 @@ impl Crewdy {
             self.gateway.close(gateway);
         }
         self.approvals.drop_turn(job.turn);
+        self.calls.drop_turn(job.turn);
         // A call that a stop or a failure cut off still gets its row in the log.
         let cut_off: Vec<String> = live.draft.lock().unwrap().open.keys().cloned().collect();
         for id in cut_off {
@@ -744,10 +746,15 @@ impl Crewdy {
         if let Some(routine) = routines::of_turn(&self.db, turn)? {
             return self.start_routine(&routine, "Tried again", &before, Some(turn));
         }
-        let text = before + &skills::expand(&skills::list(&self.db)?, &old.bot, &old.prompt)?;
+        // The words of a bot or of an outside agent do not become the person's words when the person tries again.
+        let (lane, text) = if history::author(&old.origin, |id| id.into()).is_some() {
+            (Lane::Bot, delegate::request(&old.origin, &old.prompt, |id| self.name_of(id)))
+        } else {
+            (Lane::Person, skills::expand(&setup::all_skills(&self.db)?, &old.bot, &old.prompt)?)
+        };
         let new = history::add(&self.db, &chat, &old.bot, &old.origin, &old.prompt, "queued")?;
         tasks::move_turn(&self.db, turn, new)?;
-        self.queue_job(Job::new(new, &chat, &old.bot, text, Lane::Person));
+        self.queue_job(Job::new(new, &chat, &old.bot, before + &text, lane));
         Ok(())
     }
 
@@ -773,6 +780,7 @@ impl Crewdy {
         while !self.queue.is_empty() && start.elapsed() < QUIT_WAIT {
             thread::sleep(STREAM_EVERY);
         }
+        self.connections.close_all();
     }
 }
 

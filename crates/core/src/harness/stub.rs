@@ -3,12 +3,10 @@
 
 use super::process::Stop;
 use super::{Decision, Halt, Harness, Listen, READY, Turn, Update, info};
-use crate::DATA_DIR_VAR;
+use crate::{DATA_DIR_VAR, gateway};
 use crate::approvals::{Ask, SHELL};
 use crewdy_protocol::{Harness as HarnessInfo, Tokens};
 use serde_json::{Value, json};
-use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::thread;
 use std::time::Duration;
 
@@ -26,24 +24,13 @@ pub fn testing() -> bool {
     cfg!(test) || std::env::var_os(DATA_DIR_VAR).is_some()
 }
 
-/// Core has no network code in the app. The real agents call the gateway themselves, and this one has no program to do it.
-/// The text that a gateway tool gives, and whether it worked.
+/// The text that a gateway tool gives, and whether it worked. The real agents call the gateway themselves.
 fn call_gateway(turn: &Turn, name: &str, input: &str) -> crate::Result<(String, bool)> {
     let access = turn.gateway.ok_or("The gateway does not run")?;
     let input: Value = serde_json::from_str(input)?;
     let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": input}}).to_string();
-    let (host, path) = access.url.trim_start_matches("http://").split_once('/').ok_or("bad address")?;
-    let mut stream = TcpStream::connect(host)?;
-    write!(
-        stream,
-        "POST /{path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\n\
-         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        access.token,
-        body.len()
-    )?;
-    let mut answer = String::new();
-    stream.read_to_string(&mut answer)?;
-    let answer: Value = serde_json::from_str(answer.split_once("\r\n\r\n").ok_or("no answer")?.1)?;
+    let port = access.url.trim_end_matches(gateway::PATH).rsplit(':').next().ok_or("bad address")?.parse()?;
+    let answer: Value = serde_json::from_str(&gateway::post(port, &access.token, &body)?.1)?;
     let result = &answer["result"];
     Ok((result["content"][0]["text"].as_str().unwrap_or_default().into(), result["isError"] == false))
 }

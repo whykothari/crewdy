@@ -53,13 +53,13 @@ fn tool(item: &Value) -> Option<Ask> {
         "commandExecution" => ask(SHELL, shell::unwrap(item["command"].as_str().unwrap_or_default())),
         "fileChange" => {
             let changes = item["changes"].as_array().cloned().unwrap_or_default();
-            let deletes = changes.iter().any(|change| change["kind"]["type"] == "delete");
+            let kind = changes.iter().any(|change| change["kind"]["type"] == "delete").then_some("delete");
             let lines = changes.iter().map(|change| {
                 let kind = change["kind"]["type"].as_str().unwrap_or("change");
                 format!("{kind} {}\n{}", change["path"].as_str().unwrap_or_default(), change["diff"].as_str().unwrap_or_default())
             });
             let paths = changes.iter().filter_map(|change| change["path"].as_str().map(Into::into)).collect();
-            Ask { deletes, paths, ..ask(EDIT, lines.collect::<Vec<_>>().join("\n")) }
+            Ask { kind, paths, ..ask(EDIT, lines.collect::<Vec<_>>().join("\n")) }
         }
         "webSearch" => ask("Web search", item["query"].as_str().unwrap_or_default().into()),
         "mcpToolCall" | "dynamicToolCall" => ask(item["tool"].as_str()?, detail(&item["arguments"])),
@@ -149,12 +149,12 @@ impl Reader {
     fn answer(&self, method: &str, params: &Value, folder: &Path, listen: &dyn Listen) -> Value {
         let call = params["itemId"].as_str().unwrap_or_default();
         let known = self.tools.get(call).cloned();
-        let unknown = |tool: &str| Ask { call: call.into(), tool: tool.into(), input: "Unknown".into(), deletes: true, ..Ask::default() };
+        let unknown = |tool: &str| Ask { call: call.into(), tool: tool.into(), input: "Unknown".into(), kind: Some("delete"), ..Ask::default() };
         let mut ask = match method {
             "item/commandExecution/requestApproval" => {
                 let mut ask = known.unwrap_or_else(|| unknown(SHELL));
                 if let Some(command) = params["command"].as_str().filter(|command| !command.trim().is_empty()) {
-                    (ask.input, ask.deletes) = (shell::unwrap(command), false);
+                    (ask.input, ask.kind) = (shell::unwrap(command), None);
                 } else if ask.input.trim().is_empty() {
                     ask = unknown(SHELL);
                 }
@@ -324,7 +324,7 @@ mod tests {
         let asks = log.asks();
         let empty = json!({"itemId": "none", "command": null});
         reader.answer("item/commandExecution/requestApproval", &empty, Path::new("/tmp"), &log);
-        assert!(log.asks()[2].deletes);
+        assert_eq!(log.asks()[2].kind, Some("delete"));
         assert_eq!((asks[0].tool.as_str(), asks[0].input.as_str(), asks[0].flagged, asks[1].flagged), (SHELL, "ls", false, true));
         let done = json!({"type": "commandExecution", "id": "c1", "command": "ls", "status": "failed", "aggregatedOutput": "no"});
         reader.read("item/completed", &json!({"item": done}), &log).unwrap();
@@ -339,7 +339,7 @@ mod tests {
         let item = json!({"type": "fileChange", "id": "f1", "changes": [{"path": "a.md", "kind": {"type": "delete"}, "diff": "-a"}]});
         reader.read("item/started", &json!({"item": item}), &log).unwrap();
         assert_eq!(reader.answer("item/fileChange/requestApproval", &json!({"itemId": "f1"}), Path::new("/tmp"), &log), json!({"decision": "decline"}));
-        assert!(log.asks()[0].deletes);
+        assert_eq!(log.asks()[0].kind, Some("delete"));
         assert_eq!(reader.answer("other", &json!({}), Path::new("/tmp"), &log), json!({"decision": "decline"}));
         assert_eq!(reader.answer("item/permissions/requestApproval", &json!({}), Path::new("/tmp"), &log)["permissions"], json!({}));
     }

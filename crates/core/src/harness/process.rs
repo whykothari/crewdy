@@ -27,6 +27,9 @@ const CHECK_LIMIT: Duration = Duration::from_secs(15);
 const HIDDEN: [&str; 6] =
     ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY", "CLAUDECODE"];
 
+/// What the program of an app gets from Crewdy's own environment.
+const KEPT: [&str; 7] = ["HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR", "XDG_RUNTIME_DIR"];
+
 const RUN: u8 = 0;
 const PAUSE: u8 = 1;
 const STOP: u8 = 2;
@@ -98,6 +101,17 @@ pub fn command(program: &Path) -> Command {
     }
     for name in HIDDEN {
         command.env_remove(name);
+    }
+    command
+}
+
+/// A command for the program of an app. It gets only the names that a program needs to run, so no key in Crewdy's own
+/// environment reaches it.
+pub fn plain_command(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.env_clear().envs(std::env::vars_os().filter(|(name, _)| KEPT.iter().any(|kept| name == kept)));
+    if let Ok(path) = std::env::join_paths(folders()) {
+        command.env("PATH", path);
     }
     command
 }
@@ -187,15 +201,19 @@ impl Agent {
             if stop.is_stopped() {
                 return Err(Halt::Stopped);
             }
-            match self.lines.recv_timeout(TICK) {
-                // An agent can print a line that is not JSON, such as an update notice.
-                Ok(line) => match serde_json::from_str(&line) {
-                    Ok(message) => return Ok(message),
-                    Err(_) => continue,
-                },
-                Err(RecvTimeoutError::Timeout) => continue,
-                Err(RecvTimeoutError::Disconnected) => return Err(self.ended()),
+            if let Some(message) = self.poll(TICK)? {
+                return Ok(message);
             }
+        }
+    }
+
+    /// The next message, or none when it does not come in time.
+    pub fn poll(&mut self, limit: Duration) -> Result<Option<Value>, Halt> {
+        match self.lines.recv_timeout(limit) {
+            // An agent can print a line that is not JSON, such as an update notice.
+            Ok(line) => Ok(serde_json::from_str(&line).ok()),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err(self.ended()),
         }
     }
 

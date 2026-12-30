@@ -6,7 +6,7 @@ use crate::db::Db;
 use crate::{Result, data_dir, only_mine};
 use crewdy_protocol::Skill;
 use rusqlite::{OptionalExtension, params};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const NAME_LENGTH: std::ops::RangeInclusive<usize> = 2..=40;
 const TEXT_LIMIT: usize = 20_000;
@@ -40,7 +40,25 @@ fn read(db: &Db, name: &str) -> Result<Skill> {
         .query_row("SELECT is_on, bots FROM skills WHERE name = ?", [name], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?;
     let (on, bots) = row.unwrap_or_default();
-    Ok(Skill { name: name.into(), description, instructions, bots: serde_json::from_str(&bots).unwrap_or_default(), on })
+    Ok(Skill { name: name.into(), description, instructions, bots: serde_json::from_str(&bots).unwrap_or_default(), on, source: String::new() })
+}
+
+/// A skill of an app or of another agent. It can use other files in its folder, so the bot gets the place.
+pub fn in_file(path: &Path) -> Option<Skill> {
+    let place = path.parent()?;
+    let name = place.file_name()?.to_str()?.to_lowercase();
+    check_name(&name).ok()?;
+    let (description, text) = parse(&std::fs::read_to_string(path).ok().filter(|text| text.len() <= TEXT_LIMIT * 4)?);
+    let instructions = format!("{text}\n\nThe files of this skill are in {}", place.display());
+    Some(Skill { name, description, instructions, source: path.display().to_string(), ..Skill::default() })
+}
+
+/// Every skill in the folders below `folder`, by name.
+pub fn in_folder(folder: &Path) -> Vec<Skill> {
+    let files = std::fs::read_dir(folder).into_iter().flatten();
+    let mut found: Vec<Skill> = files.filter_map(|file| in_file(&file.ok()?.path().join("SKILL.md"))).collect();
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    found
 }
 
 /// Every skill on disk, by name.

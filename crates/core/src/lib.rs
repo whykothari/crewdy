@@ -2,33 +2,44 @@
 //! so `cargo test -p crewdy-core` tests it alone, and a server can use it later.
 
 pub mod api;
+mod apps;
 mod approvals;
 mod audit;
 pub mod bpe;
+mod calls;
+mod catalog;
 mod chats;
+mod connect;
 mod db;
 mod delegate;
 mod fetch;
 pub mod gateway;
 mod harness;
+mod hash;
 mod history;
 mod learn;
 mod mascot;
+mod mcp;
 mod memory;
 mod outgoing;
+pub mod outside;
 mod pages;
 pub mod platform;
 mod profile;
 mod redact;
 mod routines;
 mod schedule;
+mod secrets;
 pub mod settings;
+mod setup;
 mod shell;
+mod signin;
 mod skills;
 pub mod speech;
 pub mod state;
 mod tasks;
 mod turns;
+mod web;
 
 use std::path::PathBuf;
 
