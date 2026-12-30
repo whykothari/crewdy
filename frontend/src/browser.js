@@ -214,6 +214,7 @@ function showSteps(steps, full = false) {
 async function endLesson() {
   const { dialog, bot } = steering;
   const done = document.getElementById("computer-done");
+  if (done.disabled) return;
   done.disabled = true;
   await steering.queue;
   try {

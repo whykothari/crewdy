@@ -835,8 +835,15 @@ impl Crewdy {
         self.end_work(bot, "You reset the browser of this bot");
         self.browsers.close(bot);
         let profile = bot_dir(bot).join(FOLDER);
-        if profile.exists() {
-            std::fs::remove_dir_all(profile)?;
+        // The last parts of the browser can still write for a moment, and then the folder is not empty.
+        let mut left = 20;
+        while profile.exists() {
+            match std::fs::remove_dir_all(&profile) {
+                Err(error) if left == 0 => return Err(error.into()),
+                Err(_) => thread::sleep(Duration::from_millis(100)),
+                Ok(()) => {}
+            }
+            left -= 1;
         }
         self.changed();
         Ok(())
