@@ -8,6 +8,9 @@ const settingsKey = `${mod}+Comma`;
 const openPane = async (page, name) => { await page.keyboard.press(settingsKey); await page.click(`#settings-nav >> text=${name}`); };
 const lines = (page) => page.$$eval("#access-lines li", (nodes) => nodes.map((node) => node.textContent));
 
+// The window takes no second change of the access while it saves the first.
+const saved = (page) => page.waitForFunction(() => !access.saving);
+
 await test("a bot reaches more only after a yes, and another bot keeps its limits", async ({ page, server }) => {
   const [nova, rex] = await openCrew(page, server, "Nova", "Rex");
   await page.click(`#assistants [data-bot="${nova}"]`);
@@ -18,14 +21,17 @@ await test("a bot reaches more only after a yes, and another bot keeps its limit
   assert.equal((await call(server, "sandbox", { bot: nova })).own, null, "nothing changes before the yes");
   await page.click("#access-sheet >> text=Allow");
   await page.waitForSelector("#profile .access-sites >> text=github.com >> nth=0");
+  await saved(page);
   await page.fill("#profile [data-key=access-site]", "https://Docs.rs/serde");
   await page.press("#profile [data-key=access-site]", "Enter");
   await page.waitForSelector("#access-lines >> text=Commands can reach docs.rs.");
   await page.click("#access-sheet >> text=Allow");
   await page.waitForSelector("#profile .chip >> text=docs.rs");
+  await saved(page);
   await page.fill("#profile [data-key=access-folder]", "/");
   await page.press("#profile [data-key=access-folder]", "Enter");
   await page.waitForSelector("#profile [role=alert] >> text=Pick a smaller folder");
+  await saved(page);
   await shot(page, "access");
   const notes = `${server.data}-notes`;
   mkdirSync(notes);
@@ -33,6 +39,7 @@ await test("a bot reaches more only after a yes, and another bot keeps its limit
   await page.press("#profile [data-key=access-folder]", "Enter");
   await page.click("#access-sheet >> text=Allow");
   await page.waitForSelector("#profile .access-path");
+  await saved(page);
   rmdirSync(notes);
   const { own } = await call(server, "sandbox", { bot: nova });
   assert.deepEqual([own.preset, own.sites.includes("docs.rs"), own.folders.length, own.folders[0].write], ["standard", true, 1, false]);
@@ -49,6 +56,7 @@ await test("the choice for all bots holds after another setting changes", async 
   await page.waitForSelector("#access-lines >> text=read your files and reach every web site");
   await page.click("#access-sheet >> text=Allow");
   await page.waitForSelector("#settings .line-button >> text=Open");
+  await saved(page);
   await page.click("#settings [data-key=access-strict]");
   await page.waitForSelector("#settings .line-button >> text=Strict");
   assert.equal(await page.isVisible("#access-sheet"), false);
