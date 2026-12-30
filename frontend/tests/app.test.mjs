@@ -206,7 +206,7 @@ await test("Settings saves each change and Cmd+comma opens it", async (page) => 
   assert.equal(await page.evaluate(() => calls.some(([cmd]) => cmd === "clear_history")), false);
   await page.click("text=Click Again to Clear");
   await page.waitForFunction(() => document.getElementById("settings-status").textContent === "Chats cleared");
-  assert.deepEqual(await page.$$eval("#settings-nav button", (n) => n.map((b) => b.textContent)), ["General", "Appearance", "Voice", "Listening", "Notices", "Skills", "Rules", "Activity log", "Privacy"]);
+  assert.deepEqual(await page.$$eval("#settings-nav button", (n) => n.map((b) => b.textContent)), ["General", "Appearance", "Voice", "Listening", "Notices", "Skills", "Apps", "Outside agents", "Your setup", "Rules", "Activity log", "Privacy"]);
   await page.click("#settings-done");
   assert.equal(await page.isVisible("#settings"), false);
 });
