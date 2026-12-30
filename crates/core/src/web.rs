@@ -200,12 +200,11 @@ pub mod tests {
 
     /// A server that gives each answer once, in order. It returns its address, and then each request that it got.
     pub fn serve(answers: Vec<String>) -> (String, std::thread::JoinHandle<Vec<String>>) {
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        (format!("http://127.0.0.1:{port}"), serve_at(port, answers))
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        (format!("http://{}", server.local_addr().unwrap()), serve_on(server, answers))
     }
 
-    pub fn serve_at(port: u16, answers: Vec<String>) -> std::thread::JoinHandle<Vec<String>> {
-        let server = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    pub fn serve_on(server: TcpListener, answers: Vec<String>) -> std::thread::JoinHandle<Vec<String>> {
         std::thread::spawn(move || {
             let mut got = Vec::new();
             for answer in answers {
