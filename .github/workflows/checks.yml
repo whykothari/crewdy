@@ -45,12 +45,14 @@ jobs:
             !target/test-report
           key: ${{ matrix.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
       # Speech tests need the macOS voice and the models, so test-all.sh leaves them out.
+      # A test that hangs must stop before the job does, so that the next steps can still show the logs.
       - run: ./scripts/test-all.sh
+        timeout-minutes: 25
       - name: Show the end of each log
         if: failure()
         run: tail -n 80 target/test-report/logs/*.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
+        if: always()
         with:
           name: test-report-${{ matrix.os }}
           path: target/test-report
