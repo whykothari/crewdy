@@ -160,7 +160,7 @@ cargo run -p crewdy -- add Nova
 
 Say the name of the bot, then your prompt. Stop talking to send it. To stop a prompt, end it with "cancel". You can also type a prompt in the chat of the bot.
 
-After a bot speaks, a soft tone says that it listens. Answer it with no name. Say "thanks" or "stop" to end the talk. Change the time to answer in Settings, or turn it off. Voice match does not check these answers, but a spoken yes to a risky action always needs the name of the bot and your voice.
+After a bot speaks, a soft tone says that it listens. Answer it with no name. Say "thanks" or "stop" to end the talk. Change the time to answer in Settings, or turn it off. Crewdy sends an answer only when the voice matches yours. More names make the match better, because each name that you record adds to your voice print.
 
 ### Put bots in a group
 

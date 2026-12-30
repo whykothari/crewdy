@@ -35,10 +35,11 @@ const KEPT: [&str; 7] = ["HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR", "
 /// What only an agent gets: its own settings folder, the way to the network, and on Linux the way to the key store and
 /// to a browser for a sign-in. The commands of an agent can read all of this, so a key must not be in it. An agent
 /// that sees a provider key would also bill the key and not the plan.
-const KEPT_BY_AGENTS: [&str; 21] = [
+const KEPT_BY_AGENTS: [&str; 22] = [
     "TERM", "TZ", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy",
     "https_proxy", "all_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
-    "DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "BROWSER", "__CF_USER_TEXT_ENCODING",
+    "DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "BROWSER", "KDE_SESSION_VERSION",
+    "__CF_USER_TEXT_ENCODING",
 ];
 
 const RUN: u8 = 0;

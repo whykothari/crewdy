@@ -63,6 +63,13 @@ pub fn new_token() -> Result<String> {
     Ok(base64::prelude::BASE64_URL_SAFE_NO_PAD.encode(bytes))
 }
 
+/// Makes a folder with a name that nothing else has, and returns its real path.
+fn new_folder(above: &std::path::Path, name: &str) -> Result<std::path::PathBuf> {
+    let folder = above.join(format!("{name}-{}", new_token()?));
+    std::fs::create_dir_all(&folder)?;
+    Ok(folder.canonicalize()?)
+}
+
 /// Makes a file or folder that only this user can open, because chats and instructions are private.
 fn only_mine(path: &std::path::Path) -> std::io::Result<()> {
     #[cfg(unix)]

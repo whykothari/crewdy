@@ -25,6 +25,9 @@ const SECOND_CHANCE_SECONDS: f32 = 6.0;
 const NAME_TAIL_SECONDS: f32 = 0.1;
 const QUIET_FRAME_RATIO: f32 = 0.1;
 pub const VOICE_MATCH: f32 = 0.45;
+/// The voice match for an answer with no wake name. It is higher, because an answer does not hold the name that the voice
+/// print comes from, and the microphone opens for it with no name. `answers_need_the_own_voice` in `tests/flow.rs` prints the numbers.
+pub const ANSWER_MATCH: f32 = 0.5;
 
 pub struct Engine {
     dir: std::path::PathBuf,
@@ -383,10 +386,11 @@ impl<'a> Listener<'a> {
                         .trim()
                         .to_string()
                 });
-            let voice = cosine(
-                &self.engine.embedding(self.rate, &active.audio)?,
-                &self.voice,
-            );
+            // Speech that is too short to know the voice is no match. It must not end the loop that listens.
+            let voice = self
+                .engine
+                .embedding(self.rate, &active.audio)
+                .map_or(0.0, |heard| cosine(&heard, &self.voice));
             return Ok(Some(Event::Prompt {
                 bot: active.bot,
                 text,
