@@ -129,6 +129,10 @@ pub fn tools(agent: &OutsideAgent) -> Vec<Value> {
             &["bot"],
         ),
     ];
+    // Some agents run a tool that only reads with no question.
+    for tool in &mut tools {
+        tool["annotations"] = json!({"readOnlyHint": true});
+    }
     if agent.level == ASK {
         tools.push(tool(
             "ask_bot",

@@ -218,6 +218,8 @@ pub struct Page {
     /// Goes up with each save. A save from an old revision is refused.
     pub revision: i64,
     pub updated: u64,
+    /// The chat where the bot made it.
+    pub chat: String,
 }
 
 /// Instructions that the person runs by name.

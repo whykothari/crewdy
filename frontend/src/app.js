@@ -1125,13 +1125,16 @@ function showNotice({ chat, title, text, level }) {
   if (chat && chat === view?.page && !screen && document.hasFocus()) return;
   const list = document.getElementById("notices");
   const node = element("div", { className: `notice ${level}`, dataset: { chat } });
+  const same = [...list.children].find((old) => old.dataset.chat === chat && old.querySelector(".notice-text").textContent === title + text);
+  same?.remove();
   const open = element("button", { type: "button", className: "notice-text" }, element("span", { className: "notice-title" }, title), element("span", { className: "muted" }, text));
   open.addEventListener("click", () => { node.remove(); if (pageOf(chat)) openPage(chat); });
   const close = element("button", { type: "button", className: "close", ariaLabel: "Close" }, icon("close"));
   close.addEventListener("click", () => node.remove());
   node.append(open, close);
   list.append(node);
-  while (list.children.length > NOTICES_SHOWN) list.firstElementChild.remove();
+  // An urgent line stays longest.
+  while (list.children.length > NOTICES_SHOWN) (list.querySelector(".notice:not(.urgent)") ?? list.firstElementChild).remove();
   if (level !== "urgent") setTimeout(() => node.remove(), NOTICE_MS);
 }
 
@@ -3436,7 +3439,7 @@ function skillsSection() {
   return [
     setting("Your skills", add, "A skill saves a long request once. Type / and its name in a chat, or say “run” and its name."),
     element("div", { className: "skills" }, ...(list?.length ? list.map(skillRow) : [element("p", { className: "muted log-empty" }, list ? "No skills yet" : "Loading…")])),
-    element("p", { className: "setting muted" }, "Each skill is a file in the skills folder of Crewdy, and you can edit it there. A skill that Crewdy finds in this folder is off until you turn it on."),
+    element("p", { className: "setting muted" }, "Each skill is a file in the skills folder of Crewdy, and you can edit it there. A skill that is new or changed in this folder is off until you turn it on."),
   ];
 }
 

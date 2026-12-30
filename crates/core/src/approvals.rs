@@ -23,6 +23,7 @@ pub const LEVELS: [&str; 3] = ["allow", "ask", "never"];
 pub const SHELL: &str = "Shell";
 pub const EDIT: &str = "Edit files";
 const FETCH: &str = "WebFetch";
+const READ: &str = "Read";
 /// The longest action that a rule can hold.
 const RULE_LIMIT: usize = 500;
 
@@ -118,6 +119,12 @@ fn holds(rule: &str, ask: &Ask) -> bool {
         }
 }
 
+/// True for a tool that can take text out of this computer, such as a mail tool that the agent has itself. A shell line
+/// is a message only when `shell` finds one.
+fn can_send(tool: &str, own: bool) -> bool {
+    !own && ![SHELL, EDIT, READ, "WebSearch", "Web search"].contains(&tool)
+}
+
 /// One plain line for the card.
 fn title(ask: &Ask) -> String {
     if !ask.title.is_empty() {
@@ -128,7 +135,7 @@ fn title(ask: &Ask) -> String {
         SHELL => "Run a command".into(),
         EDIT => "Change files".into(),
         FETCH => "Open a web page".into(),
-        "Read" => "Read a file".into(),
+        READ => "Read a file".into(),
         "create_routine" => "Make a routine".into(),
         "create_tracker" => "Watch a page".into(),
         "pause_routine" => "Resume a routine".into(),
@@ -239,7 +246,7 @@ impl Approvals {
 
     /// Puts an action on the list. The answer comes from `wait`.
     pub fn add(&self, chat: &str, bot: &str, turn: i64, ask: &Ask, kind: Option<&str>, folder: &Path) -> Approval {
-        let leaves = kind == Some("message");
+        let leaves = kind == Some("message") || can_send(&ask.tool, ask.own);
         let detail = redact(&ask.input);
         let approval = Approval {
             id: format!("a{}", self.count.fetch_add(1, Ordering::Relaxed)),
@@ -421,6 +428,9 @@ mod tests {
         assert!(approvals.decide(&second.id, "once").is_err());
         let mail = approvals.add("b1", "b1", 1, &shell("mail -s 'Card 4111 1111 1111 1111' sam@example.com"), Some("message"), folder);
         assert!(mail.warnings[0].contains("1111") && !mail.detail.contains("4111"));
+        let send = |own| Ask { tool: "mcp__mail__send".into(), input: "Card 4111 1111 1111 1111".into(), own, ..Ask::default() };
+        assert_eq!(approvals.add("b1", "b1", 1, &send(false), None, folder).warnings.len(), 1);
+        assert!(approvals.add("b1", "b1", 1, &send(true), None, folder).warnings.is_empty());
         let third = approvals.add("b1", "b1", 2, &shell("rm c"), None, folder);
         assert_eq!(approvals.wait_until(&third, || true), None);
         assert_eq!(approvals.same(2, &shell("rm c")), Some(third.clone()));
