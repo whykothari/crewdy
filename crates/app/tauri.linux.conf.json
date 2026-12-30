@@ -11,7 +11,7 @@
       "deb": {
         "section": "utils",
         "depends": ["libasound2t64 | libasound2", "speech-dispatcher", "curl", "bzip2"],
-        "recommends": ["libsecret-tools", "libnotify-bin", "xdg-utils", "git"],
+        "recommends": ["libsecret-tools", "libnotify-bin", "xdg-utils", "zenity", "git"],
         "files": {
           "/usr/share/doc/crewdy/copyright": "../../LICENSE"
         }

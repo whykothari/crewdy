@@ -3,6 +3,7 @@
 import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
 import { rmSync } from "node:fs";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import assert from "node:assert/strict";
@@ -28,6 +29,11 @@ const screenshotStyle = (text) => shooting && text.startsWith("Refused to apply 
 if (typeof WebSocket !== "function") throw new Error("These tests need Node.js 22 or newer");
 
 export const browser = await playwright[engine].launch();
+// The page picks its keys from the name of the browser. WebKit calls itself a Mac on Linux too.
+const probe = await browser.newPage();
+const mac = await probe.evaluate(() => navigator.userAgent.includes("Mac"));
+export const mod = mac ? "Meta" : "Control";
+await probe.close();
 const results = [];
 
 // Starts a server and waits for the line with the page address.
@@ -36,7 +42,8 @@ export function serve() {
     const child = spawn(binary, ["serve", "--test"], { stdio: ["ignore", "pipe", "pipe"] });
     const log = [];
     let out = "";
-    child.stderr.on("data", (chunk) => log.push(...String(chunk).trim().split("\n")));
+    // A line can come in more than one piece.
+    createInterface({ input: child.stderr }).on("line", (line) => log.push(line));
     child.stdout.on("data", (chunk) => {
       out += chunk;
       const page = out.match(/^Page: (.+)$/m)?.[1];

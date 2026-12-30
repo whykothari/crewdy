@@ -2,9 +2,9 @@
 import assert from "node:assert/strict";
 import { mkdirSync, readdirSync, rmdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { test, shot, open, call, crew, openCrew, until, say } from "./server-kit.mjs";
+import { test, shot, mod, open, call, crew, openCrew, until, say } from "./server-kit.mjs";
 
-const settingsKey = process.platform === "darwin" ? "Meta+Comma" : "Control+Comma";
+const settingsKey = `${mod}+Comma`;
 const openPane = async (page, name) => { await page.keyboard.press(settingsKey); await page.click(`#settings-nav >> text=${name}`); };
 const lines = (page) => page.$$eval("#access-lines li", (nodes) => nodes.map((node) => node.textContent));
 

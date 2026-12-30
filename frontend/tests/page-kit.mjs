@@ -19,6 +19,11 @@ export const engine = process.argv[3];
 export const shot = (page, name) => shots && page.screenshot({ path: path.join(shots, `${engine}-${name}.png`) });
 
 export const browser = await playwright[engine].launch();
+// The page picks its keys from the name of the browser. WebKit calls itself a Mac on Linux too.
+const probe = await browser.newPage();
+export const mac = await probe.evaluate(() => navigator.userAgent.includes("Mac"));
+export const mod = mac ? "Meta" : "Control";
+await probe.close();
 const results = [];
 
 export async function open(size = { width: 1180, height: 720 }, scheme = "light") {
@@ -81,8 +86,6 @@ export const small = async (page) => {
 
 export const ask = (page, text) => page.fill("#prompt", text).then(() => page.press("#prompt", "Enter"));
 
-export const mod = process.platform === "darwin" ? "Meta" : "Control";
-
 export const invoked = (page, name) => page.evaluate((cmd) => calls.filter(([c]) => c === cmd).map(([, args]) => args), name);
 
 export const tab = (page, name) => page.click(`#profile [data-key="tab-${name}"]`);
@@ -90,7 +93,7 @@ export const tab = (page, name) => page.click(`#profile [data-key="tab-${name}"]
 export const focused = (page) => page.evaluate(() => { const { id, dataset, textContent } = document.activeElement; return id || dataset.key || textContent; });
 
 export const openPane = async (page, name) => {
-  await page.keyboard.press(process.platform === "darwin" ? "Meta+Comma" : "Control+Comma");
+  await page.keyboard.press(`${mod}+Comma`);
   await page.click(`#settings-nav >> text=${name}`);
 };
 

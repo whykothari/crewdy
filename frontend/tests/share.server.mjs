@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
-import { browser, call, open, openCrew, say, shot, test, until } from "./server-kit.mjs";
+import { browser, call, mod, open, openCrew, say, shot, test, until } from "./server-kit.mjs";
 
 const press = (page, id, label) => page.click(`#${id} .flow-acts >> text="${label}"`);
 const opened = (server) => server.log.filter((line) => line.startsWith("open: ")).map((line) => new URL(line.slice(6)));
@@ -110,7 +110,7 @@ await test("tool details go in the file only with the switch", async ({ page, se
 
 await test("a report opens a filled GitHub page only after the last step", async ({ page, server }) => {
   await openCrew(page, server, "Nova");
-  await page.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
+  await page.keyboard.press(`${mod}+k`);
   await page.fill("#palette-input", "report");
   await page.keyboard.press("Enter");
   await page.fill("#report textarea", "Stop does nothing");
