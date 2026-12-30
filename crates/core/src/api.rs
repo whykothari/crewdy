@@ -9,7 +9,7 @@ use crate::calls::Calls;
 use crate::connect::Connections;
 use crate::db::Db;
 use crate::platform::{self, Sound};
-use crate::speech::{Engine, Event, Listener, VOICE_MATCH};
+use crate::speech::{ANSWER_MATCH, Engine, Event, Listener, VOICE_MATCH};
 use crate::state::{self, Bot, State};
 use crate::talk::{self, Conversation, Next, Talk, Talks};
 use crate::turns::{Lane, Queue};
@@ -390,6 +390,10 @@ impl Crewdy {
             "approve_app" => Ok(serde_json::to_value(self.approve_app(&arg::<String>(args, "app")?, &arg::<String>(args, "place")?)?)?),
             "reconnect_app" => Ok(serde_json::to_value(self.connect(&arg::<String>(args, "app")?)?)?),
             "sign_in_app" => self.sign_in(&arg::<String>(args, "app")?).and_then(|()| done()),
+            "stop_sign_in" => {
+                self.stop_sign_in(&arg::<String>(args, "app")?);
+                done()
+            }
             "set_app_secret" => {
                 let (app, name, value): (String, String, String) = (arg(args, "app")?, arg(args, "name")?, arg(args, "value")?);
                 Ok(serde_json::to_value(self.set_app_secret(&app, &name, &value)?)?)
@@ -1114,7 +1118,7 @@ impl Crewdy {
         } else {
             chats::targets(&chats::get(&self.db, chat)?.ok_or("This bot is not in your crew")?, &state, text)
         };
-        let skills = setup::all_skills(&self.db)?;
+        let skills = self.skills_for(text)?;
         bots.into_iter().map(|bot| skills::expand(&skills, &bot, text).map(|text| (bot, text))).collect()
     }
 
@@ -1311,8 +1315,8 @@ impl Crewdy {
         }
     }
 
-    /// An answer to a spoken line, with no wake name. The voice match works only on a prompt with a wake name, because the
-    /// voice print holds the names, so any voice can answer in this short time.
+    /// An answer to a spoken line, with no wake name. Any voice that is near can speak in this time, so only the person's own
+    /// voice sends a prompt. Another voice can only end the talk or refuse.
     fn answered(&'static self, line: &Talk, text: &str, voice: f32) {
         let text = sentence(text);
         if text.is_empty() || talk::is_ending(&text) || text.to_lowercase().ends_with("cancel") {
@@ -1325,10 +1329,12 @@ impl Crewdy {
         let (chat, said) = called.map_or_else(|| (line.chat.clone(), text.clone()), |(word, rest)| (self.owner_of(&word).0, sentence(rest)));
         let result = match waiting.filter(|approval| approval.chat == chat) {
             Some(approval) => self.decide_aloud(&approval, &said, said != text && voice >= VOICE_MATCH),
+            None if voice < ANSWER_MATCH => Err(format!("Crewdy did not know this voice. Say {} first, then your answer.", self.name_of(&chat)).into()),
             None => self.deliver(&chat, &said),
         };
         if let Err(error) = result {
             self.host.play(Sound::Refused);
+            self.show(PROMPT, format!("{}: {said}", self.name_of(&chat)));
             self.show(STATUS, error.to_string());
         }
     }

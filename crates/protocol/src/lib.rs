@@ -528,6 +528,8 @@ pub struct SetupItem {
     pub path: String,
     /// The web address or the whole command of a server, or empty.
     pub place: String,
+    /// The ID of the app that this server became, or empty.
+    pub app: String,
     /// The bots that can use it.
     pub bots: Vec<String>,
     /// Why Crewdy cannot use it, or empty.

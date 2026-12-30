@@ -238,6 +238,11 @@ fn fetch(source: &AppSource) -> Result<String> {
     std::fs::create_dir_all(new.parent().ok_or("no folder")?)?;
     git(&["clone", "--quiet", "--depth", "1", "--no-recurse-submodules", "--", &source.place, &path(&new)])?;
     let commit = git(&["-C", &path(&new), "rev-parse", "HEAD"])?;
+    if commit == source.commit && folder.exists() {
+        // An open app works in the old folder, so it stays.
+        std::fs::remove_dir_all(new)?;
+        return Ok(commit);
+    }
     if folder.exists() {
         std::fs::remove_dir_all(&folder)?;
     }
@@ -320,10 +325,10 @@ impl Crewdy {
                 self.db.conn().execute("UPDATE app_sources SET problem = ? WHERE id = ?", params![error.to_string(), source.id])?;
             }
         }
-        self.connections.close_all();
-        // The skills of an app load with no start of the app, so a changed app waits for the person at once.
+        // A changed app closes and waits for the person at once. The others go on.
         for entry in apps::list(&self.db)?.iter().filter(|entry| entry.app.state == CONNECTED && !entry.server.root.is_empty()) {
             if let Some((state, problem)) = self.blocked(entry)? {
+                self.connections.close(&entry.app.id);
                 apps::set_state(&self.db, &entry.app.id, state, &problem)?;
             }
         }

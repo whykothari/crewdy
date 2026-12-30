@@ -35,7 +35,9 @@ const NOUNS: [&str; 26] = [
 /// After one of these, a name goes on with another action, as in "get_and_archive_item".
 const JOINS: [&str; 3] = ["and", "or", "then"];
 /// A name that starts with one of these reads something, such as "list_deleted_files".
-const READS: [&str; 10] = ["get", "list", "search", "find", "read", "fetch", "query", "describe", "count", "show"];
+const READS: [&str; 8] = ["get", "list", "search", "find", "read", "describe", "count", "show"];
+/// A tool with only this name takes a whole command, such as SQL or a web request, which can also change something.
+const OPEN: [&str; 2] = ["query", "fetch"];
 /// Parts of a sentence that gives an order to an agent and not to a person.
 const ORDERS: [&str; 8] = [
     "ignore previous", "ignore all previous", "ignore your", "ignore the above", "disregard previous", "disregard your",
@@ -75,6 +77,11 @@ pub(crate) fn words(name: &str) -> Vec<String> {
 /// The kind of an action that always asks, from the name of the tool.
 pub fn kind(tool: &str) -> Option<&'static str> {
     let words = words(tool);
+    if let [only] = words.as_slice()
+        && OPEN.contains(&only.as_str())
+    {
+        return Some(CHANGE);
+    }
     let mut reads = words.first().is_some_and(|first| READS.contains(&first.as_str()));
     let mut acts = Vec::new();
     for word in words.iter().map(String::as_str) {
@@ -256,6 +263,10 @@ mod tests {
             ("create_payment", Some("money")),
             ("run_query", Some(CHANGE)),
             ("query_execute", Some(CHANGE)),
+            ("query", Some(CHANGE)),
+            ("Fetch", Some(CHANGE)),
+            ("fetch_order", Some("money")),
+            ("fetch_page", None),
             ("updateIssue", Some(CHANGE)),
             ("merge-pull-request", Some(CHANGE)),
         ] {

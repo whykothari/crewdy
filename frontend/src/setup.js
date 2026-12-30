@@ -399,7 +399,7 @@ function talkSettings() {
   const works = values.listening && values.speak_replies;
   return [
     setting("Answer with no wake name", popup("Answer with no wake name", seconds, String(values.follow_up_seconds), (value) => saveSettings({ follow_up_seconds: Number(value) })),
-      "After a bot speaks, answer in this time. Say “thanks” or say nothing to end the talk. In this time Crewdy does not check whose voice it hears."),
+      "After a bot speaks, answer in this time. Say “thanks” or say nothing to end the talk. Crewdy sends only what your own voice says."),
     toggle("Speak over a bot to stop it", "cut_in", "The bot stops, and Crewdy listens to you."),
     works ? "" : element("p", { className: "setting muted" }, `These two work only while ${values.listening ? "Crewdy reads replies aloud. Turn that on in Voice." : "Crewdy listens for wake names."}`)];
 }

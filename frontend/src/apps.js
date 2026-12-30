@@ -79,7 +79,7 @@ function outsideLine(turn, speaker) {
 // The Connect Apps window. `view` is "home", "connected", "app", "card", "add", or "source".
 const appsSheet = {
   dialog: document.getElementById("apps"), body: document.getElementById("apps-body"), line: document.getElementById("apps-status"),
-  view: "home", id: "", card: null, bot: "", back: [], query: "", tag: "", tags: false, all: [], drafts: {}, busy: new Set(), waits: "", problem: "", key: false, setupOff: false,
+  view: "home", id: "", card: null, bot: "", back: [], query: "", tag: "", tags: false, all: [], drafts: {}, shown: new Set(), busy: new Set(), waits: "", problem: "", key: false, setupOff: false,
 };
 
 let newestApps = null;
@@ -117,13 +117,23 @@ function renderApps() {
     if (app?.state === "connected") appsStatus(connectedText(app), "ok");
     appsSheet.waits = "";
   }
-  const { view: name, id, card, bot, tag, tags, all, waits, key, setupOff, busy, back } = appsSheet;
+  const { view: name, id, card, bot, tag, tags, all, shown, waits, key, setupOff, busy, back } = appsSheet;
   const data = app ?? (["add", "source"].includes(name) ? null : lists.get(listName("list_apps", ""))?.json);
-  const signature = JSON.stringify([name, id, card, bot, tag, tags, all, waits, key, setupOff, [...busy], back.length, data, view.bots.map((item) => [item.id, item.name, item.avatar, item.mascot.color, Boolean(photoOf(item))])]);
+  const signature = JSON.stringify([name, id, card, bot, tag, tags, all, [...shown], waits, key, setupOff, [...busy], back.length, data, view.bots.map((item) => [item.id, item.name, item.avatar, item.mascot.color, Boolean(photoOf(item))])]);
   const inside = body.contains(document.activeElement);
   drawChanged(body, signature, APP_VIEWS[name]);
   if (inside && !body.contains(document.activeElement)) toAppsHead();
+  findCutTexts();
 }
+
+// Only the browser knows which texts are cut, and a narrow window cuts more of them.
+function findCutTexts() {
+  for (const more of appsSheet.body.querySelectorAll(".app-more[aria-expanded=false]")) {
+    const { scrollHeight, clientHeight } = more.previousSibling;
+    more.hidden = scrollHeight <= clientHeight;
+  }
+}
+window.addEventListener("resize", findCutTexts);
 
 const APP_VIEWS = {
   home: () => homeParts(appsNow()),
@@ -134,8 +144,10 @@ const APP_VIEWS = {
   source: sourceParts,
 };
 
+// A typed address stays for the way back. A typed key does not.
 function drawApps(change) {
-  Object.assign(appsSheet, { drafts: {}, waits: "", key: false, ...change });
+  const drafts = Object.fromEntries(Object.entries(appsSheet.drafts).filter(([key]) => !key.startsWith("key-")));
+  Object.assign(appsSheet, { drafts, shown: new Set(), waits: "", key: false, ...change });
   appsStatus("");
   renderApps();
   appsSheet.dialog.scrollTop = 0;
@@ -460,6 +472,13 @@ async function signIn(app) {
   renderApps();
 }
 
+// The core forgets the sign-in too, so a late answer of the browser connects nothing.
+async function stopSignIn(app) {
+  await runApps("stop-sign-in", "stop_sign_in", { app: app.id });
+  appsSheet.waits = "";
+  renderApps();
+}
+
 function signInPanel(app) {
   const waits = appsSheet.waits === app.id;
   const refused = app.saved.includes(ACCESS_TOKEN);
@@ -467,7 +486,7 @@ function signInPanel(app) {
   if (waits) {
     return element("section", { className: "app-ask", ariaLabel: "Sign in" }, element("h3", {}, "Finish the sign-in in your browser"),
       element("p", { className: "app-wait", role: "status" }, element("span", { className: "app-spin", ariaHidden: "true" }), `Crewdy waits for ${app.name}. This window changes by itself when you are done.`),
-      element("div", { className: "buttons" }, appsButton("Cancel", () => { appsSheet.waits = ""; renderApps(); }), busyButton("sign-in", "Open the page again", "Opening…", () => signIn(app))));
+      element("div", { className: "buttons" }, appsButton("Cancel", () => stopSignIn(app)), busyButton("sign-in", "Open the page again", "Opening…", () => signIn(app))));
   }
   const problem = app.problem ? problemLine(app.problem) : "";
   if (appsSheet.key || refused) {
@@ -475,7 +494,7 @@ function signInPanel(app) {
       element("p", {}, "Make a token on the settings page of your account there, and paste it here."), keyForm(app, [ACCESS_TOKEN], "Save and connect"), refused ? "" : other("Sign in with the browser", false));
   }
   return element("section", { className: "app-ask", ariaLabel: "Sign in" }, element("h3", {}, `Sign in to ${app.name}`), problem,
-    element("p", {}, `Crewdy opens the sign-in page of ${hostOf(app.place)} in your browser. You type your password there and not in Crewdy.`),
+    element("p", {}, `Your browser opens the sign-in page that ${app.name} names. You type your password there and not in Crewdy.`),
     element("div", { className: "buttons" }, other("Use an access token", true), busyButton("sign-in", "Sign in", "Opening your browser…", () => signIn(app), "default")));
 }
 
@@ -507,10 +526,12 @@ function appBots(app) {
   })) : element("p", { className: "muted" }, "Add a bot first. Then you can give it this app.")];
 }
 
-const ALWAYS_WHY = { delete: "It deletes something", message: "It sends something to other people", money: "It moves money", password: "It uses a password or a key", change: "It runs or changes something" };
+const ALWAYS_WHY = { delete: "It deletes something", message: "It sends something to other people", money: "It moves money", password: "It uses a password or a key", change: "It can run or change something" };
 
-function appToolRow(app, tool, bot) {
-  const label = appToolLabel(tool.name);
+// `twin` is true when another tool of the app has the same words, so the real name tells them apart.
+function appToolRow(app, tool, bot, twin) {
+  const words = appToolLabel(tool.name);
+  const label = twin ? `${words} (${tool.name})` : words;
   const fresh = !tool.class;
   const choices = [...(fresh ? [["", "Off until you choose"]] : []), ["write", "Ask each time"], ...(tool.always ? [] : [["read", "Allowed to read"]])];
   const classed = popup(`What ${label} may do`, choices, tool.class, async (level) => {
@@ -525,10 +546,14 @@ function appToolRow(app, tool, bot) {
     const done = await runApps(`tool-${tool.name}`, "set_bot_tool", { app: app.id, tool: tool.name, bot: bot.id, on });
     if (done === undefined) { drawn.delete(appsSheet.body); renderApps(); }
   };
+  const shown = appsSheet.shown.has(tool.name);
+  const more = linkButton(shown ? "Show less" : "Show all", () => { if (shown) appsSheet.shown.delete(tool.name); else appsSheet.shown.add(tool.name); renderApps(); }, `${shown ? "Show less" : "Show all"} about ${label}`);
+  Object.assign(more, { className: "link-button app-more", ariaExpanded: String(shown) });
+  more.dataset.key = `about-${tool.name}`;
   const hint = tool.always ? `${ALWAYS_WHY[tool.always]}, so Crewdy always asks you.` : tool.says_read && tool.class !== "read" ? "The app says that it only reads." : "";
   return element("div", { className: `app-tool${fresh ? " is-new" : ""}`, role: "group", ariaLabel: label },
-    element("div", { className: "app-text" }, element("p", { className: "app-name", title: tool.name }, label, fresh ? element("span", { className: "app-new" }, "New") : ""),
-      tool.description ? element("p", { className: "muted clamp", title: tool.description }, tool.description) : "", hint ? element("p", { className: "app-hint" }, hint) : ""),
+    element("div", { className: "app-text" }, element("p", { className: "app-name", title: tool.name }, words, twin ? element("code", { className: "app-real" }, tool.name) : "", fresh ? element("span", { className: "app-new" }, "New") : ""),
+      ...(tool.description ? [element("p", { className: `muted${shown ? " app-whole" : " clamp"}` }, tool.description), more] : []), hint ? element("p", { className: "app-hint" }, hint) : ""),
     tool.always && !fresh ? element("span", { className: "muted app-always" }, "Always asks") : classed,
     bot ? (fresh ? element("span", { className: "app-no-switch" }) : appSwitch(`tool-${tool.name}`, `${bot.name} can use ${label}`, !tool.off_for.includes(bot.id), set)) : "");
 }
@@ -540,10 +565,12 @@ function appTools(app) {
   const pick = users.length > 1 ? popup("Show the switches of", users.map((item) => [item.id, item.name]), bot.id, (id) => { appsSheet.bot = id; renderApps(); }) : "";
   if (pick) pick.dataset.key = "tools-of";
   const fresh = app.tools.filter((tool) => !tool.class);
+  const labels = app.tools.map((tool) => appToolLabel(tool.name));
+  const twin = (tool) => labels.filter((label) => label === appToolLabel(tool.name)).length > 1;
   return [appSection("Tools", pick),
     fresh.length ? element("p", { className: "problem" }, icon("alert"), element("span", {}, `${app.name} has ${fresh.length === 1 ? "a new tool" : `${fresh.length} new tools`}. No bot can use ${fresh.length === 1 ? "it" : "them"} until you choose.`)) : "",
     element("p", { className: "muted" }, bot ? `Each switch is for ${bot.name}. “Ask each time” and “Allowed to read” count for all bots.` : "Choose a bot above to turn its tools on or off."),
-    element("div", { className: "card app-lines" }, ...[...fresh, ...app.tools.filter((tool) => tool.class)].map((tool) => appToolRow(app, tool, bot)))];
+    element("div", { className: "card app-lines" }, ...[...fresh, ...app.tools.filter((tool) => tool.class)].map((tool) => appToolRow(app, tool, bot, twin(tool))))];
 }
 
 function appKeys(app) {
@@ -586,7 +613,7 @@ function appParts(app) {
 }
 
 // Add an app by its address or its command.
-const isAddress = (place) => place.includes("://");
+const isAddress = (place) => /^https?:\/\//.test(place.trim());
 const ADDRESS_HINT = "An address starts with https://. A command starts a program on this computer, such as npx or node.";
 
 function placeHint(place) {
@@ -596,7 +623,7 @@ function placeHint(place) {
 
 function appsForm(key, label, busyLabel, fields, submit) {
   const form = element("form", { className: "app-form", noValidate: true }, ...fields,
-    element("div", { className: "buttons" }, appsButton("Cancel", backApps), busyButton(key, label, busyLabel, null, "default")));
+    element("div", { className: "buttons" }, appsButton("Cancel", () => { appsSheet.drafts = {}; backApps(); }), busyButton(key, label, busyLabel, null, "default")));
   form.addEventListener("submit", (event) => { event.preventDefault(); if (!appsSheet.busy.has(key)) submit(); });
   return form;
 }
@@ -614,7 +641,7 @@ function addParts() {
     if (!where.trim()) return needsBox("place", "Type a web address or a command");
     const app = await runApps("add", "add_connection", { name: name.trim(), place: where.trim(), secrets: keys.split(/[\s,]+/).filter(Boolean) });
     if (!app || appsSheet.view !== "add") return;
-    drawApps({ view: "app", id: app.id, bot: "", setupOff: false });
+    drawApps({ view: "app", id: app.id, bot: "", setupOff: false, drafts: {} });
     if (app.state === "connected") appsStatus(connectedText(app), "ok");
   };
   return [appsHead("Add an app"),
@@ -633,7 +660,7 @@ function sourceParts() {
     if (await runApps("source", "add_app_source", { place }) === undefined || appsSheet.view !== "source") return;
     const added = appsNow().sources.at(-1);
     const count = appsNow().catalog.filter((card) => card.source === added?.id).length;
-    drawApps({ view: "home", back: [], tag: "", query: "" });
+    drawApps({ view: "home", back: [], tag: "", query: "", drafts: {} });
     appsStatus(count ? `Crewdy found ${count === 1 ? "1 app" : `${count} apps`}.` : "Crewdy found no app in this source. An app is a folder with a plugin.json file.", count ? "ok" : "no");
   };
   return [appsHead("Add an app source"),
@@ -715,7 +742,7 @@ function appsPane() {
 }
 
 // Outside agents: programs such as Claude Code in a terminal that can talk to the bots.
-const OUTSIDE_LEVELS = [["ask", "Can give tasks", "A bot does the work and answers. Each risky step still asks you."], ["read", "Can only look", "It sees the names of the bots and whether they work now."]];
+const OUTSIDE_LEVELS = [["read", "Can only look", "It sees the names of the bots and whether they work now."], ["ask", "Can give tasks", "A bot does the work and answers. Each risky step still asks you."]];
 const loadOutside = loadPane("list_outside_agents");
 
 function outsideRow(agent) {
@@ -746,10 +773,10 @@ function outsidePane() {
     element("p", { className: "setting muted" }, "What an outside agent asks never counts as your word. Approvals still come to you, and the activity log shows each call.")];
 }
 
-const outsideSheet = { dialog: document.getElementById("outside"), body: document.getElementById("outside-body"), agent: null, name: "", level: "ask", bots: [], made: null, copied: false, error: "" };
+const outsideSheet = { dialog: document.getElementById("outside"), body: document.getElementById("outside-body"), agent: null, name: "", level: "read", bots: [], made: null, copied: false, error: "" };
 
 function openOutside(agent) {
-  Object.assign(outsideSheet, { agent, name: agent?.name ?? "", level: agent?.level ?? "ask", bots: agent ? agent.bots.filter(botOf) : view.bots.length === 1 ? [view.bots[0].id] : [], made: null, copied: false, error: "" });
+  Object.assign(outsideSheet, { agent, name: agent?.name ?? "", level: agent?.level ?? "read", bots: agent ? agent.bots.filter(botOf) : [], made: null, copied: false, error: "" });
   drawOutside();
   outsideSheet.dialog.showModal();
   outsideSheet.body.querySelector(agent ? "[data-key^=level-]:checked" : "[data-key=outside-name]").focus();
@@ -849,7 +876,7 @@ const loadYourSetup = loadPane("scan_existing_setup");
 function setupItem(item) {
   const on = item.bots.length > 0;
   const open = openSetupItems.has(item.key);
-  const app = item.kind === "server" && appsNow().connected.find((known) => known.source === item.agent && known.name === item.name);
+  const app = item.app ? appOf(item.app) : undefined;
   const save = async (bots) => {
     await runPane("set_existing_setup", { key: item.key, bots }, () => Promise.all([loadYourSetup(), loadApps(), lists.has(listName("list_skills", "")) && loadList("list_skills", "", {})]));
   };

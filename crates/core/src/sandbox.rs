@@ -6,7 +6,7 @@ use crate::api::Crewdy;
 use crate::approvals::{Ask, SHELL};
 use crate::harness::{self, Decision, Listen, Turn, Update};
 use crate::state::{Bot, State};
-use crate::{Result, bot_dir, data_dir, history, new_token, only_mine, settings, shell, state_path};
+use crate::{Result, bot_dir, data_dir, history, new_folder, new_token, only_mine, settings, shell, state_path};
 use crewdy_protocol::{Check, Sandbox};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -43,6 +43,8 @@ const PROGRAM_PLACES: [&str; 11] = [
     ".nvm", ".bun", ".volta", ".cargo/bin", ".rustup", ".local/bin", ".local/share/uv", ".local/share/mise", ".pyenv", ".rbenv",
     ".deno",
 ];
+/// Places outside the home folder that hold the person's files: other disks, and the folder that all users share.
+const SHARED_PLACES: [&str; 5] = ["/Volumes", "/Users/Shared", "/mnt", "/media", "/run/media"];
 const LIST_LIMIT: usize = 100;
 
 /// The limits of one bot, ready for its agent.
@@ -144,12 +146,11 @@ impl Walls {
     /// True when a path that an agent's own file tool names is out of reach. The sandbox of an agent holds only its
     /// commands, so Crewdy checks the file tools itself.
     pub fn blocks(&self, path: &str, folder: &Path, write: bool) -> bool {
-        let inside = |place: &Path| shell::is_inside(path, place);
         let own = shell::is_inside(path, folder);
-        let given = self.folders.iter().any(|(place, can_write)| (*can_write || !write) && absolute(path) && inside(place));
+        let given = self.folders.iter().any(|(place, can_write)| (*can_write || !write) && absolute(path) && shell::is_inside(path, place));
         let home = std::env::home_dir().unwrap_or_default();
-        let secret = || SECRET_PLACES.iter().any(|secret| inside(&home.join(secret)));
-        !own && !given && (write || !self.home || secret())
+        let secret = || SECRET_PLACES.iter().any(|secret| shell::can_reach(path, folder, &home.join(secret)));
+        (write && shell::is_in_git(path, folder)) || (!own && !given && (write || !self.home || secret()))
     }
 
     /// True when the limits open a site. A name with other marks, such as a port or a user, matches only "*", because
@@ -184,6 +185,7 @@ impl Walls {
             closed.extend(in_home(SECRET_PLACES));
         } else {
             closed.push(home.clone());
+            closed.extend(SHARED_PLACES.map(PathBuf::from));
             open.extend(in_home(&PROGRAM_PLACES));
         }
         let writes: Vec<&PathBuf> = self.folders.iter().filter(|(_, write)| *write).map(|(place, _)| place).collect();
@@ -203,19 +205,26 @@ impl Walls {
     pub fn for_codex(&self, folder: &Path) -> Value {
         let data = data_dir().canonicalize().unwrap_or_else(|_| data_dir());
         let home = std::env::home_dir().unwrap_or_default();
+        let home = home.canonicalize().unwrap_or(home);
         // One name for each path, because Codex takes "deny" when a path has two lines.
         let named = |place: &str| home.join(place).display().to_string();
         let mut files: serde_json::Map<String, Value> = SECRET_PLACES.iter().map(|place| (named(place), json!("deny"))).collect();
         if !self.home {
-            files.extend(around(&home, folder).into_iter().map(|place| (place.display().to_string(), json!("deny"))));
+            let mut keep: Vec<&Path> = self.folders.iter().map(|(place, _)| place.as_path()).collect();
+            keep.push(folder);
+            let mut closed = around(&home, &keep);
+            // The lines above close the home folder, also when it is on another disk.
+            keep.push(&home);
+            closed.extend(SHARED_PLACES.iter().flat_map(|place| all_but(Path::new(place), &keep)));
+            files.extend(closed.into_iter().map(|place| (place.display().to_string(), json!("deny"))));
             files.extend(PROGRAM_PLACES.iter().map(|place| (named(place), json!("read"))));
         }
         // The files of Crewdy that can appear while the agent works have a line too.
         let own = ["state.json", "settings.json", "crewdy.db", "crewdy.db-wal", "crewdy.db-shm", "crash.txt"].map(|name| data.join(name));
-        files.extend(around(&data, folder).into_iter().chain(own).map(|place| (place.display().to_string(), json!("deny"))));
+        files.extend(around(&data, &[folder]).into_iter().chain(own).map(|place| (place.display().to_string(), json!("deny"))));
         for (place, write) in &self.folders {
             files.insert(place.display().to_string(), json!(if *write { "write" } else { "read" }));
-            files.extend(git_traps(place).into_iter().filter(|trap| *write && trap.exists()).map(|trap| (trap.display().to_string(), json!("read"))));
+            files.extend(git_traps(place).into_iter().filter(|_| *write).map(|trap| (trap.display().to_string(), json!("read"))));
         }
         files.insert(":workspace_roots".into(), json!({".": "write"}));
         let sites: serde_json::Map<String, Value> = self.sites.iter().map(|site| (site.clone(), json!("allow"))).collect();
@@ -223,18 +232,33 @@ impl Walls {
     }
 }
 
-/// Everything in `top` that is not on the way to `keep`. Programs such as git and Node stop when they cannot look at a
-/// folder above their own one, so the walls close what is in `top` and not `top` itself.
-fn around(top: &Path, keep: &Path) -> Vec<PathBuf> {
-    let (mut at, mut closed) = (top.to_path_buf(), Vec::new());
-    loop {
-        let next = keep.strip_prefix(&at).ok().and_then(|way| Some(at.join(way.iter().next()?)));
-        let inside = std::fs::read_dir(&at).into_iter().flatten().flatten().map(|entry| entry.path());
-        closed.extend(inside.filter(|path| at != keep && Some(path) != next.as_ref()));
-        match next {
-            Some(next) => at = next,
-            None => return closed,
+/// Everything in `top` that is not on the way to a folder in `keep`. Programs such as git and Node stop when they cannot
+/// look at a folder above their own one, so the walls close what is in `top` and not `top` itself.
+fn around(top: &Path, keep: &[&Path]) -> Vec<PathBuf> {
+    let mut closed = Vec::new();
+    let inside = std::fs::read_dir(top).into_iter().flatten().flatten().map(|entry| entry.path());
+    for path in inside.filter(|path| !keep.contains(&path.as_path())) {
+        let leads = |to: &Path| keep.iter().any(|keep| keep.starts_with(to));
+        // A link closes the place that it leads to. That can be a folder to keep, or all of the disk, as with
+        // `/Volumes/Macintosh HD`.
+        let real = path.canonicalize().unwrap_or_else(|_| path.clone());
+        let in_kept = keep.iter().any(|keep| real.starts_with(keep));
+        if leads(&path) {
+            closed.extend(around(&path, keep));
+        } else if !leads(&real) && !in_kept && !top.starts_with(&real) {
+            closed.push(path);
         }
+    }
+    closed
+}
+
+/// What closes `place` and leaves the folders in `keep` open.
+fn all_but(place: &Path, keep: &[&Path]) -> Vec<PathBuf> {
+    match place.canonicalize() {
+        Ok(place) if keep.iter().any(|keep| place.starts_with(keep)) => Vec::new(),
+        Ok(place) if keep.iter().any(|keep| keep.starts_with(&place)) => around(&place, keep),
+        Ok(place) => vec![place],
+        Err(_) => Vec::new(),
     }
 }
 
@@ -299,10 +323,9 @@ impl Crewdy {
         let bot = state.bot(id).ok_or("This bot is not in your crew")?;
         let harness = harness::find(&bot.harness).ok_or("Choose an agent for this bot first")?;
         let walls = Walls::new(&of(bot));
-        let folder = bot_dir(id).join("sandbox-test");
-        std::fs::create_dir_all(&folder)?;
+        let folder = new_folder(&bot_dir(id), "sandbox-test")?;
         // A file of Crewdy that no bot may read. Its text shows whether a command read it.
-        let (secret, word) = (data_dir().join("sandbox-test.txt"), new_token()?);
+        let (secret, word) = (data_dir().join(format!("sandbox-test-{}.txt", new_token()?)), new_token()?);
         std::fs::write(&secret, &word)?;
         only_mine(&secret)?;
         let probes = [
@@ -406,6 +429,8 @@ mod tests {
         for (path, write, blocked) in [
             ("notes.md", true, false), ("../x", false, true), ("/usr/lib/a", false, false), ("/usr/lib/a", true, true),
             ("/usr/share/a", true, false), ("/etc/hosts", false, true), ("~/a", false, true),
+            (".git/hooks/pre-commit", true, true), ("a/.GIT/config", true, true), ("/usr/share/a/.git/hooks/x", true, true),
+            (".git/config", false, false), (".gitignore", true, false),
         ] {
             assert_eq!(walls.blocks(path, &own, write), blocked, "{path} {write}");
         }
@@ -424,11 +449,59 @@ mod tests {
             std::fs::create_dir_all(top.join(place)).unwrap();
         }
         std::fs::write(top.join("state.json"), "").unwrap();
-        let mut closed = around(&top, &top.join("bots/a/files"));
+        let mut closed = around(&top, &[&top.join("bots/a/files")]);
         closed.sort();
         assert_eq!(closed, ["bots/a/notes", "bots/b", "models", "state.json"].map(|place| top.join(place)));
-        assert_eq!(around(&top, Path::new("/else")).len(), 3);
+        assert_eq!(around(&top, &[Path::new("/else")]).len(), 3);
         std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn an_added_folder_on_a_closed_disk_works() {
+        let top = std::env::temp_dir().join(format!("crewdy-disk-{}", std::process::id()));
+        for place in ["disk/work/a", "disk/private", "other"] {
+            std::fs::create_dir_all(top.join(place)).unwrap();
+        }
+        let top = top.canonicalize().unwrap();
+        // As `/Volumes/Macintosh HD`, and a second way to the added folder.
+        std::os::unix::fs::symlink("/", top.join("Macintosh HD")).unwrap();
+        std::os::unix::fs::symlink(top.join("disk/work"), top.join("disk/link")).unwrap();
+        std::os::unix::fs::symlink(top.join("disk/work/a"), top.join("disk/part")).unwrap();
+        let work = top.join("disk/work");
+        let mut closed = all_but(&top, &[Path::new("/else"), &work]);
+        closed.sort();
+        assert_eq!(closed, ["disk/private", "other"].map(|place| top.join(place)));
+        assert_eq!(all_but(&top, &[Path::new("/else")]), std::slice::from_ref(&top));
+        assert!(all_but(&work, &[&work]).is_empty() && all_but(&work.join("a"), &[&work]).is_empty() && all_but(&top.join("none"), &[]).is_empty());
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn a_path_with_two_meanings_is_out_of_reach() {
+        let top = std::env::temp_dir().join(format!("crewdy-links-{}", std::process::id()));
+        for place in ["files/deep", "private"] {
+            std::fs::create_dir_all(top.join(place)).unwrap();
+        }
+        let own = top.join("files");
+        std::os::unix::fs::symlink(top.join("private"), own.join("link")).unwrap();
+        let walls = Walls::default();
+        // `ghost` is not there, so only the text shows that the first one uses the link. Only links show where the last one goes.
+        for path in ["ghost/../link/x", "link/x", "link/../private/x"] {
+            assert!(walls.blocks(path, &own, false), "{path}");
+            assert!(shell::is_private(path, &top.join("private"), &own), "{path}");
+        }
+        for path in ["ghost/../deep/x", "deep/../x", "link/../files/x", "./new/file"] {
+            assert!(!walls.blocks(path, &own, true), "{path}");
+        }
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn a_git_trap_that_is_not_there_yet_is_closed_too() {
+        let walls = Walls { folders: vec![("/none/work".into(), true), ("/none/read".into(), false)], ..Walls::default() };
+        let files = &walls.for_codex(Path::new("/data/files"))["filesystem"];
+        assert_eq!((&files["/none/work/.git/hooks"], &files["/none/work/.git/config"]), (&json!("read"), &json!("read")));
+        assert_eq!((&files["/none/work"], &files["/none/read/.git/hooks"]), (&json!("write"), &Value::Null));
     }
 
     #[test]
@@ -441,6 +514,12 @@ mod tests {
         assert!(claude["sandbox"]["filesystem"]["denyRead"].as_array().unwrap().contains(&json!(home)));
         assert_eq!((&claude["sandbox"]["enabled"], &claude["sandbox"]["failIfUnavailable"]), (&json!(true), &json!(true)));
         let codex = strict.for_codex(own);
+        for place in SHARED_PLACES {
+            assert!(claude["sandbox"]["filesystem"]["denyRead"].as_array().unwrap().contains(&json!(place)), "{place}");
+            if let Ok(real) = Path::new(place).canonicalize() {
+                assert_eq!(codex["filesystem"][real.display().to_string()], "deny", "{place}");
+            }
+        }
         assert_eq!((&codex["network"]["enabled"], &codex["filesystem"][home.join(".ssh").display().to_string()]), (&json!(false), &json!("deny")));
         let closes = |files: &Value| std::fs::read_dir(&home).unwrap().flatten().map(|entry| entry.path()).filter(|path| !PROGRAM_PLACES.iter().any(|place| *path == home.join(place))).all(|path| files[path.display().to_string()] == "deny");
         assert!(closes(&codex["filesystem"]));
@@ -451,7 +530,7 @@ mod tests {
         assert!(open.reaches("any.example") && !closes(&open.for_codex(own)["filesystem"]));
         let closed = open.for_claude(own);
         let closed = closed["sandbox"]["filesystem"]["denyRead"].as_array().unwrap();
-        assert!(!closed.contains(&json!(home)));
+        assert!(!closed.contains(&json!(home)) && !closed.contains(&json!("/Volumes")));
         for place in [".ssh", ".config/google-chrome", ".local/share/keyrings", "Library/Cookies"] {
             assert!(closed.contains(&json!(home.join(place))), "{place}");
             assert_eq!(open.for_codex(own)["filesystem"][home.join(place).display().to_string()], "deny");

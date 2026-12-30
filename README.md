@@ -161,7 +161,7 @@ cargo run -p crewdy -- add Nova
 
 Say the name of the bot, then your prompt. Stop talking to send it. To stop a prompt, end it with "cancel". You can also type a prompt in the chat of the bot.
 
-After a bot speaks, a soft tone says that it listens. Answer it with no name. Say "thanks" or "stop" to end the talk. Change the time to answer in Settings, or turn it off. Voice match does not check these answers, but a spoken yes to a risky action always needs the name of the bot and your voice.
+After a bot speaks, a soft tone says that it listens. Answer it with no name. Say "thanks" or "stop" to end the talk. Change the time to answer in Settings, or turn it off. Crewdy sends an answer only when the voice matches yours. More names make the match better, because each name that you record adds to your voice print.
 
 ### Put bots in a group
 
@@ -185,7 +185,7 @@ An app source is a folder or a Git repository with apps in the open [Agent Plugi
 
 ### Ask a bot from another agent
 
-Open Settings, then Outside agents. Add an agent, choose its bots, and copy the setup line that Crewdy shows. The agent then has the tools `list_bots`, `ask_bot`, and `bot_status`. It never speaks for you: an action that needs a yes still asks you in Crewdy. `codex exec` cannot ask you anything, so there Codex can only look at your bots.
+Open Settings, then Outside agents. Add an agent, choose what it can do and its bots, and copy the setup line that Crewdy shows. The agent then has the tools `list_bots` and `bot_status`, and with "Can give tasks" also `ask_bot`. It never speaks for you: an action that needs a yes still asks you in Crewdy. `codex exec` cannot ask you anything, so there Codex can only look at your bots.
 
 ### Bring bots from another app
 
