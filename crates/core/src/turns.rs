@@ -7,7 +7,7 @@ use crate::harness::{self, Decision, Halt, Harness, Listen, Stop, Turn, Update};
 use crate::history::{self, Ending, Session, cut};
 use crate::platform::Sound;
 use crate::state::{Bot, State};
-use crate::{Result, audit, bot_dir, only_mine, profile, state_path};
+use crate::{Result, audit, bot_dir, data_dir, only_mine, profile, state_path};
 use crewdy_protocol::{Exchange, NOTICE, Notice, STREAM, Stream, Tokens};
 use serde_json::json;
 use std::collections::{HashMap, VecDeque};
@@ -24,6 +24,8 @@ const SAVE_EVERY: Duration = Duration::from_secs(2);
 const HANDOFF_FULL: usize = 12_000;
 const HANDOFF_ALL: usize = 20_000;
 const HANDOFF_LINE: usize = 200;
+/// The folder of a bot where its agent works.
+const FILES: &str = "files";
 const CHOICE_START: &str = "[[choice:";
 const CHOICE_END: &str = "]]";
 const CHOICES: usize = 6;
@@ -275,8 +277,8 @@ impl Live<'_> {
         let choice = self.crewdy.approvals.wait(&approval, self.stop);
         self.save(history::set_status(&self.crewdy.db, self.job.turn, "working"));
         self.crewdy.show(STATUS, format!("Waiting for {}", self.bot.name));
-        if choice == Choice::Always {
-            self.save(approvals::set_rule(&self.crewdy.db, &self.job.bot, &approvals::rule_name(&ask.tool, &ask.input), "allow"));
+        if let Some(rule) = approval.rule.as_deref().filter(|_| choice == Choice::Always) {
+            self.save(approvals::set_rule(&self.crewdy.db, &self.job.bot, rule, "allow"));
         }
         let who = if choice == Choice::NoAnswer { "no answer" } else { "you" };
         self.decided(ask, who, matches!(choice, Choice::Once | Choice::Always))
@@ -321,8 +323,9 @@ impl Listen for Live<'_> {
     }
 
     fn ask(&self, ask: Ask) -> Decision {
-        match approvals::judge(&self.crewdy.db, &self.job.bot, &ask) {
-            Ok(Verdict::Allow(who)) => self.decided(&ask, who, true),
+        let folder = bot_dir(&self.job.bot).join(FILES);
+        match approvals::judge(&self.crewdy.db, &self.job.bot, &ask, &data_dir(), &folder) {
+            Ok(Verdict::Allow) => self.decided(&ask, "rule", true),
             Ok(Verdict::Pass) => Decision::Pass,
             Ok(Verdict::Refuse) => self.decided(&ask, "rule", false),
             Ok(Verdict::Ask(kind)) => self.ask_person(&ask, kind),
@@ -332,12 +335,12 @@ impl Listen for Live<'_> {
     }
 }
 
-/// The folder where a bot's agent works.
 fn work_folder(bot: &str) -> Result<PathBuf> {
-    let folder = bot_dir(bot).join("files");
+    let folder = bot_dir(bot).join(FILES);
     std::fs::create_dir_all(&folder)?;
     only_mine(&bot_dir(bot))?;
-    Ok(folder)
+    // The sandbox of an agent can compare only real paths.
+    Ok(folder.canonicalize()?)
 }
 
 impl Crewdy {
@@ -362,12 +365,17 @@ impl Crewdy {
     }
 
     fn work(&'static self, mut job: Job, stop: &Stop) {
-        let state = State::load(&state_path()).unwrap_or_default();
-        let Some(bot) = state.bot(&job.bot).cloned() else {
-            return;
-        };
-        let Some(harness) = harness::find(&bot.harness) else {
-            return;
+        let found = State::load(&state_path()).map_err(|error| error.to_string()).and_then(|state| {
+            let bot = state.bot(&job.bot).cloned().ok_or("This bot is not in your crew any more")?;
+            let harness = harness::find(&bot.harness).ok_or("Crewdy does not know the agent of this bot. Choose one in Details.")?;
+            Ok((bot, harness))
+        });
+        let (bot, harness) = match found {
+            Ok(found) => found,
+            Err(error) => {
+                self.save_ending(job.turn, &Ending { status: "failed", error: &error, ..Ending::default() });
+                return;
+            }
         };
         let text = profile::text(&bot, &profile::instructions(&bot.id));
         let live = Live {
@@ -452,6 +460,10 @@ impl Crewdy {
     fn finish_turn(&self, job: &Job, bot: &Bot, harness: &dyn Harness, draft: &Draft, halt: Option<Halt>) {
         let (answer, choices) = split_choices(&draft.text);
         let (status, error) = match halt {
+            // Some agents end without a word after a refusal.
+            None if answer.is_empty() && !draft.refused.is_empty() => {
+                ("interrupted", format!("{} stopped, because a step was refused", bot.name))
+            }
             None if answer.is_empty() => ("failed", format!("{} ended with no reply", harness.name())),
             None => ("done", String::new()),
             Some(Halt::Failed(error)) => ("failed", error),
@@ -503,9 +515,15 @@ impl Crewdy {
         self.drop_jobs(|job| job.chat == chat, "You stopped this turn before it started");
     }
 
+    fn save_ending(&self, turn: i64, ending: &Ending) {
+        if let Err(error) = history::finish(&self.db, turn, ending) {
+            self.show(STATUS, error.to_string());
+        }
+    }
+
     pub(crate) fn drop_jobs(&self, matches: impl Fn(&Job) -> bool, why: &str) {
         for job in self.queue.stop(matches) {
-            let _ = history::finish(&self.db, job.turn, &Ending { status: "interrupted", error: why, ..Ending::default() });
+            self.save_ending(job.turn, &Ending { status: "interrupted", error: why, ..Ending::default() });
         }
         self.changed();
     }

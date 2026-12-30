@@ -4,7 +4,7 @@
 use crate::Result;
 use rusqlite::Connection;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Each step runs once, in order. `user_version` in the file counts the steps that ran, so never change an old one.
 const STEPS: &[&str] = &["
@@ -98,7 +98,8 @@ impl Db {
 
     /// The connection. Hold it for one short job only, because every other query waits for it.
     pub fn conn(&self) -> MutexGuard<'_, Connection> {
-        self.0.lock().unwrap()
+        // A crash of one thread leaves the file whole, so the rest of the app goes on.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     #[cfg(test)]

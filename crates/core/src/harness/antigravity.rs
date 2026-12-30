@@ -7,6 +7,7 @@
 use super::process::{self, Agent, Stop};
 use super::{Decision, Halt, Harness, Listen, MISSING, READY, SIGNED_OUT, Turn, Update, detail, info};
 use crate::approvals::{Ask, EDIT, SHELL};
+use crate::shell::is_inside;
 use crewdy_protocol::{Harness as HarnessInfo, Tokens};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -93,21 +94,22 @@ impl Reader {
     }
 }
 
+/// The files that a tool call names.
+fn paths(call: &Value) -> Vec<String> {
+    call["locations"].as_array().into_iter().flatten().filter_map(|place| place["path"].as_str().map(Into::into)).collect()
+}
+
 /// True when an action leaves the sandbox or the bot's folder.
 fn leaves(call: &Value, folder: &Path) -> bool {
+    let paths = paths(call);
+    let outside = !paths.iter().all(|path| is_inside(path, folder));
     match call["kind"].as_str() {
-        Some("execute") => call["rawInput"]["BypassSandbox"] == true,
-        Some("read" | "search") => false,
-        Some("edit" | "move" | "delete") => {
-            let folder = folder.canonicalize().unwrap_or_else(|_| folder.into());
-            let inside = |place: &Value| {
-                let path = Path::new(place["path"].as_str().unwrap_or_default());
-                // A new file has no real path yet, so its folder shows where it goes.
-                let real = path.canonicalize().or_else(|_| path.parent().unwrap_or(path).canonicalize());
-                real.is_ok_and(|real| real.starts_with(&folder))
-            };
-            !call["locations"].as_array().is_some_and(|places| !places.is_empty() && places.iter().all(inside))
+        Some("execute") => {
+            let place = call["rawInput"]["Cwd"].as_str();
+            call["rawInput"]["BypassSandbox"] == true || place.is_some_and(|place| !is_inside(place, folder))
         }
+        Some("read" | "search") => outside,
+        Some("edit" | "move" | "delete") => outside || paths.is_empty(),
         _ => true,
     }
 }
@@ -119,8 +121,10 @@ fn answer(params: &Value, folder: &Path, listen: &dyn Listen) -> Value {
         call: call["toolCallId"].as_str().unwrap_or_default().into(),
         tool: tool_name(call),
         input: tool_input(call),
+        paths: paths(call),
         flagged: leaves(call, folder),
         deletes: call["kind"] == "delete",
+        reviewed: false,
     });
     let wanted = if decision == Decision::Refuse { "reject_once" } else { "allow_once" };
     let option = params["options"].as_array().into_iter().flatten().find(|option| option["kind"] == wanted);

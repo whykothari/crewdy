@@ -26,6 +26,9 @@ pub const REPLY: usize = 2;
 pub const WEEK: usize = 3;
 /// How often a paused Crewdy checks whether it must open the microphone again.
 const MIC_IDLE: Duration = Duration::from_millis(200);
+/// Deleting a bot waits this long for its agent to end.
+const STOP_WAIT: Duration = Duration::from_secs(5);
+const STOP_CHECK: Duration = Duration::from_millis(50);
 /// The room still echoes Crewdy's voice for a moment after it stops reading aloud.
 const OWN_VOICE_TAIL: Duration = Duration::from_millis(500);
 pub const TAKES: usize = 5;
@@ -580,6 +583,11 @@ impl Crewdy {
             let _ = std::fs::remove_file(avatar);
         }
         self.stop_turn(bot);
+        // The agent can still write in the folder until its turn ends.
+        let start = Instant::now();
+        while self.queue.is_working(bot) && start.elapsed() < STOP_WAIT {
+            thread::sleep(STOP_CHECK);
+        }
         history::remove(&self.db, bot)?;
         approvals::remove_rules_of(&self.db, bot)?;
         // `bot` was in the state a moment ago, so this is a folder that Crewdy made.
@@ -776,7 +784,6 @@ impl Crewdy {
         }
         Ok(self.host.open(url)?)
     }
-
 
     fn handle(&'static self, event: Event) {
         match event {

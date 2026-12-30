@@ -12,6 +12,8 @@ use std::path::Path;
 
 /// The longest tool result that the history keeps.
 const OUTPUT_LIMIT: usize = 8_000;
+/// The mark in the database file after the chats of an older Crewdy came in.
+const IMPORTED: i32 = 1;
 const HITS: usize = 50;
 /// The characters around a word that search shows.
 const HIT_BEFORE: usize = 40;
@@ -165,7 +167,7 @@ pub fn set_call_who(db: &Db, turn: i64, id: &str, who: &str) -> Result<()> {
 pub fn end_call(db: &Db, turn: i64, id: &str, output: &str, status: &str) -> Result<()> {
     db.conn().execute(
         "UPDATE calls SET output = ?, status = ? WHERE turn = ? AND id = ?",
-        params![redact(&cut(output, OUTPUT_LIMIT)), status, turn, id],
+        params![cut(&redact(output), OUTPUT_LIMIT), status, turn, id],
     )?;
     Ok(())
 }
@@ -278,9 +280,9 @@ pub fn prune(db: &Db, days: u32) -> Result<()> {
 }
 
 fn line_around(text: &str, word: &str) -> Option<String> {
-    let at = text.to_lowercase().find(&word.to_lowercase())?;
-    // Lowercase can change the length of a letter, so step back to a place where a letter starts.
-    let at = text[..at.min(text.len())].chars().count();
+    // Lowercase can change the length of a letter, so the place counts in letters of the lowercase text.
+    let lower = text.to_lowercase();
+    let at = lower[..lower.find(&word.to_lowercase())?].chars().count();
     let from = at.saturating_sub(HIT_BEFORE);
     let line: String = text.chars().skip(from).take(HIT_LENGTH).collect();
     let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -344,7 +346,9 @@ pub fn import_json(db: &Db, path: &Path) -> Result<()> {
     {
         let mut conn = db.conn();
         let all = conn.transaction()?;
-        for (chat, turns) in &chats {
+        // The mark is part of the same save, so a crash before the file goes cannot bring the chats in twice.
+        let done: i32 = all.query_row("PRAGMA application_id", [], |row| row.get(0))?;
+        for (chat, turns) in chats.iter().filter(|_| done != IMPORTED) {
             for turn in turns {
                 let status = if turn.answer.is_empty() { "failed" } else { "done" };
                 all.execute(
@@ -363,6 +367,7 @@ pub fn import_json(db: &Db, path: &Path) -> Result<()> {
                 )?;
             }
         }
+        all.pragma_update(None, "application_id", IMPORTED)?;
         all.commit()?;
     }
     Ok(std::fs::remove_file(path)?)
@@ -389,6 +394,14 @@ mod tests {
         assert_eq!(turn.tokens, Some(Tokens { input: 5, output: 2 }));
         assert_eq!((turn.calls[0].output.as_str(), turn.calls[0].who.as_str()), ("a.txt", "you"));
         assert_eq!(last_of_each(&db).unwrap()["b1"][0].id, id);
+    }
+
+    #[test]
+    fn a_search_line_reads_letters_that_change_their_length() {
+        // The lowercase of İ is one letter longer, and ẞ gets shorter.
+        assert_eq!(line_around("İİ ẞ é find me", "FIND").unwrap(), "İİ ẞ é find me");
+        assert_eq!(line_around(&"ẞ".repeat(300), "ß").unwrap().chars().count(), HIT_LENGTH);
+        assert_eq!(line_around("abc", "x"), None);
     }
 
     #[test]
@@ -453,7 +466,11 @@ mod tests {
         let path = dir.join("history.json");
         std::fs::write(&path, r#"{"b1":[{"time":1,"prompt":"hi","answer":"yo"},{"time":2,"prompt":"lost","answer":""}]}"#).unwrap();
         let db = Db::in_memory();
+        let old = std::fs::read(&path).unwrap();
         import_json(&db, &path).unwrap();
+        import_json(&db, &path).unwrap();
+        // The program ended before the file went.
+        std::fs::write(&path, old).unwrap();
         import_json(&db, &path).unwrap();
         let turns = page(&db, "b1", None).unwrap();
         assert_eq!((turns.len(), turns[0].answer.as_str(), turns[1].status.as_str()), (2, "yo", "failed"));

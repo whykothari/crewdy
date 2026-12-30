@@ -154,7 +154,7 @@ await test("a command waits for approval, runs after Allow once, and leaves a re
   await ask(page, "run touch notes.txt");
   await page.waitForSelector(".approval");
   assert.equal(await page.textContent(".approval-detail"), "touch notes.txt");
-  assert.deepEqual(await page.$$eval(".approval button", (n) => n.map((b) => b.textContent)), ["Refuse", "Always allow", "Allow once"]);
+  assert.deepEqual(await page.$$eval(".approval button", (n) => n.map((b) => b.textContent)), ["Refuse", "Always allow this command", "Allow once"]);
   await shot(page, "approval");
   await page.click(".approval >> text=Allow once");
   await page.waitForSelector(".message.latest .reply >> text=Done");
@@ -179,17 +179,17 @@ await test("a refused command does not run, and a delete has no Always allow", a
   assert.equal(await page.textContent(".call-status"), "Refused");
 });
 
-await test("Always allow makes a rule, and the next command of the same program does not ask", async ({ page, server }) => {
+await test("Always allow makes a rule, which holds for this exact command only", async ({ page, server }) => {
   await open(page, server);
   await addBot(page, "Nova");
   await ask(page, "run touch one.txt");
   await page.click(".approval >> text=Always allow");
   await page.waitForSelector(".message.latest .reply >> text=Done");
-  await ask(page, "run touch two.txt");
+  await ask(page, "run touch one.txt");
   await page.waitForFunction(() => document.querySelectorAll(".call-status").length === 2 && [...document.querySelectorAll(".reply")].filter((n) => n.textContent === "Done").length === 2);
   assert.equal(await page.locator(".call-who").nth(1).textContent(), "Allowed by a rule");
   await page.click("[data-group=rules] summary");
-  assert.equal(await page.textContent(".rule-text"), "Run touch commands");
+  assert.equal(await page.textContent(".rule-text"), "Run this command: touch one.txt");
 });
 
 await test("a slow reply streams, a second prompt waits, and Stop ends both", async ({ page, server }) => {

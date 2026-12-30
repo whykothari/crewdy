@@ -12,6 +12,7 @@ pub mod platform;
 mod profile;
 mod redact;
 pub mod settings;
+mod shell;
 pub mod speech;
 pub mod state;
 mod turns;

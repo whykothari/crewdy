@@ -148,8 +148,10 @@ fn answer(request: &Value, listen: &dyn Listen) -> Option<Value> {
         call: call.as_str().unwrap_or_default().into(),
         tool: tool_name(tool.as_str()?).into(),
         input: detail(input),
+        paths: ["file_path", "path", "pattern"].iter().filter_map(|field| input[*field].as_str().map(Into::into)).collect(),
         flagged: !hook,
         deletes: false,
+        reviewed: true,
     });
     let hook_says = |decision: &str, reason: &str| {
         json!({"hookSpecificOutput": {

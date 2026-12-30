@@ -41,7 +41,8 @@ One Cargo workspace and one web frontend. Dependencies point one way: app → se
   - `history`: the turns, tool calls, and agent sessions of each chat, and the search. `redact` masks secrets before a save.
   - `turns`: the queue of each bot, one worker thread for each busy bot. It streams the reply, asks for approvals, and hands the chat to a new agent.
   - `harness`: the `Harness` trait and one adapter for each agent. `process` starts an agent in its own process group and ends all of it on Stop. `Stub` is the test agent. A new harness is one more entry in `ALL`.
-  - `approvals`: what runs, what asks, and the rules. A delete, a message, money, and a password always ask. `audit` is the append-only log.
+  - `approvals`: what runs, what asks, and the rules. A delete, a message, money, and a password always ask. An "always allow" rule holds one exact action. `audit` is the append-only log.
+  - `shell`: reads a shell line as the shell does. Claude Code reviews each action itself, so there it only finds the sensitive ones. Codex and Antigravity have only a sandbox, so there each line asks unless `is_plain` knows that it stays in the bot's folder.
   - `profile`: the full instructions text of a bot, from its role and `bots/<id>/instructions.md`.
   - `speech`: `Listener` (Silero VAD gate, then the sherpa-onnx keyword spotter, then streaming speech-to-text, then voice match) and `Engine::enroll`.
   - `bpe`: turns a typed name into the BPE tokens that the zipformer keyword model knows, so wake words need no training data.

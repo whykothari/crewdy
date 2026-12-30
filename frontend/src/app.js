@@ -401,7 +401,7 @@ setInterval(() => {
 }, 1000);
 
 const CALL_STATUS = { running: "Running", done: "Done", failed: "Failed", refused: "Refused" };
-const ALLOWED_BY = { you: "Allowed by you", rule: "Allowed by a rule", sandbox: "Ran in the sandbox", "agent review": "Checked by the agent", "read tool": "Only reads, so it needs no approval" };
+const ALLOWED_BY = { you: "Allowed by you", rule: "Allowed by a rule", sandbox: "Ran in the sandbox", "agent review": "Checked by the agent" };
 const REFUSED_BY = { you: "Refused by you", rule: "Refused by a rule", "no answer": "Refused, because no answer came in time" };
 // A turn with more tools than this shows the last ones, and a button for the rest.
 const CALLS_SHOWN = 5;
@@ -465,6 +465,13 @@ async function decide(approval, decision, card) {
   await refresh();
 }
 
+// What "always" covers: the command on the card, or a web site.
+function alwaysLabel(approval) {
+  if (approval.tool === "Shell") return "Always allow this command";
+  if (approval.tool === "WebFetch") return `Always allow ${approval.rule.split(": ").pop()}`;
+  return "Always allow this";
+}
+
 function approvalCard(assistant, approval) {
   const expires = element("span", { className: "expires muted" });
   expires.dataset.until = String(approval.expires);
@@ -481,7 +488,7 @@ function approvalCard(assistant, approval) {
     ...(approval.sensitive ? [element("p", { className: "approval-why" }, SENSITIVE[approval.sensitive] ?? "Crewdy asks you each time for this.")] : []),
     element("div", { className: "buttons" },
       button("refuse", "Refuse", ""),
-      ...(approval.sensitive ? [] : [button("always", "Always allow", "", `${assistant.name} can do this from now on. You can change it in Rules.`)]),
+      ...(approval.rule ? [button("always", alwaysLabel(approval), "", `Allow ${approval.rule}. You can change it in Rules.`)] : []),
       // A step with a high price gets no button that stands out.
       button("once", "Allow once", approval.sensitive ? "" : "default")));
   return card;
@@ -1369,8 +1376,8 @@ const RULE_LEVELS = [["allow", "Always allow"], ["ask", "Ask first"], ["never", 
 
 function ruleText(tool) {
   const [kind, rest] = tool.split(/: (.*)/s);
-  if (kind !== "Shell" || !rest) return tool === "Shell" ? "Run any command" : tool;
-  return /^\S+$/.test(rest) ? `Run ${rest} commands` : `Run this command: ${rest}`;
+  if (kind === "Shell" && rest) return `Run this command: ${rest}`;
+  return kind === "WebFetch" && rest ? `Open pages of ${rest}` : tool;
 }
 
 function forgetRules() {
@@ -2316,7 +2323,7 @@ function rulesSection() {
 
 // The activity log: newest first, one page at a time.
 const audit = { bot: "", tool: "", rows: null, more: false, tools: new Set() };
-const WHO = { you: "You", rule: "A rule", sandbox: "The sandbox", "agent review": "The agent", "read tool": "Only reads", "no answer": "No answer" };
+const WHO = { you: "You", rule: "A rule", sandbox: "The sandbox", "agent review": "The agent", "no answer": "No answer" };
 const upperFirst = (text) => text.slice(0, 1).toUpperCase() + text.slice(1);
 const auditTime = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
