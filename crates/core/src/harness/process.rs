@@ -250,7 +250,8 @@ pub fn ask_once(command: Command, messages: &[Value], find: impl Fn(&Value) -> O
     Err("The agent did not answer in time".into())
 }
 
-fn signal(group: u32, name: &str) {
+/// Sends a signal to a process and to all that it started.
+pub fn signal(group: u32, name: &str) {
     let _ = Command::new("/bin/kill").args([name, "--", &format!("-{group}")]).stderr(Stdio::null()).status();
 }
 

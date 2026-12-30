@@ -791,7 +791,7 @@ impl Crewdy {
         self.quiet.stop();
         self.drop_jobs(|_| true, "Crewdy closed before this turn");
         let start = Instant::now();
-        while !self.queue.is_empty() && start.elapsed() < QUIT_WAIT {
+        while (!self.queue.is_empty() || self.fetches_models()) && start.elapsed() < QUIT_WAIT {
             thread::sleep(STREAM_EVERY);
         }
         self.connections.close_all();

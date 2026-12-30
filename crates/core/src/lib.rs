@@ -24,6 +24,7 @@ mod learn;
 mod mascot;
 mod mcp;
 mod memory;
+pub mod models;
 mod outgoing;
 pub mod outside;
 mod pages;

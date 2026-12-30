@@ -7,7 +7,7 @@ use sherpa_onnx::{
 use std::collections::VecDeque;
 use std::path::Path;
 
-const SPEECH_MODEL: &str = "sherpa-onnx-streaming-zipformer-en-2023-06-26";
+pub const SPEECH_MODEL: &str = "sherpa-onnx-streaming-zipformer-en-2023-06-26";
 const ENCODER: &str = "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx";
 const DECODER: &str = "decoder-epoch-99-avg-1-chunk-16-left-128.onnx";
 const JOINER: &str = "joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx";

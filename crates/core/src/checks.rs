@@ -70,7 +70,7 @@ impl Crewdy {
         lines.push(if Engine::models_installed(&models_dir()) {
             line("models", "Speech models", READY, "On this computer", "")
         } else {
-            line("models", "Speech models", NEEDS, "Crewdy cannot hear wake names without them", "Run ./scripts/fetch-models.sh in the Crewdy folder.")
+            line("models", "Speech models", NEEDS, "Crewdy cannot hear wake names without them", "Run crewdy fetch-models in a terminal.")
         });
         lines.push(if self.voices().is_empty() {
             line("speech", "Reply voice", OPTIONAL, "Crewdy found no voice", "Install Speech Dispatcher (spd-say) with your package manager.")
@@ -106,7 +106,10 @@ impl Crewdy {
 
     /// The plan of each agent that is signed in. Agents run at the same time.
     pub(crate) fn usage(&self) -> Vec<Usage> {
-        let ready = self.agents().into_iter().filter(|agent| agent.status == harness::READY);
+        // A test must not ask the real agents for the plan of the person, unless a bot of the test uses them.
+        let bots = State::load(&state_path()).unwrap_or_default().bots;
+        let used = |agent: &Harness| !harness::testing() || bots.iter().any(|bot| bot.harness == agent.id);
+        let ready = self.agents().into_iter().filter(|agent| agent.status == harness::READY && used(agent));
         let agents: Vec<_> = ready.filter_map(|agent| harness::find(&agent.id)).collect();
         std::thread::scope(|scope| {
             let runs: Vec<_> = agents.iter().map(|agent| (agent, scope.spawn(|| agent.usage()))).collect();
