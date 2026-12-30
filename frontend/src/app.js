@@ -1891,6 +1891,7 @@ async function loadList(command, id, args) {
   const asked = (entry.asked += 1);
   try {
     const list = await invoke(command, args);
+    if (press) await press;
     const json = JSON.stringify(list);
     // An answer to an older question is of no use, and the same answer needs no redraw.
     if (asked !== entry.asked || json === entry.json) return true;
@@ -2918,9 +2919,33 @@ function choosePrimary(current) {
   });
 }
 
+// A click counts only when the mouse goes up on the node where it went down. So a redraw from new data waits for the end of
+// a press, and at most for PRESS_MS, because a drag of a scroll bar can end with no event.
+const PRESS_MS = 1000;
+let press = null;
+let resume = null;
+let pressTimer = 0;
+function endPress() {
+  clearTimeout(pressTimer);
+  // What waited goes on after the work of the click.
+  if (resume) setTimeout(resume);
+  press = resume = null;
+}
+document.addEventListener("pointerdown", () => {
+  endPress();
+  press = new Promise((resolve) => { resume = resolve; });
+  pressTimer = setTimeout(endPress, PRESS_MS);
+}, true);
+// The browser knows the node of the click by now, so what the click starts can draw at once.
+document.addEventListener("click", endPress, true);
+// A press with no click, as at the end of a drag.
+for (const end of ["pointerup", "pointercancel"]) document.addEventListener(end, () => setTimeout(endPress), true);
+
 async function readView() {
   const before = view?.page;
-  view = await invoke("view");
+  const now = await invoke("view");
+  if (press) return press.then(readView);
+  view = now;
   // A wake name or a new bot opens its chat over Tasks and Pages.
   if (before !== undefined && view.page !== before) screen = "";
   mergeLog();

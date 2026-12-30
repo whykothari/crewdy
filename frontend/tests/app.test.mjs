@@ -559,6 +559,18 @@ await test("Make Primary Bot puts the bot first with a star, and Replace moves t
   assert.deepEqual(await page.$$eval(".pins .tile .name", (n) => n.map((x) => x.textContent)), ["Nova", "Grok"]);
 });
 
+await test("a reply that comes while the mouse is down does not take the click away", async (page) => {
+  await page.hover("nav button[data-bot=GROK]");
+  await page.mouse.down();
+  await page.evaluate(() => mockReply("GROK", "Your order is here."));
+  await page.waitForTimeout(150);
+  await page.mouse.up();
+  await page.waitForSelector("#messages >> text=Your order is here.");
+  // A press with no end, as on a scroll bar, holds new data for a moment only.
+  await page.evaluate(() => { document.dispatchEvent(new PointerEvent("pointerdown")); mockReply("GROK", "It left Oslo."); });
+  await page.waitForSelector("#messages >> text=It left Oslo.", { timeout: 5000 });
+});
+
 await test("Pin, Hide, Mark as Unread, and Delete change the sidebar", async (page) => {
   const menu = async (bot, item) => { await page.click(`nav button[data-bot=${bot}]`, { button: "right" }); await page.click(`#bot-menu >> text=${item}`); };
   await menu("GROK", "Pin");
