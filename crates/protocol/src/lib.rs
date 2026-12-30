@@ -39,7 +39,7 @@ pub struct Exchange {
     pub status: String,
     /// Why the turn failed, or what stopped it.
     pub error: String,
-    /// Who sent the prompt: "user", or "bot" when the bot speaks first.
+    /// Who sent the prompt: "user", "routine:<id>", or "interview" when a new bot speaks first.
     pub origin: String,
     /// The name of the harness that answered.
     pub harness: String,
@@ -156,6 +156,68 @@ pub struct AuditRow {
     pub who: String,
 }
 
+/// The letter mascot of a bot. The image is frontend/src/brand/mascot/<letter>/<color>.webp.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mascot {
+    pub letter: String,
+    pub color: String,
+    /// The mascot's color, for the parts of the window that belong to this bot.
+    pub hex: String,
+}
+
+/// A fact about the person that bots remember.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Memory {
+    pub id: i64,
+    pub text: String,
+    /// One bot ID, or none for all bots.
+    pub bot: Option<String>,
+    /// "you", "bot", or "learned".
+    pub author: String,
+    /// The ID of the chat that it came from, or empty when the person typed it.
+    pub source: String,
+    /// The words of the person that this memory comes from.
+    pub evidence: String,
+    pub time: u64,
+    /// False waits for the person's yes. Only a confirmed memory goes to a bot.
+    pub confirmed: bool,
+    /// Bots that must not get this memory.
+    pub off_for: Vec<String>,
+}
+
+/// Work that a bot does on a schedule.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Routine {
+    pub id: i64,
+    pub bot: String,
+    pub name: String,
+    pub instruction: String,
+    /// A cron line with 5 fields, in local time.
+    pub schedule: String,
+    pub on: bool,
+    pub next: u64,
+    /// The time of the last run, or 0.
+    pub last: u64,
+}
+
+/// One run of a routine. The run is also an exchange in the bot's chat.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Run {
+    /// The ID of the exchange. `retry` takes it.
+    pub turn: i64,
+    pub routine: i64,
+    pub time: u64,
+    /// The same states as in `Exchange::status`.
+    pub status: String,
+    /// Why the run was not at its time, or empty.
+    pub note: String,
+    pub result: String,
+    pub error: String,
+}
+
 /// One bot, as the sidebar and the chat show it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BotView {
@@ -165,7 +227,8 @@ pub struct BotView {
     pub name: String,
     pub harness: String,
     pub harness_name: String,
-    /// The time of the last avatar change, or none for the letter avatar.
+    pub mascot: Mascot,
+    /// The time of the last avatar change, or none for the mascot.
     pub avatar: Option<u64>,
     /// The voice that reads the replies. None is the voice in the settings.
     pub voice: Option<String>,
@@ -192,6 +255,8 @@ pub struct View {
     pub page: String,
     /// In sidebar order: the primary bot, then pinned bots, then the others.
     pub bots: Vec<BotView>,
+    /// The mascot colors that a bot can have: the name and the hex value.
+    pub colors: Vec<(String, String)>,
     pub harnesses: Vec<Harness>,
     /// The speech models are installed.
     pub models: bool,
@@ -204,6 +269,8 @@ pub struct View {
     pub history: HashMap<String, Vec<Exchange>>,
     pub listening: bool,
     pub approvals: Vec<Approval>,
+    /// Memories that a bot proposed and that wait for the person's yes.
+    pub proposals: Vec<Memory>,
     /// Approvals that wait for the person, in all chats.
     pub needs: usize,
 }
@@ -228,6 +295,8 @@ pub struct Settings {
     pub audit_days: u32,
     /// 0 keeps the history until the person deletes it.
     pub history_days: u32,
+    /// Crewdy finds new memories in what the person writes. This uses a little of the plan of the bot's agent.
+    pub learn_memories: bool,
 }
 
 impl Default for Settings {
@@ -243,6 +312,7 @@ impl Default for Settings {
             wake_sound: true,
             audit_days: 90,
             history_days: 0,
+            learn_memories: true,
         }
     }
 }

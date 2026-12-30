@@ -66,6 +66,39 @@ const STEPS: &[&str] = &["
     );
     -- A row of the log never changes. Only its age removes it.
     CREATE TRIGGER audit_is_fixed BEFORE UPDATE ON audit BEGIN SELECT RAISE(ABORT, 'the log is append-only'); END;
+", "
+    -- `bot` is null for a memory of all bots. `off_for` is a JSON list of bot IDs.
+    CREATE TABLE memories (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        text TEXT NOT NULL,
+        bot TEXT,
+        author TEXT NOT NULL,
+        source TEXT NOT NULL,
+        evidence TEXT NOT NULL,
+        time INTEGER NOT NULL,
+        confirmed INTEGER NOT NULL,
+        off_for TEXT NOT NULL DEFAULT '[]',
+        -- The turn where a bot proposed it, or 0.
+        turn INTEGER NOT NULL DEFAULT 0
+    );
+    -- The last turn of each bot that Crewdy looked at for new memories.
+    CREATE TABLE learned (bot TEXT PRIMARY KEY, turn INTEGER NOT NULL);
+    CREATE TABLE routines (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        bot TEXT NOT NULL,
+        name TEXT NOT NULL,
+        instruction TEXT NOT NULL,
+        schedule TEXT NOT NULL,
+        is_on INTEGER NOT NULL,
+        next INTEGER NOT NULL,
+        last INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE runs (
+        turn INTEGER PRIMARY KEY REFERENCES turns (id) ON DELETE CASCADE,
+        routine INTEGER NOT NULL REFERENCES routines (id) ON DELETE CASCADE,
+        time INTEGER NOT NULL,
+        note TEXT NOT NULL
+    );
 "];
 
 pub struct Db(Mutex<Connection>);

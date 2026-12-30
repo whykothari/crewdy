@@ -13,6 +13,7 @@ mod stub;
 pub use process::Stop;
 
 use crate::approvals::Ask;
+use crate::gateway::Access;
 use crewdy_protocol::{Harness as HarnessInfo, Tokens};
 use serde_json::Value;
 use std::path::Path;
@@ -34,6 +35,8 @@ pub struct Turn<'a> {
     pub prompt: &'a str,
     /// The agent's own session to go on with, or none for a new one.
     pub session: Option<&'a str>,
+    /// Crewdy's own tools for this turn, or none.
+    pub gateway: Option<&'a Access>,
 }
 
 /// What an agent reports while it works.
@@ -100,6 +103,11 @@ pub trait Harness: Sync {
 }
 
 const ALL: &[&dyn Harness] = &[&claude::Claude, &codex::Codex, &antigravity::Antigravity, &stub::Stub];
+
+/// Removes what an agent left behind after a crash. Call this before the first turn.
+pub fn clean_up() {
+    claude::remove_old_configs();
+}
 
 pub fn find(id: &str) -> Option<&'static dyn Harness> {
     ALL.iter().copied().find(|harness| harness.id() == id)

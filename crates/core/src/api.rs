@@ -8,8 +8,14 @@ use crate::platform::{self, Sound};
 use crate::speech::{Engine, Event, Listener, VOICE_MATCH};
 use crate::state::{self, Bot, State};
 use crate::turns::{Lane, Queue};
-use crate::{Result, audit, avatars_dir, bot_dir, data_dir, harness, history, models_dir, only_mine, profile, settings, state_path};
-use crewdy_protocol::{About, Approval, BotView, CHANGED, Exchange, Harness, LINES, Settings, TRAINING, View};
+use crate::gateway::Gateway;
+use crate::harness::Stop;
+use crate::memory::{self, New};
+use crate::{
+    Result, audit, avatars_dir, bot_dir, data_dir, harness, history, mascot, models_dir, only_mine, profile, routines, settings,
+    state_path,
+};
+use crewdy_protocol::{About, Approval, BotView, CHANGED, Exchange, Harness, LINES, Memory, Routine, Settings, TRAINING, View};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -35,6 +41,8 @@ pub const TAKES: usize = 5;
 /// A take starts at the tone, so it leaves time to react before the name.
 pub const TAKE_SECONDS: usize = 3;
 const SPOKEN_TEXT_LIMIT: usize = 600;
+/// The choice after a new bot said what it learned about the person. It is the yes for those memories.
+const MEMORIES_OK: &str = "sounds right";
 /// Room for a typed prompt and the text files attached to it.
 const TYPED_LIMIT: usize = 20_000;
 /// Teach a task: the spoken steps go to the bot with this request in front.
@@ -100,6 +108,9 @@ pub struct Crewdy {
     pub(crate) db: Db,
     pub(crate) queue: Queue,
     pub(crate) approvals: Approvals,
+    pub gateway: Gateway,
+    /// Ends the quiet work, such as finding new memories, when Crewdy quits.
+    pub(crate) quiet: Stop,
     /// The agents as the last check found them.
     harnesses: Mutex<Vec<Harness>>,
     /// Commands run in parallel, so each load, change, and save of state.json or settings.json holds this. The
@@ -203,6 +214,7 @@ fn bot_view(state: &State, bot: &Bot) -> BotView {
         harness: bot.harness.clone(),
         harness_name: harness::find(&bot.harness)
             .map_or_else(|| bot.harness.clone(), |h| h.name().into()),
+        mascot: mascot::of(bot),
         avatar: bot.avatar,
         voice: bot.voice.clone(),
         speed: bot.speed.unwrap_or(1.0),
@@ -244,6 +256,7 @@ impl Crewdy {
             // The old file stays, so the next start tries again.
             eprintln!("Crewdy could not read the old chats: {error}");
         }
+        harness::clean_up();
         let interrupted = history::interrupt_open(&db)?;
         history::prune(&db, settings.history_days)?;
         audit::prune(&db, settings.audit_days)?;
@@ -252,6 +265,8 @@ impl Crewdy {
             db,
             queue: Queue::default(),
             approvals: Approvals::default(),
+            gateway: Gateway::default(),
+            quiet: Stop::default(),
             harnesses: Mutex::new(harness::unchecked()),
             files: Mutex::default(),
             lines: Mutex::new(
@@ -274,6 +289,7 @@ impl Crewdy {
             crewdy.host.notify("Crewdy", "A bot was interrupted. Open its chat to try again.");
         }
         thread::spawn(|| crewdy.check_harnesses());
+        thread::spawn(|| crewdy.keep_schedule());
         Ok(crewdy)
     }
 
@@ -325,7 +341,7 @@ impl Crewdy {
             }
             "delete_chat" => {
                 let bot: String = arg(args, "bot")?;
-                self.stop_turn(&bot);
+                self.drop_jobs(|job| job.chat == bot, "You deleted this chat");
                 history::remove(&self.db, &bot)?;
                 self.changed();
                 done()
@@ -346,6 +362,67 @@ impl Crewdy {
             "audit_page" => {
                 let (bot, tool): (Option<String>, Option<String>) = (arg(args, "bot")?, arg(args, "tool")?);
                 Ok(serde_json::to_value(audit::page(&self.db, bot.as_deref(), tool.as_deref(), arg(args, "before")?)?)?)
+            }
+            "start_interview" => {
+                let bot: String = arg(args, "bot")?;
+                State::load(&state_path())?.bot(&bot).ok_or("This bot is not in your crew")?;
+                self.start_interview(&bot).and_then(|()| done())
+            }
+            "list_memories" => Ok(serde_json::to_value(memory::list(&self.db, arg::<Option<String>>(args, "bot")?.as_deref())?)?),
+            "add_memory" => {
+                let (bot, text): (Option<String>, String) = (arg(args, "bot")?, arg(args, "text")?);
+                memory::add(&self.db, &New { text: &text, bot: bot.as_deref(), author: "you", source: "", evidence: "", confirmed: true, turn: 0 })?;
+                self.changed();
+                done()
+            }
+            "edit_memory" => {
+                let (memory, text): (Memory, String) = (memory::get(&self.db, arg(args, "id")?)?, arg(args, "text")?);
+                memory::edit(&self.db, memory.id, &text)?;
+                self.memory_left(&memory, memory.bot.as_deref())
+            }
+            "confirm_memory" => {
+                // A session gets a new line as a note, so it goes on.
+                memory::confirm(&self.db, arg(args, "id")?)?;
+                self.changed();
+                done()
+            }
+            "delete_memory" => {
+                let memory = memory::get(&self.db, arg(args, "id")?)?;
+                memory::delete(&self.db, memory.id)?;
+                self.memory_left(&memory, memory.bot.as_deref())
+            }
+            "set_memory_off" => {
+                let (memory, bot): (Memory, String) = (memory::get(&self.db, arg(args, "id")?)?, arg(args, "bot")?);
+                memory::set_off(&self.db, memory.id, &bot, arg(args, "off")?)?;
+                self.memory_left(&memory, Some(&bot))
+            }
+            "list_routines" => Ok(serde_json::to_value(routines::list(&self.db, arg::<Option<String>>(args, "bot")?.as_deref())?)?),
+            "save_routine" => {
+                let routine: Routine = arg(args, "routine")?;
+                State::load(&state_path())?.bot(&routine.bot).ok_or("This bot is not in your crew")?;
+                let id = routines::save(&self.db, &routine)?;
+                self.changed();
+                Ok(json!(id))
+            }
+            "delete_routine" => {
+                routines::delete(&self.db, arg(args, "id")?)?;
+                self.changed();
+                done()
+            }
+            "run_routine" => self.run_routine(&routines::get(&self.db, arg(args, "id")?)?, "You started it").and_then(|()| done()),
+            "routine_runs" => Ok(serde_json::to_value(routines::runs(&self.db, arg(args, "id")?)?)?),
+            "set_mascot" => {
+                let color: String = arg(args, "color")?;
+                if !mascot::COLORS.iter().any(|(name, _)| *name == color) {
+                    return Err("Crewdy has no such color".into());
+                }
+                let bot: String = arg(args, "bot")?;
+                let _ = std::fs::remove_file(avatar_path(&State::load(&state_path())?, &bot)?);
+                self.change_bot(&bot, |b| {
+                    b.color = Some(color);
+                    b.avatar = None;
+                })?;
+                done()
             }
             "export_audit" => self.export("Crewdy activity log.csv", &audit::csv(&self.db, |bot| self.name_of(bot))?),
             "set_pinned" => {
@@ -439,6 +516,16 @@ impl Crewdy {
         Ok(())
     }
 
+    /// The old text of a memory does not count any more for one bot or for all. The agents' sessions still know it, so
+    /// they start again from the chat. A proposal was never in a session.
+    fn memory_left(&self, memory: &Memory, bot: Option<&str>) -> Result<Value> {
+        if memory.confirmed {
+            history::forget_sessions(&self.db, bot)?;
+        }
+        self.changed();
+        done()
+    }
+
     fn change_bot(&self, id: &str, change: impl FnOnce(&mut Bot)) -> Result<()> {
         self.change_state(|state| {
             change(state.bot_mut(id)?);
@@ -462,6 +549,7 @@ impl Crewdy {
                 .map(|bot| self.live_view(bot_view(&state, bot), &approvals, &history))
                 .collect(),
             page,
+            colors: mascot::COLORS.map(|(name, hex)| (name.into(), hex.into())).into(),
             harnesses: self.harnesses.lock().unwrap().clone(),
             models: Engine::models_installed(&models_dir()),
             voice: !state.voice.is_empty(),
@@ -470,6 +558,7 @@ impl Crewdy {
             listening: self.listening(),
             needs: approvals.len(),
             approvals,
+            proposals: memory::list(&self.db, None).unwrap_or_default().into_iter().filter(|memory| !memory.confirmed).collect(),
         }
     }
 
@@ -582,7 +671,7 @@ impl Crewdy {
         if let Some(avatar) = avatar {
             let _ = std::fs::remove_file(avatar);
         }
-        self.stop_turn(bot);
+        self.drop_jobs(|job| job.bot == bot, "You deleted this bot");
         // The agent can still write in the folder until its turn ends.
         let start = Instant::now();
         while self.queue.is_working(bot) && start.elapsed() < STOP_WAIT {
@@ -590,6 +679,8 @@ impl Crewdy {
         }
         history::remove(&self.db, bot)?;
         approvals::remove_rules_of(&self.db, bot)?;
+        memory::delete_of(&self.db, bot)?;
+        routines::delete_of(&self.db, bot)?;
         // `bot` was in the state a moment ago, so this is a folder that Crewdy made.
         let folder = bot_dir(bot);
         if folder.exists() {
@@ -665,6 +756,9 @@ impl Crewdy {
 
     /// Puts a prompt of the person in the bot's queue. The answer comes on another thread, so the caller does not wait.
     fn deliver(&'static self, bot: &str, text: &str) -> Result<()> {
+        if memory::plain(text) == MEMORIES_OK {
+            memory::confirm_interview(&self.db, bot)?;
+        }
         let count = {
             let _files = self.files.lock().unwrap();
             let path = state_path();

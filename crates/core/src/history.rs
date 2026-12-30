@@ -118,8 +118,9 @@ pub fn note(db: &Db, chat: &str, bot: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// A turn that ended keeps its status, because a tool of the gateway can come back after a stop.
 pub fn set_status(db: &Db, turn: i64, status: &str) -> Result<()> {
-    db.conn().execute("UPDATE turns SET status = ? WHERE id = ?", params![status, turn])?;
+    db.conn().execute("UPDATE turns SET status = ? WHERE id = ? AND answered = 0", params![status, turn])?;
     Ok(())
 }
 
@@ -241,6 +242,12 @@ pub fn set_session(db: &Db, chat: &str, bot: &str, harness: &str, session: &Sess
 
 pub fn forget_session(db: &Db, chat: &str, bot: &str, harness: &str) -> Result<()> {
     db.conn().execute("DELETE FROM sessions WHERE chat = ? AND bot = ? AND harness = ?", [chat, bot, harness])?;
+    Ok(())
+}
+
+/// Forgets the agents' sessions of a bot, or of all bots, so what the person deleted leaves them too.
+pub fn forget_sessions(db: &Db, bot: Option<&str>) -> Result<()> {
+    db.conn().execute("DELETE FROM sessions WHERE ?1 IS NULL OR bot = ?1", [bot])?;
     Ok(())
 }
 

@@ -6,8 +6,10 @@
 use super::process::{self, Agent, Stop};
 use super::{Decision, Halt, Harness, Listen, MISSING, READY, SIGNED_OUT, Turn, Update, detail, info};
 use crate::approvals::{Ask, EDIT, SHELL};
+use crate::gateway::{Access, NAME};
 use crewdy_protocol::{Harness as HarnessInfo, Tokens};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
 const PROGRAM: &str = "claude";
 /// Tools for work in the bot's folder and on the web. The rest, such as messages to other agents, stay off.
@@ -20,8 +22,12 @@ const NO_MODEL: &str = "<synthetic>";
 
 pub struct Claude;
 
+/// Claude Code puts this in front of each tool of the gateway.
+const GATEWAY_TOOL: &str = "mcp__crewdy__";
+
 /// The tool names that every agent shares in Crewdy.
 fn tool_name(name: &str) -> &str {
+    let name = name.strip_prefix(GATEWAY_TOOL).unwrap_or(name);
     match name {
         "Bash" => SHELL,
         "Edit" | "Write" => EDIT,
@@ -45,6 +51,37 @@ fn halt(error: &str) -> Halt {
         return Halt::Failed("Claude Code is signed out. Run claude in a terminal and sign in, then try again.".into());
     }
     Halt::Failed(if error.is_empty() { "Claude Code gave no answer".into() } else { error.into() })
+}
+
+const CONFIG_START: &str = "gateway-";
+
+/// The gateway goes to Claude Code in a file and not as an argument, because every user can read the arguments of a
+/// program. The file goes away with the turn.
+struct ConfigFile(PathBuf);
+
+impl ConfigFile {
+    fn new(gateway: &Access) -> crate::Result<Self> {
+        let file = Self(crate::data_dir().join(format!("{CONFIG_START}{}.json", crate::new_token()?)));
+        std::fs::write(&file.0, "")?;
+        crate::only_mine(&file.0)?;
+        let server = json!({"type": "http", "url": gateway.url, "headers": {"Authorization": format!("Bearer {}", gateway.token)}});
+        std::fs::write(&file.0, json!({"mcpServers": {NAME: server}}).to_string())?;
+        Ok(file)
+    }
+}
+
+/// Deletes the files that a crash left behind. Their tokens do not work any more.
+pub fn remove_old_configs() {
+    let files = std::fs::read_dir(crate::data_dir()).into_iter().flatten().flatten();
+    for file in files.filter(|file| file.file_name().to_string_lossy().starts_with(CONFIG_START)) {
+        let _ = std::fs::remove_file(file.path());
+    }
+}
+
+impl Drop for ConfigFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// Reads the messages of one turn.
@@ -150,8 +187,9 @@ fn answer(request: &Value, listen: &dyn Listen) -> Option<Value> {
         input: detail(input),
         paths: ["file_path", "path", "pattern"].iter().filter_map(|field| input[*field].as_str().map(Into::into)).collect(),
         flagged: !hook,
-        deletes: false,
+        own: tool.as_str()?.starts_with(GATEWAY_TOOL),
         reviewed: true,
+        ..Ask::default()
     });
     let hook_says = |decision: &str, reason: &str| {
         json!({"hookSpecificOutput": {
@@ -207,6 +245,10 @@ impl Harness for Claude {
             .args(["--append-system-prompt", turn.instructions]);
         if let Some(session) = turn.session {
             command.args(["--resume", session]);
+        }
+        let config = turn.gateway.map(ConfigFile::new).transpose()?;
+        if let Some(config) = &config {
+            command.arg("--mcp-config").arg(&config.0);
         }
         let mut agent = Agent::start(command, turn.folder)?;
         agent.send(&json!({"type": "control_request", "request_id": "start", "request": {

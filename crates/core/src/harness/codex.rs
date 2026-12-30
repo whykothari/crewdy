@@ -8,6 +8,7 @@
 use super::process::{self, Agent, Stop};
 use super::{Decision, Halt, Harness, Listen, MISSING, READY, SIGNED_OUT, Turn, Update, detail, info};
 use crate::approvals::{Ask, EDIT, SHELL};
+use crate::gateway::{Access, NAME};
 use crate::shell::{self, is_inside};
 use crewdy_protocol::{Harness as HarnessInfo, Tokens};
 use serde_json::{Map, Value, json};
@@ -67,6 +68,10 @@ fn tool(item: &Value) -> Option<Ask> {
 }
 
 fn output(item: &Value) -> String {
+    // The result of a gateway tool is a list of text parts.
+    if let Some(parts) = item["result"]["content"].as_array() {
+        return parts.iter().filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n");
+    }
     for field in ["aggregatedOutput", "error", "result"] {
         match &item[field] {
             Value::Null => {}
@@ -186,7 +191,7 @@ fn permissions(data: &Path) -> Value {
 }
 
 /// The settings of a bot's session: the person's own servers, skills, and project files stay out.
-fn thread_config(config: &Value, data: &Path) -> Value {
+fn thread_config(config: &Value, data: &Path, gateway: Option<&Access>) -> Value {
     let mut settings = Map::new();
     settings.insert("project_doc_max_bytes".into(), json!(0));
     settings.insert("skills".into(), json!({"include_instructions": false}));
@@ -194,6 +199,13 @@ fn thread_config(config: &Value, data: &Path) -> Value {
     settings.insert("permissions".into(), json!({PROFILE: permissions(data)}));
     for name in config["mcp_servers"].as_object().into_iter().flatten().map(|(name, _)| name) {
         settings.insert(format!("mcp_servers.{name}.enabled"), json!(false));
+    }
+    if let Some(gateway) = gateway {
+        // The gateway checks each call itself, so Codex must not ask a second time.
+        settings.insert(format!("mcp_servers.{NAME}"), json!({
+            "url": gateway.url, "http_headers": {"Authorization": format!("Bearer {}", gateway.token)},
+            "default_tools_approval_mode": "approve"
+        }));
     }
     Value::Object(settings)
 }
@@ -266,7 +278,7 @@ impl Harness for Codex {
                 Some(CONFIG) => {
                     let mut params = json!({
                         "cwd": turn.folder, "approvalPolicy": "untrusted", "approvalsReviewer": "user",
-                        "config": thread_config(&result["config"], &crate::data_dir()),
+                        "config": thread_config(&result["config"], &crate::data_dir(), turn.gateway),
                         "developerInstructions": format!("{}{OWN_RULES}", turn.instructions),
                     });
                     let method = match turn.session {
@@ -334,7 +346,7 @@ mod tests {
 
     #[test]
     fn the_session_turns_off_each_server_of_the_person() {
-        let config = thread_config(&json!({"mcp_servers": {"blender": {}, "pencil": {}}}), Path::new("/data"));
+        let config = thread_config(&json!({"mcp_servers": {"blender": {}, "pencil": {}}}), Path::new("/data"), None);
         assert_eq!(config["mcp_servers.blender.enabled"], false);
         assert_eq!(config["mcp_servers.pencil.enabled"], false);
         let profile = &config["permissions"][PROFILE];

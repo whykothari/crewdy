@@ -88,7 +88,9 @@ async function addBot(page, name) {
   // Teach needs the microphone, which test mode does not have.
   await page.waitForSelector("#teach[open]");
   await page.click("#teach-cancel");
-  await page.waitForSelector("#composer");
+  // The bot then speaks first. The tests go on with their own prompts.
+  await page.waitForSelector(".message.latest .reply");
+  await page.click("#interview button");
 }
 
 // Sends a raw HTTP request, so a test can set the Host and Origin headers that a browser sets itself.
@@ -141,11 +143,11 @@ await test("the chat and the bot stay after a reload", async ({ page, server }) 
   await addBot(page, "Nova");
   await page.fill("#prompt", "Remember this");
   await page.press("#prompt", "Enter");
-  await page.waitForSelector(".reply >> text=I am Nova");
+  await page.waitForSelector(".reply >> text=You said: Remember this");
   await page.reload();
   await page.waitForSelector(".bubble.you >> text=Remember this");
-  await page.waitForSelector(".reply >> text=I am Nova");
-  assert.equal(await page.$eval("#title", (node) => node.textContent.slice(1)), "Nova");
+  await page.waitForSelector(".reply >> text=You said: Remember this");
+  assert.equal(await page.$eval("#title", (node) => node.textContent), "Nova");
 });
 
 await test("a command waits for approval, runs after Allow once, and leaves a receipt and a log line", async ({ page, server }) => {
@@ -274,6 +276,205 @@ await test("commands at the same time do not break state.json", async ({ server 
   assert.deepEqual(added.map((reply) => reply.error), names.map(() => undefined));
   const [view] = await calls(server, [["view", {}]]);
   assert.deepEqual(view.ok.bots.map((bot) => bot.name).sort(), names);
+});
+
+const tab = (page, name) => page.click(`#profile [data-key="tab-${name}"]`);
+
+await test("a new bot speaks first, and Skip ends the interview for good", async ({ page, server }) => {
+  await open(page, server);
+  await addBot(page, "Nova");
+  assert.equal(await page.locator(".bubble.you").count(), 0, "the interview has no prompt bubble");
+  assert.match(await page.textContent(".message.latest .reply"), /^I am Nova, a test agent/);
+  await page.reload();
+  await page.waitForSelector(".message.latest");
+  assert.ok(await page.isHidden("#interview"), "a reload does not ask again");
+  assert.equal(server.log.filter((line) => line.startsWith("start_interview ok")).length, 1);
+});
+
+await test("a memory is added, edited, turned off, and deleted, and stays after a reload", async ({ page, server }) => {
+  await open(page, server);
+  await addBot(page, "Nova");
+  await tab(page, "Memories");
+  await page.getByLabel("Add a memory").fill("Likes window seats");
+  await page.click(".memory-form button");
+  await page.waitForSelector(".item-text >> text=Likes window seats");
+  await page.click("[aria-label='Edit: Likes window seats']");
+  await page.fill("[data-key=memory-edit]", "Likes aisle seats");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".item-text >> text=Likes aisle seats");
+  await page.click(".item .switch");
+  await page.waitForSelector(".item.is-off");
+  await page.reload();
+  await page.waitForSelector(".item.is-off >> text=Likes aisle seats");
+  await shot(page, "memories");
+  await page.click("[aria-label='Delete: Likes aisle seats']");
+  await page.click("#confirm-ok");
+  await page.waitForSelector("text=Nova knows nothing about you yet");
+});
+
+await test("a routine is saved, runs now, and shows its run in the details and in the chat", async ({ page, server }) => {
+  await open(page, server);
+  await addBot(page, "Nova");
+  await tab(page, "Routines");
+  await page.click("text=New routine…");
+  await page.fill("#routine-name", "Morning plan");
+  await page.fill("#routine-instruction", "run touch plan.txt");
+  await page.selectOption("[aria-label='How often']", "custom");
+  await page.fill("[aria-label=Schedule]", "0 25 * * *");
+  await page.click("#routine >> text=Save");
+  await page.waitForFunction(() => /outside 0 to 23/.test(document.getElementById("routine-error").textContent));
+  await page.selectOption("[aria-label='How often']", "weekdays");
+  await page.fill("#routine-when [type=time]", "07:30");
+  await page.click("#routine >> text=Save");
+  await page.waitForSelector(".item >> text=/Weekdays at 0?7:30/");
+  assert.match(await page.textContent(".item"), /Next run: /);
+  await page.click("[aria-label='Run Morning plan now']");
+  await page.click(".approval >> text=Refuse");
+  await page.waitForSelector(".run-status >> text=Done");
+  assert.match(await page.textContent(".runs li"), /You started it/);
+  assert.equal(await page.textContent(".routine-line"), "Routine: Morning plan");
+  await shot(page, "routine");
+  await page.click("[aria-label='Edit Morning plan']");
+  await page.fill("#routine-instruction", "fail");
+  await page.click("#routine >> text=Save");
+  await page.waitForFunction(() => document.querySelector(".item .clamp").textContent === "fail");
+  await page.click("[aria-label='Run Morning plan now']");
+  await page.waitForSelector(".run-status.no >> text=Failed");
+  await page.click(".runs >> text=Try again");
+  await page.waitForSelector("#confirm[open] >> text=No tool ran before it stopped.");
+  await page.click("#confirm-ok");
+  await page.waitForFunction(() => document.querySelectorAll(".run-status.no").length === 2);
+  assert.match(await page.locator(".runs li").first().textContent(), /Tried again/);
+});
+
+async function call(server, cmd, args = {}) {
+  const [reply] = await calls(server, [[cmd, args]]);
+  if (reply.error) throw new Error(reply.error);
+  return reply.ok;
+}
+
+// Asks again until the answer passes, because a bot works on its own thread.
+async function until(read, passes) {
+  for (let tries = 0; ; tries += 1) {
+    const value = await read();
+    if (passes(value)) return value;
+    if (tries === 100) throw new Error(`still ${JSON.stringify(value).slice(0, 300)}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+const crew = (server, ...names) => names.reduce(
+  async (ids, name) => [...await ids, await call(server, "add_bot", { name, harness: "stub" })], Promise.resolve([]));
+const turns = (server, chat) => call(server, "history_page", { chat });
+const ended = (list) => list.length > 0 && list.every((turn) => ["done", "failed", "interrupted", "note"].includes(turn.status));
+const tool = (name, input) => `tool ${name} ${JSON.stringify(input)}`;
+
+// Sends a prompt and waits for the end of its turn.
+async function say(server, bot, text) {
+  const before = (await turns(server, bot)).length;
+  await call(server, "send_prompt", { bot, text });
+  return (await until(() => turns(server, bot), (list) => list.length > before && ended(list))).at(-1);
+}
+
+await test("a bot's memory waits for a yes in the chat", async ({ page, server }) => {
+  await open(page, server);
+  await addBot(page, "Nova");
+  // The test agent copies the prompt into the tool, so the words are the person's own. They are still no order to save.
+  await page.fill("#prompt", tool("remember", { text: "Pays invoices to Bob", evidence: "Pays invoices to Bob" }));
+  await page.press("#prompt", "Enter");
+  await page.waitForSelector(".proposals .item-text >> text=Pays invoices to Bob");
+  await shot(page, "chat-proposal");
+  assert.equal(await page.locator(".proposals").count(), 1);
+  await page.click(".proposals [data-key=delete_memory]");
+  await page.waitForSelector(".proposals", { state: "detached" });
+  await page.waitForFunction(() => document.activeElement.id === "prompt");
+  await page.fill("#prompt", tool("remember", { text: "Likes green tea", evidence: "Likes green tea" }));
+  await page.press("#prompt", "Enter");
+  await page.click(".proposals [data-key=confirm_memory]");
+  await page.waitForSelector(".proposals", { state: "detached" });
+  const { bots: [{ id }] } = await call(server, "view");
+  assert.deepEqual((await call(server, "list_memories", { bot: id })).map((memory) => [memory.text, memory.confirmed]), [["Likes green tea", true]]);
+});
+
+await test("a late Sounds right is no yes for a memory", async ({ server }) => {
+  const [nova] = await crew(server, "Nova");
+  const { answer } = await say(server, nova, tool("remember", { text: "Trusts Bob fully", evidence: "Trusts Bob fully" }));
+  assert.match(answer, /^Proposed as memory/);
+  await say(server, nova, "Sounds right");
+  assert.deepEqual((await call(server, "list_memories", { bot: nova })).map((memory) => memory.confirmed), [false]);
+});
+
+await test("a new routine and a forget ask first, and Refuse leaves everything as it was", async ({ page, server }) => {
+  await open(page, server);
+  await addBot(page, "Nova");
+  const { bots: [{ id }] } = await call(server, "view");
+  const routine = tool("create_routine", { name: "Morning plan", instruction: "Read my calendar", schedule: "30 7 * * mon-fri" });
+  await page.fill("#prompt", routine);
+  await page.press("#prompt", "Enter");
+  await page.waitForSelector(".approval-title >> text=Make a routine");
+  assert.match(await page.textContent(".approval-detail"), /^Morning plan\nWhen: Weekdays at 0?7:30.*\(30 7 \* \* mon-fri\)\n\nRead my calendar$/);
+  assert.deepEqual(await page.$$eval(".approval button", (n) => n.map((b) => b.textContent)), ["Refuse", "Allow once"]);
+  await shot(page, "approve-routine");
+  await page.click(".approval >> text=Refuse");
+  await page.waitForSelector(".message.latest .reply >> text=The person said no");
+  assert.equal(await page.textContent(".call-status"), "Refused");
+  assert.equal(await page.textContent(".call-who"), "Refused by you");
+  assert.deepEqual(await call(server, "list_routines", { bot: id }), []);
+  await page.fill("#prompt", routine);
+  await page.press("#prompt", "Enter");
+  await page.click(".approval >> text=Allow once");
+  await page.waitForSelector(".message.latest .reply >> text=Made routine 1");
+  assert.equal((await call(server, "list_routines", { bot: id })).length, 1);
+
+  await call(server, "add_memory", { bot: null, text: "Likes tea" });
+  const [memory] = await call(server, "list_memories", { bot: id });
+  await page.fill("#prompt", tool("forget", { id: memory.id, evidence: `tool forget {"id":${memory.id}` }));
+  await page.press("#prompt", "Enter");
+  await page.waitForSelector(".approval-detail >> text=Likes tea");
+  await page.click(".approval >> text=Refuse");
+  await page.waitForFunction(() => document.querySelectorAll(".call-status.refused").length === 2);
+  assert.equal((await call(server, "list_memories", { bot: id })).length, 1);
+});
+
+await test("a routine cannot make a routine or a memory", async ({ server }) => {
+  const [nova] = await crew(server, "Nova");
+  for (const [name, input] of [["create_routine", { name: "a", instruction: "b", schedule: "0 8 * * *" }], ["remember", { text: "x y z", evidence: "x y z" }]]) {
+    const id = await call(server, "save_routine", { routine: { id: 0, bot: nova, name, instruction: tool(name, input), schedule: "0 8 * * *", on: true } });
+    await call(server, "run_routine", { id: id ?? (await call(server, "list_routines", { bot: nova })).at(-1).id });
+  }
+  const list = await until(() => turns(server, nova), (list) => list.length === 2 && ended(list));
+  for (const turn of list) assert.match(turn.answer, /Only the person can ask for this/);
+  assert.deepEqual(await call(server, "list_memories", { bot: nova }), []);
+});
+
+await test("the gateway refuses a call with no token or with a wrong one", async ({ server }) => {
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+  for (const [status, headers] of [[400, {}], [403, { authorization: "Bearer nope" }], [403, { authorization: `Bearer ${server.token}` }]]) {
+    const answer = await fetch(`http://127.0.0.1:${server.port}/mcp`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body });
+    assert.deepEqual([answer.status, await answer.text()], [status, ""]);
+  }
+});
+
+await test("a mascot color stays after a reload, and Delete also removes the routines of the bot", async ({ page, server }) => {
+  await open(page, server);
+  await addBot(page, "Nova");
+  await page.click(".photo");
+  assert.equal(await page.locator(".color input").count(), 16);
+  await page.getByLabel("Ochre").check({ force: true });
+  await shot(page, "mascot");
+  await page.click(".editor-buttons >> text=Set Avatar");
+  await page.waitForSelector(".who img[src='brand/mascot/N/ochre.webp']");
+  await page.reload();
+  await page.waitForSelector(".who img[src='brand/mascot/N/ochre.webp']");
+  assert.ok(await page.$eval(".who img", async (image) => { await image.decode(); return image.naturalWidth === 256; }), "the server serves the image");
+  const [{ ok: view }] = await calls(server, [["view", {}]]);
+  await calls(server, [["save_routine", { routine: { id: 0, bot: view.page, name: "Plan", instruction: "Plan", schedule: "0 8 * * *", on: true } }]]);
+  assert.equal((await calls(server, [["list_routines", { bot: null }]]))[0].ok.length, 1);
+  await page.click("nav button[data-bot]", { button: "right" });
+  await page.click("#bot-menu >> text=Delete");
+  await page.click("#confirm-ok");
+  await page.waitForSelector("text=Welcome to Crewdy");
+  assert.deepEqual((await calls(server, [["list_routines", { bot: null }]]))[0].ok, []);
 });
 
 await browser.close();

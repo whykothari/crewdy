@@ -43,7 +43,11 @@ One Cargo workspace and one web frontend. Dependencies point one way: app → se
   - `harness`: the `Harness` trait and one adapter for each agent. `process` starts an agent in its own process group and ends all of it on Stop. `Stub` is the test agent. A new harness is one more entry in `ALL`.
   - `approvals`: what runs, what asks, and the rules. A delete, a message, money, and a password always ask. An "always allow" rule holds one exact action. `audit` is the append-only log.
   - `shell`: reads a shell line as the shell does. Claude Code reviews each action itself, so there it only finds the sensitive ones. Codex and Antigravity have only a sandbox, so there each line asks unless `is_plain` knows that it stays in the bot's folder.
-  - `profile`: the full instructions text of a bot, from its role and `bots/<id>/instructions.md`.
+  - `profile`: the full instructions text of a bot, from its role, `bots/<id>/instructions.md`, and its memories.
+  - `gateway`: the tools that Crewdy gives to every agent, over MCP at `POST /mcp`. Each turn gets its own token, which ends with the turn. The gateway checks each call itself. A tool that makes or resumes scheduled work, or that deletes, calls `ask_first`, because text that a bot read can be behind the call. A call must return in under 50 seconds, because Claude Code gives up after 60.
+  - `memory`: what the bots know about the person. "Remember…" from the person saves a fact with the person's own words at once. Each other fact of a bot is a proposal, and the person says yes to it in the chat. `learn` finds facts in new messages in the background. It saves with no yes, after code checks that each quote is real and a second model call agrees.
+  - `routines`: the scheduled work of a bot, its runs, and the thread that starts it. `schedule` reads the cron text.
+  - `mascot`: the letter and the color of a bot. The pictures are in `frontend/src/brand/mascot`.
   - `speech`: `Listener` (Silero VAD gate, then the sherpa-onnx keyword spotter, then streaming speech-to-text, then voice match) and `Engine::enroll`.
   - `bpe`: turns a typed name into the BPE tokens that the zipformer keyword model knows, so wake words need no training data.
   - `platform`: what differs on macOS and Linux. Tones, speech (`say` or `spd-say`), voices, launch at login, opening links, and the microphone (`open_mic`, `mic_rate`).
@@ -64,7 +68,7 @@ A bot `id` never changes, so a rename keeps the chat and the avatar. A new insta
 - The server binds 127.0.0.1 only and needs the token. Do not bind another address. Remote access (issues 29 and 35) needs its own sign-in first.
 - Speech tests are for later. Tests use typed prompts.
 - Never start an agent with a flag that skips its approvals or its sandbox. Each adapter must send a sensitive action through `Listen::ask`.
-- In test mode the test agent runs `run <command>`, `slow`, and `fail` prompts with no network.
+- In test mode the test agent runs `run <command>`, `tool <name> <json>`, `slow`, and `fail` prompts with no network.
 
 ## Repo notes
 

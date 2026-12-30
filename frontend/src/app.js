@@ -18,7 +18,6 @@ const PANELS = {
   sidebar: { min: 260, max: 420, start: 280, edge: "right", collapsed: "sidebar-rail", variable: "--sidebar-width", rail: true },
   details: { min: 280, max: 560, start: 360, edge: "left", collapsed: "no-details", variable: "--details-width", rail: false },
 };
-const TINTS = ["#2563eb", "#7c3aed", "#059669", "#ea580c", "#db2777", "#475569"];
 
 // The view has this many turns of the open chat, and history_page gives this many more.
 const PAGE_SIZE = 100;
@@ -35,11 +34,6 @@ function element(tag, props = {}, ...children) {
   if (dataset) Object.assign(node.dataset, dataset);
   node.append(...children);
   return node;
-}
-
-function tint(bot) {
-  const sum = [...bot].reduce((total, char) => total + char.charCodeAt(0), 0);
-  return TINTS[sum % TINTS.length];
 }
 
 // An avatar loads once for each change, then stays in memory. avatar is the time of the last change.
@@ -59,30 +53,43 @@ function photoOf(assistant) {
   return photo?.url ?? null;
 }
 
-// With no avatar, the first letter of the name shows on the tint.
+// A redraw makes the image again. A sync decode shows it in the same frame, so it does not blink.
+function mascotImage(letter, color) {
+  return element("img", { className: "mascot", src: `brand/mascot/${letter}/${color}.webp`, alt: "", decoding: "sync", draggable: false });
+}
+
+// The mascot of the bot, or the photo that the person chose.
 function avatar(assistant, size = "") {
   const url = photoOf(assistant);
-  const node = element("span", { className: `avatar ${size}` },
-    url ? element("img", { src: url, alt: "" }) : assistant.name[0]);
-  node.style.setProperty("--tint", tint(assistant.id));
+  const { letter, color, hex } = assistant.mascot;
+  const node = element("span", { className: `avatar ${size}` }, url ? element("img", { src: url, alt: "" }) : mascotImage(letter, color));
+  node.style.setProperty("--tint", hex);
   return node;
 }
 
 // The turns of the open chat: the newest ones from the view, and the older ones that the person scrolled to.
 const log = { chat: null, turns: [], complete: true, loading: null };
 
+// A turn that the person did not type has another origin.
+const ROUTINE = "routine:";
+const isRoutine = (turn) => turn.origin.startsWith(ROUTINE);
+const isInterview = (turn) => turn?.origin === "interview";
+// An interview that stopped is over, and the chat does not show it.
+const isShown = (turn) => !(isInterview(turn) && turn.status === "interrupted");
+
 function mergeLog() {
-  const fresh = view.history[view.page] ?? [];
+  const page = view.history[view.page] ?? [];
+  const fresh = page.filter(isShown);
   if (log.chat !== view.page) Object.assign(log, { chat: view.page, turns: [], loading: null });
   const known = log.turns.at(-1)?.id ?? -1;
   // Fewer turns than a page is the whole chat. A gap to the known turns means that the older ones must load again.
-  const older = fresh.length < PAGE_SIZE || known < fresh[0].id ? [] : log.turns.filter((turn) => turn.id < fresh[0].id);
-  log.complete = fresh.length < PAGE_SIZE || (older.length > 0 && log.complete);
+  const older = page.length < PAGE_SIZE || known < fresh[0].id ? [] : log.turns.filter((turn) => turn.id < fresh[0].id);
+  log.complete = page.length < PAGE_SIZE || (older.length > 0 && log.complete);
   log.turns = [...older, ...fresh];
 }
 
 function historyOf(assistant) {
-  return assistant.id === log.chat ? log.turns : view.history[assistant.id] ?? [];
+  return assistant.id === log.chat ? log.turns : (view.history[assistant.id] ?? []).filter(isShown);
 }
 
 const isNote = (turn) => turn.status === "note";
@@ -102,7 +109,13 @@ function preview(assistant) {
   const turn = lastTurn(assistant);
   if (!turn) return "No messages yet";
   if (turn.error && !isOpen(turn)) return turn.error;
-  return (isOpen(turn) ? turn.prompt || turn.answer : turn.answer || turn.prompt) || "No messages yet";
+  const asked = askedText(turn);
+  return (isOpen(turn) ? asked || turn.answer : turn.answer || asked) || "No messages yet";
+}
+
+// What started a turn: the words of the person, or the name of the routine.
+function askedText(turn) {
+  return isRoutine(turn) ? routineLabel(turn) : turn.prompt;
 }
 
 function toast(text, ms = TOAST_MS) {
@@ -287,6 +300,7 @@ function timeLabel(seconds) {
   const clock = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   if (days === 0) return `Today ${clock}`;
   if (days === 1) return `Yesterday ${clock}`;
+  if (days === -1) return `Tomorrow ${clock}`;
   const sameYear = date.getFullYear() === new Date().getFullYear();
   return `${date.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric", ...(sameYear ? {} : { year: "numeric" }) })} ${clock}`;
 }
@@ -322,6 +336,7 @@ const ICONS = {
   speak: "M4 10v4h3l5 4V6L7 10zM16 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11",
   tool: "m5 7 5 5-5 5M13 17h6",
   alert: "M12 4 3 20h18zM12 10v4M12 17v.1",
+  clock: "M12 7.5V12l3 2M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16",
   again: "M4 12a8 8 0 0 1 13.7-5.7L20 8.5M20 4v4.5h-4.5M20 12a8 8 0 0 1-13.7 5.7L4 15.5M4 20v-4.5h4.5",
 };
 
@@ -401,7 +416,7 @@ setInterval(() => {
 }, 1000);
 
 const CALL_STATUS = { running: "Running", done: "Done", failed: "Failed", refused: "Refused" };
-const ALLOWED_BY = { you: "Allowed by you", rule: "Allowed by a rule", sandbox: "Ran in the sandbox", "agent review": "Checked by the agent" };
+const ALLOWED_BY = { you: "Allowed by you", rule: "Allowed by a rule", sandbox: "Ran in the sandbox", "agent review": "Checked by the agent", Crewdy: "Changes only what Crewdy keeps, so it needs no approval" };
 const REFUSED_BY = { you: "Refused by you", rule: "Refused by a rule", "no answer": "Refused, because no answer came in time" };
 // A turn with more tools than this shows the last ones, and a button for the rest.
 const CALLS_SHOWN = 5;
@@ -415,17 +430,38 @@ function whoText(call) {
   return (call.status === "refused" ? REFUSED_BY : ALLOWED_BY)[call.who] ?? `Decided by ${call.who}`;
 }
 
+// Crewdy's own tools get their input as JSON. The chat and the log show it in words.
+const OWN_TOOLS = {
+  remember: (input) => ["Remember", input.text],
+  forget: () => ["Forget a memory"],
+  recall: (input) => ["Search memories", input.query],
+  create_routine: (input) => ["Make a routine", [input.name, input.schedule && scheduleText(String(input.schedule))].filter(Boolean).join(", ")],
+  list_routines: () => ["List routines"],
+  pause_routine: (input) => [input.on ? "Resume a routine" : "Pause a routine"],
+};
+
+function toolWords({ name, input }) {
+  if (!Object.hasOwn(OWN_TOOLS, name)) return { name, text: String(input ?? ""), more: [["Input", String(input ?? "")]] };
+  let fields = {};
+  try { fields = Object(JSON.parse(input)); } catch { /* The name of the tool still says enough. */ }
+  // The model wrote these fields, so each one can have any type.
+  const [label, text] = OWN_TOOLS[name](fields);
+  const more = [["You said", fields.evidence], ["Instruction", fields.instruction]];
+  return { name: label, text: String(text ?? ""), more: more.filter(([, value]) => value).map(([part, value]) => [part, String(value)]) };
+}
+
 function callNode(turn, call) {
   const key = `${turn.id}:${call.id}`;
   const status = turn.status === "waiting" && call.status === "running" ? "Waiting" : CALL_STATUS[call.status] ?? call.status;
+  const words = toolWords(call);
   const summary = element("summary", { dataset: { key: `call-${call.id}` } },
-    icon("tool"), element("span", { className: "call-name" }, call.name),
-    element("span", { className: "call-input" }, firstLine(call.input)),
+    icon("tool"), element("span", { className: "call-name" }, words.name),
+    element("span", { className: "call-input" }, firstLine(words.text)),
     element("span", { className: `call-status ${call.status}` }, status));
   const block = (label, text) => element("div", { className: "call-part" }, element("p", { className: "call-label" }, label), element("pre", {}, text));
   const who = whoText(call);
   const node = element("details", { className: "call", open: openCalls.has(key) }, summary,
-    element("div", { className: "call-body" }, block("Input", call.input),
+    element("div", { className: "call-body" }, ...words.more.map(([label, text]) => block(label, text)),
       call.output ? block("Output", call.output) : "",
       who ? element("p", { className: "call-who" }, who) : ""));
   // Saved on the click, not on the later toggle event, so a redraw between them keeps the new state.
@@ -472,6 +508,16 @@ function alwaysLabel(approval) {
   return "Always allow this";
 }
 
+// The schedule of a routine in words, with the exact fields after it.
+function approvalDetail({ tool, detail }) {
+  if (!["create_routine", "pause_routine"].includes(tool)) return detail;
+  // The first line is the name, which the bot chose.
+  return detail.replace(/^(.*\n)When: (.+)$/m, (line, name, schedule) => {
+    const words = scheduleText(schedule);
+    return words === schedule ? line : `${name}When: ${words} (${schedule})`;
+  });
+}
+
 function approvalCard(assistant, approval) {
   const expires = element("span", { className: "expires muted" });
   expires.dataset.until = String(approval.expires);
@@ -484,7 +530,7 @@ function approvalCard(assistant, approval) {
   };
   card.append(
     element("div", { className: "approval-head" }, icon("alert"), element("p", { className: "approval-title" }, approval.title), expires),
-    element("pre", { className: "approval-detail", tabIndex: 0, ariaLabel: "The exact action" }, approval.detail),
+    element("pre", { className: "approval-detail", tabIndex: 0, ariaLabel: "The exact action" }, approvalDetail(approval)),
     ...(approval.sensitive ? [element("p", { className: "approval-why" }, SENSITIVE[approval.sensitive] ?? "Crewdy asks you each time for this.")] : []),
     element("div", { className: "buttons" },
       button("refuse", "Refuse", ""),
@@ -498,6 +544,21 @@ function approvalCard(assistant, approval) {
 function agentFix(assistant) {
   const harness = view.harnesses.find((item) => item.id === assistant.harness);
   return harness && ["missing", "signed_out"].includes(harness.status) ? harness.fix : "";
+}
+
+const routineId = (turn) => Number(turn.origin.slice(ROUTINE.length));
+
+function routineLabel(turn) {
+  if (!lists.has(listName("list_routines", turn.bot))) loadList("list_routines", turn.bot, { bot: turn.bot });
+  const name = listOf("list_routines", turn.bot)?.find((routine) => routine.id === routineId(turn))?.name;
+  return name ? `Routine: ${name}` : "Routine";
+}
+
+// A routine has this line in the place of a prompt. It opens the routine in the details.
+function routineLine(turn) {
+  const button = element("button", { type: "button", title: "Show the routines", dataset: { key: `m${turn.id}-routine` } }, icon("clock"), routineLabel(turn));
+  button.addEventListener("click", () => { setCollapsed("details", false); chooseTab("Routines", false); });
+  return element("p", { className: "routine-line" }, button);
 }
 
 function errorNode(assistant, turn) {
@@ -528,7 +589,8 @@ function replyNode(assistant, turn, body, final) {
 function turnParts(assistant, turn, { label, final, approvals }) {
   const parts = label ? [element("p", { className: "time" }, label)] : [];
   if (isNote(turn)) return [...parts, element("p", { className: "note-line" }, turn.answer)];
-  if (turn.prompt) {
+  if (isRoutine(turn)) parts.push(routineLine(turn));
+  else if (turn.prompt) {
     parts.push(element("div", { className: "message you", dataset: { key: `m${turn.id}-you` } },
       element("p", { className: "bubble you" }, turn.prompt),
       element("div", { className: "acts" },
@@ -578,7 +640,7 @@ function patchThread(box, assistant) {
   const turns = historyOf(assistant);
   let changed = false;
   if (!turns.length) {
-    const key = JSON.stringify([assistant.id, assistant.name, assistant.avatar, Boolean(photoOf(assistant))]);
+    const key = JSON.stringify([assistant.id, assistant.name, assistant.mascot, assistant.avatar, Boolean(photoOf(assistant))]);
     if (box.dataset.empty === key) return false;
     clearThread(box);
     box.dataset.empty = key;
@@ -598,7 +660,7 @@ function patchThread(box, assistant) {
   for (const turn of turns) {
     const final = turn === last;
     const approvals = isOpen(turn) ? view.approvals.filter((approval) => approval.exchange === turn.id) : [];
-    const context = [before, final, final && sending, today, assistant.name, final && agentFix(assistant), allCalls.has(turn.id), approvals.map((a) => a.id)].join("|");
+    const context = [before, final, final && sending, today, assistant.name, final && agentFix(assistant), allCalls.has(turn.id), approvals.map((a) => a.id), isRoutine(turn) && routineLabel(turn)].join("|");
     let row = rows.get(turn.id);
     if (!row) rows.set(turn.id, row = { node: element("div", { className: "turn", dataset: { turn: String(turn.id) } }) });
     // An older turn is the same object at each refresh, so most rows end at this test.
@@ -623,8 +685,28 @@ function patchThread(box, assistant) {
     for (const [id, row] of rows) if (!seen.has(id)) { row.node.remove(); rows.delete(id); }
     changed = true;
   }
+  if (patchProposals(box, assistant, last)) changed = true;
   if (changed) settleTurns();
   return changed;
+}
+
+const MEMORIES_OK = "Sounds right";
+
+// What the bot wants to remember from this chat, below the last turn.
+function patchProposals(box, assistant, last) {
+  // One question of the interview covers all of its memories.
+  const asked = last && !isOpen(last) && last.choices?.includes(MEMORIES_OK);
+  const open = asked ? [] : view.proposals.filter((memory) => memory.source === assistant.id);
+  const old = box.querySelector(":scope > .proposals");
+  const signature = JSON.stringify(open);
+  if ((old?.dataset.signature ?? "[]") === signature) return false;
+  if (!open.length) { old.remove(); return true; }
+  const node = old ?? element("div", { className: "proposals", role: "group", ariaLabel: `What ${assistant.name} wants to remember` });
+  node.dataset.signature = signature;
+  const next = () => (box.querySelector(".proposals .default") ?? promptBox()).focus();
+  keepFocus(node, () => node.replaceChildren(element("p", { className: "section" }, `Can ${assistant.name} remember this?`), ...open.map((memory) => proposalCard(memory, next))));
+  if (!old) box.append(node);
+  return true;
 }
 
 // WebKit lays out the whole chat again for each new line of a reply, which takes 300 ms in a chat of 5,000 messages.
@@ -766,6 +848,7 @@ function renderChat(assistant) {
   document.getElementById("jump").hidden = stickToEnd || atEnd(box);
   document.getElementById("share").disabled = !historyOf(assistant).length;
   renderRetryBar(assistant);
+  renderInterviewBar(assistant);
   renderComposer(assistant, changedBot);
   announce(assistant);
   chatBot = assistant.id;
@@ -778,7 +861,7 @@ function readOlder(chat) {
   log.loading ??= invoke("history_page", { chat, before: log.turns[0].id })
     .then((older) => {
       if (log.chat !== chat) return;
-      log.turns = [...older, ...log.turns];
+      log.turns = [...older.filter(isShown), ...log.turns];
       log.complete = older.length < PAGE_SIZE;
     })
     .finally(() => { if (log.chat === chat) log.loading = null; });
@@ -826,7 +909,10 @@ async function stopTurn(assistant) {
 
 // What a stopped turn did already, so the person knows what Try again can repeat.
 function ranText(turn) {
-  const ran = (turn.calls ?? []).filter((call) => call.status === "done").map((call) => `${call.name} (${firstLine(call.input).slice(0, 40)})`);
+  const ran = (turn.calls ?? []).filter((call) => call.status === "done").map((call) => {
+    const { name, text } = toolWords(call);
+    return text ? `${name} (${firstLine(text).slice(0, 40)})` : name;
+  });
   if (!ran.length) return "No tool ran before it stopped.";
   const more = ran.length > 2 ? ` and ${ran.length - 2} more` : "";
   return `Already done: ${ran.slice(0, 2).join(", ")}${more}.`;
@@ -835,7 +921,8 @@ function ranText(turn) {
 function renderRetryBar(assistant) {
   const bar = document.getElementById("retry");
   const turn = lastTurn(assistant);
-  const needed = turn?.prompt && ["failed", "interrupted"].includes(turn.status);
+  const needed = ["failed", "interrupted"].includes(turn?.status);
+  const work = !needed || (!isRoutine(turn) && !isInterview(turn)) ? "your last prompt" : isRoutine(turn) ? "its routine" : "its first message";
   const key = needed ? `${turn.id}|${turn.status}|${assistant.name}` : "";
   if (bar.dataset.key === key) return;
   bar.dataset.key = key;
@@ -849,8 +936,34 @@ function renderRetryBar(assistant) {
     await refresh();
   });
   bar.replaceChildren(element("div", { className: "text" },
-    element("p", {}, turn.status === "failed" ? `${assistant.name} could not finish your last prompt.` : `${assistant.name} stopped before the end.`),
+    element("p", {}, turn.status === "failed" ? `${assistant.name} could not finish ${work}.` : `${assistant.name} stopped before the end.`),
     element("p", { className: "muted" }, ranText(turn))), again);
+}
+
+// The interviews that the person skipped after the bot asked, by turn ID. A skip before that stops the turn.
+const skipped = new Set(JSON.parse(load("skipped-interviews", "[]")));
+
+// A new bot speaks first. The person can answer, or skip it for good.
+function renderInterviewBar(assistant) {
+  const bar = document.getElementById("interview");
+  const turn = lastTurn(assistant);
+  const needed = isInterview(turn) && turn.status !== "failed" && !skipped.has(turn.id);
+  const key = needed ? `${turn.id}|${assistant.name}` : "";
+  if (bar.dataset.key === key) return;
+  bar.dataset.key = key;
+  bar.hidden = !needed;
+  if (!needed) return bar.replaceChildren();
+  const skip = element("button", { type: "button", className: "push" }, "Skip");
+  skip.addEventListener("click", async () => {
+    skipped.add(turn.id);
+    save("skipped-interviews", JSON.stringify([...skipped]));
+    renderInterviewBar(assistant);
+    promptBox().focus();
+    if (isBusy(assistant)) await stopTurn(assistant);
+  });
+  bar.replaceChildren(element("div", { className: "text" },
+    element("p", {}, `${assistant.name} has a few questions first.`),
+    element("p", { className: "muted" }, `Answer in the chat, or skip. You can tell ${assistant.name} about you at any time.`)), skip);
 }
 
 // The approvals of other bots, in one bar above the chat. A click opens the chat that waited longest.
@@ -1183,8 +1296,7 @@ function photoButton(assistant) {
   return button;
 }
 
-// The details panel has two tabs, as the Grok Bot app has Activity.
-const TABS = ["Profile", "Activity"];
+const TABS = ["Profile", "Memories", "Routines", "Activity"];
 let detailsTab = TABS.includes(load("details-tab", "")) ? load("details-tab", "") : TABS[0];
 
 function chooseTab(tab, focus) {
@@ -1197,27 +1309,27 @@ function chooseTab(tab, focus) {
 // One tab stop for the bar. The arrows, Home, and End move between tabs, as in macOS and the ARIA tabs pattern.
 const TAB_KEYS = { ArrowLeft: -1, ArrowRight: 1, Home: -Infinity, End: Infinity };
 
-function tabBar() {
-  const bar = element("div", { className: "tabs", role: "tablist", ariaLabel: "Details" });
-  bar.append(...TABS.map((tab) => {
-    const selected = tab === detailsTab;
+function tabBar(label, tabs, current, choose) {
+  const bar = element("div", { className: "tabs", role: "tablist", ariaLabel: label });
+  bar.append(...tabs.map((tab) => {
+    const selected = tab === current;
     const button = element("button", { type: "button", role: "tab", ariaSelected: String(selected), tabIndex: selected ? 0 : -1, dataset: { key: `tab-${tab}` } }, tab);
-    button.addEventListener("click", () => chooseTab(tab, false));
+    button.addEventListener("click", () => choose(tab, false));
     return button;
   }));
   bar.addEventListener("keydown", (event) => {
     const step = TAB_KEYS[event.key];
     if (step === undefined) return;
     event.preventDefault();
-    const at = TABS.indexOf(detailsTab);
-    const next = Number.isFinite(step) ? (at + step + TABS.length) % TABS.length : step < 0 ? 0 : TABS.length - 1;
-    chooseTab(TABS[next], true);
+    const at = tabs.indexOf(current);
+    const next = Number.isFinite(step) ? (at + step + tabs.length) % tabs.length : step < 0 ? 0 : tabs.length - 1;
+    choose(tabs[next], true);
   });
   return bar;
 }
 
 const STATES = {
-  working: ["Working", "Works on your last prompt"],
+  working: ["Working", "Works on a task now"],
   waiting: ["Needs your approval", "Waits for your answer in the chat"],
   interrupted: ["Interrupted", "The last prompt stopped before the end"],
   idle: ["Asleep", "Waits for your next prompt"],
@@ -1225,7 +1337,9 @@ const STATES = {
 
 // A bot is asleep between prompts.
 function statusCard(assistant) {
-  const state = STATES[assistant.state] ? assistant.state : "idle";
+  // A skipped interview is an interrupted turn for the core, and nothing for the person.
+  const skippedOnly = assistant.state === "interrupted" && lastTurn(assistant)?.status !== "interrupted";
+  const state = STATES[assistant.state] && !skippedOnly ? assistant.state : "idle";
   const [label, text] = STATES[state];
   const art = element("div", { className: `status-art ${state}`, ariaHidden: "true" }, avatar(assistant));
   if (state === "idle") art.append(element("span", { className: "zz" }, "z"), element("span", { className: "zz small" }, "z"));
@@ -1446,7 +1560,7 @@ const ACTIVITY_SHOWN = 50;
 function activityParts(assistant) {
   const items = historyOf(assistant).filter((turn) => !isNote(turn)).slice(-ACTIVITY_SHOWN).reverse().map((turn) => element("li", { className: "card activity" },
     element("p", { className: "muted time" }, clock.format(new Date(turn.time * 1000))),
-    ...(turn.prompt ? [element("p", { className: "said" }, turn.prompt)] : []),
+    ...(askedText(turn) ? [element("p", { className: "said" }, askedText(turn))] : []),
     element("p", { className: !isOpen(turn) && turn.answer ? "answer" : "answer muted" },
       isOpen(turn) ? `Waiting for ${assistant.name}…` : turn.answer || turn.error)));
   return items.length
@@ -1454,8 +1568,379 @@ function activityParts(assistant) {
     : [element("p", { className: "tab-empty" }, `Prompts and replies with ${assistant.name} show up here`)];
 }
 
+// The lists of the Memories and Routines tabs, by command and ID. The last list shows until its new one loads.
+const lists = new Map();
+const listName = (command, id) => `${command}|${id}`;
+const listOf = (command, id) => lists.get(listName(command, id))?.list;
+
+async function loadList(command, id, args) {
+  const name = listName(command, id);
+  const entry = lists.get(name) ?? { asked: 0, json: "", list: null };
+  lists.set(name, entry);
+  const asked = (entry.asked += 1);
+  try {
+    const list = await invoke(command, args);
+    const json = JSON.stringify(list);
+    // An answer to an older question is of no use, and the same answer needs no redraw.
+    if (asked !== entry.asked || json === entry.json) return;
+    Object.assign(entry, { json, list });
+    redraw();
+  } catch (error) {
+    toast(String(error));
+  }
+}
+
+// Loads again what the open tab shows. The chat also shows the names of the routines.
+async function loadTab() {
+  const assistant = view && currentAssistant();
+  if (!assistant) return;
+  const bot = assistant.id;
+  await Promise.all([
+    detailsTab === "Memories" && loadList("list_memories", bot, { bot }),
+    (detailsTab === "Routines" || lists.has(listName("list_routines", bot))) && loadList("list_routines", bot, { bot }),
+    detailsTab === "Routines" && openRuns && loadList("routine_runs", openRuns, { id: openRuns }),
+  ]);
+}
+
+async function runCommand(command, args) {
+  try { await invoke(command, args); } catch (error) { toast(String(error)); return false; }
+  await refresh();
+  await loadTab();
+  return true;
+}
+
+const linkButton = (label, run, name = "") => {
+  const button = element("button", { type: "button", className: "link-button", ariaLabel: name || null, dataset: { key: label } }, label);
+  button.addEventListener("click", run);
+  return button;
+};
+
+// Memories: what the bots know about the person. A bot's proposal waits for a yes at the top.
+const MEMORY_LIMIT = 300;
+const editing = { id: 0, text: "" };
+const openWhy = new Set();
+
+function dateText(seconds) {
+  const date = new Date(seconds * 1000);
+  const year = date.getFullYear() === new Date().getFullYear() ? undefined : "numeric";
+  return date.toLocaleDateString([], { year, month: "short", day: "numeric" });
+}
+
+function memoryForm(assistant) {
+  const text = element("input", { type: "text", maxLength: MEMORY_LIMIT, placeholder: "For example, I like window seats", dataset: { key: "memory-new" } });
+  let bot = null;
+  const scope = popup("Who gets it", [["", "All bots"], [assistant.id, "Only this bot"]], "", (value) => { bot = value || null; });
+  const add = element("form", { className: "memory-form" },
+    element("label", { className: "field" }, element("span", {}, "Add a memory"), text),
+    element("div", { className: "form-line" }, scope, element("button", { type: "submit", className: "push" }, "Add")));
+  add.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (text.value.trim() && await runCommand("add_memory", { bot, text: text.value.trim() })) text.value = "";
+    text.focus();
+  });
+  return add;
+}
+
+function memoryFrom({ author, source }) {
+  const name = view.bots.find((bot) => bot.id === source)?.name ?? "a deleted bot";
+  return { you: "Added by you", bot: `Saved by ${name}`, learned: `Learned in your chat with ${name}` }[author];
+}
+
+const toNewMemory = () => document.querySelector('[data-key="memory-new"]')?.focus();
+
+async function deleteMemory(memory) {
+  const who = memory.bot ? `${nameOf(memory.bot)} forgets` : "All bots forget";
+  if (!await confirmSheet("Delete this memory?", `${who} “${memory.text}”. You cannot undo this.`, "Delete")) return;
+  if (await runCommand("delete_memory", { id: memory.id })) toNewMemory();
+}
+
+function proposalCard(memory, next) {
+  const answer = (label, command, tone) => {
+    const button = element("button", { type: "button", className: `push ${tone}`, dataset: { key: command } }, label);
+    button.addEventListener("click", async () => { if (await runCommand(command, { id: memory.id })) next(); });
+    return button;
+  };
+  return element("div", { className: "card item proposal", role: "group", ariaLabel: `Is this right? ${memory.text}`, dataset: { key: `memory-${memory.id}` } },
+    element("p", { className: "item-text" }, memory.text),
+    element("p", { className: "muted" }, `For ${memory.bot ? "this bot only" : "all bots"}`),
+    memory.evidence ? element("p", { className: "muted said-line" }, `You said: “${memory.evidence}”`) : "",
+    element("div", { className: "form-line end" }, answer("No", "delete_memory", ""), answer("Yes", "confirm_memory", "default")));
+}
+
+function memoryEditor(memory) {
+  const text = element("textarea", { rows: 3, maxLength: MEMORY_LIMIT, value: editing.text, ariaLabel: "Memory", dataset: { key: "memory-edit" } });
+  const close = () => { editing.id = 0; redraw(); document.querySelector(`[data-key="memory-${memory.id}"] [data-key="Edit"]`)?.focus(); };
+  const store = async () => {
+    if (!text.value.trim() || !await runCommand("edit_memory", { id: memory.id, text: text.value.trim() })) return text.focus();
+    close();
+  };
+  text.addEventListener("input", () => { editing.text = text.value; });
+  text.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.shiftKey || !["Enter", "Escape"].includes(event.key)) return;
+    event.preventDefault();
+    if (event.key === "Enter") store(); else close();
+  });
+  return element("div", { className: "card item field", dataset: { key: `memory-${memory.id}` } }, text,
+    element("div", { className: "form-line end" }, editorButton("Cancel", close), editorButton("Save", store, true)));
+}
+
+function memoryCard(assistant, memory) {
+  if (memory.id === editing.id) return memoryEditor(memory);
+  const off = memory.off_for.includes(assistant.id);
+  const use = element("input", { type: "checkbox", role: "switch", className: "switch", checked: !off, ariaLabel: `${assistant.name} uses this memory`, title: `${assistant.name} uses this memory`, dataset: { key: "use" } });
+  use.addEventListener("change", () => runCommand("set_memory_off", { id: memory.id, bot: assistant.id, off: !use.checked }));
+  const why = memory.evidence ? element("details", { className: "why", open: openWhy.has(memory.id) },
+    element("summary", { dataset: { key: "why" } }, "Why"), element("p", { className: "muted said-line" }, `You said: “${memory.evidence}”`)) : "";
+  if (why) why.firstChild.addEventListener("click", () => { if (why.open) openWhy.delete(memory.id); else openWhy.add(memory.id); });
+  const edit = () => {
+    Object.assign(editing, { id: memory.id, text: memory.text });
+    redraw();
+    document.querySelector('[data-key="memory-edit"]')?.focus();
+  };
+  return element("div", { className: `card item${off ? " is-off" : ""}`, dataset: { key: `memory-${memory.id}` } },
+    element("div", { className: "item-head" }, element("p", { className: "item-text" }, memory.text), use),
+    element("p", { className: "muted" }, [memory.bot ? "Only this bot" : "All bots", memoryFrom(memory), dateText(memory.time)].join(" · ")),
+    why,
+    element("div", { className: "item-acts" }, linkButton("Edit", edit, `Edit: ${memory.text}`), linkButton("Delete", () => deleteMemory(memory), `Delete: ${memory.text}`)));
+}
+
+const memorySignature = (assistant) => JSON.stringify([lists.get(listName("list_memories", assistant.id))?.json, editing.id, view.bots.map((bot) => bot.name)]);
+
+function memoryParts(assistant) {
+  const list = listOf("list_memories", assistant.id);
+  if (!list) return [element("p", { className: "tab-empty" }, "Loading…")];
+  if (!list.length) return [element("p", { className: "tab-empty" }, `${assistant.name} knows nothing about you yet. Add a memory above, or say “remember that…” in the chat.`)];
+  const open = list.filter((memory) => !memory.confirmed);
+  const known = list.filter((memory) => memory.confirmed);
+  return [
+    ...(open.length ? [element("p", { className: "section" }, "Is this right?"), ...open.map((memory) => proposalCard(memory, toNewMemory))] : []),
+    ...(known.length ? [element("p", { className: "section" }, `What ${assistant.name} can use`), ...known.map((memory) => memoryCard(assistant, memory))] : [])];
+}
+
+// A schedule is a cron line. The editor knows the common ones as a plan, and the rest stay a line.
+const CRON_DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+// Weeks start on Monday in the editor, and Sunday is day 0 in cron.
+const WEEK = [1, 2, 3, 4, 5, 6, 0];
+const dayName = (day, weekday) => new Intl.DateTimeFormat(undefined, { weekday }).format(new Date(2023, 0, 1 + day));
+
+function cronDays(field) {
+  const days = new Set();
+  for (const part of field.toLowerCase().split(",")) {
+    const [from, to = from] = part.split("-").map((name) => (/^[0-7]$/.test(name) ? Number(name) : CRON_DAYS.includes(name) ? CRON_DAYS.indexOf(name) : NaN));
+    if (!(from <= to)) return null;
+    for (let day = from; day <= to; day += 1) days.add(day % 7);
+  }
+  return WEEK.filter((day) => days.has(day));
+}
+
+function planOf(line) {
+  const [minute, hour, date, month, weekday] = line.trim().split(/\s+/);
+  const isNumber = (text) => /^\d+$/.test(text);
+  const plan = { kind: "custom", time: "08:00", days: [1], date: 1, minute: 0, line };
+  if (!isNumber(minute) || month !== "*") return plan;
+  if (hour === "*" && date === "*" && weekday === "*") return { ...plan, kind: "hour", minute: Number(minute) };
+  if (!isNumber(hour)) return plan;
+  plan.time = `${hour.padStart(2, "0")}:${minute.padStart(2, "0")}`;
+  if (weekday === "*") return date === "*" ? { ...plan, kind: "day" } : isNumber(date) ? { ...plan, kind: "month", date: Number(date) } : plan;
+  const days = date === "*" && cronDays(weekday);
+  if (!days) return plan;
+  return { ...plan, kind: days.join() === "1,2,3,4,5" ? "weekdays" : "days", days };
+}
+
+function lineOf(plan) {
+  const [hour, minute] = plan.time.split(":").map(Number);
+  return {
+    day: `${minute} ${hour} * * *`,
+    weekdays: `${minute} ${hour} * * mon-fri`,
+    days: `${minute} ${hour} * * ${plan.days.map((day) => CRON_DAYS[day]).join(",")}`,
+    hour: `${plan.minute} * * * *`,
+    month: `${minute} ${hour} ${plan.date} * *`,
+    custom: plan.line.trim(),
+  }[plan.kind];
+}
+
+function planText({ kind, time, days, date, minute, line }) {
+  const [hours, minutes] = time.split(":").map(Number);
+  const at = `at ${clock.format(new Date(2023, 0, 1, hours, minutes))}`;
+  if (kind === "day" || (kind === "days" && days.length === 7)) return `Every day ${at}`;
+  if (kind === "weekdays") return `Weekdays ${at}`;
+  if (kind === "days") return days.join() === "6,0" ? `Weekends ${at}` : days.length === 1 ? `Every ${dayName(days[0], "long")} ${at}` : `${days.map((day) => dayName(day, "short")).join(", ")} ${at}`;
+  if (kind === "hour") return minute ? `Every hour, ${minute} min after the hour` : "Every hour";
+  if (kind === "month") return `Day ${date} of each month ${at}`;
+  const [, everyMinutes, everyHours] = line.trim().match(/^(?:\*\/(\d+) \*|0 \*\/(\d+)) \* \* \*$/) ?? [];
+  return everyMinutes ? `Every ${everyMinutes} minutes` : everyHours ? `Every ${everyHours} hours` : `Custom schedule: ${line.trim()}`;
+}
+
+const scheduleText = (line) => planText(planOf(line));
+
+// Routines: work that the bot does on a schedule. One routine at a time shows its runs.
+let openRuns = 0;
+const RUN_STATUS = { queued: "Waits for its turn", working: "Working", waiting: "Needs your approval", paused: "Paused", done: "Done", failed: "Failed", interrupted: "Stopped" };
+
+// A second try can repeat a step, so the person first sees the steps that ran.
+async function retryRun(routine, run) {
+  let turn;
+  try { turn = (await invoke("history_page", { chat: routine.bot, before: run.turn + 1 })).at(-1); } catch (error) { return toast(String(error)); }
+  if (turn?.id !== run.turn) return toast("This run is not in the chat any more");
+  if (await confirmSheet(`Run “${routine.name}” again?`, ranText(turn), "Try again", "default")) await runCommand("retry", { turn: run.turn });
+}
+
+function runItem(routine, run) {
+  const bad = ["failed", "interrupted"].includes(run.status);
+  const text = run.error || run.result;
+  return element("li", { dataset: { key: `run-${run.turn}` } },
+    element("div", { className: "item-head" }, element("p", {}, timeLabel(run.time)), element("span", { className: `run-status ${bad ? "no" : "muted"}` }, RUN_STATUS[run.status] ?? run.status)),
+    run.note ? element("p", { className: "muted" }, run.note) : "",
+    text ? element("p", { className: "clamp" }, text) : "",
+    element("div", { className: "item-acts" }, linkButton("Open in chat", () => openMessage(routine.bot, run.turn)), bad ? linkButton("Try again", () => retryRun(routine, run)) : ""));
+}
+
+function runList(routine) {
+  const runs = listOf("routine_runs", routine.id);
+  if (!runs?.length) return element("p", { className: "muted runs-empty" }, runs ? "No runs yet" : "Loading…");
+  return element("ol", { className: "runs", ariaLabel: `Runs of ${routine.name}` }, ...runs.map((run) => runItem(routine, run)));
+}
+
+function showRuns(id) {
+  openRuns = id;
+  redraw();
+  return loadTab();
+}
+
+async function deleteRoutine(routine) {
+  if (!await confirmSheet(`Delete “${routine.name}”?`, "Crewdy deletes the routine and its run history. The messages stay in the chat. You cannot undo this.", "Delete")) return;
+  if (await runCommand("delete_routine", { id: routine.id })) document.querySelector('[data-key="new-routine"]')?.focus();
+}
+
+function routineCard(routine) {
+  const on = element("input", { type: "checkbox", role: "switch", className: "switch", checked: routine.on, ariaLabel: `Run ${routine.name}`, title: routine.on ? "Pause this routine" : "Turn this routine on", dataset: { key: "on" } });
+  on.addEventListener("change", () => runCommand("save_routine", { routine: { ...routine, on: on.checked } }));
+  const shown = openRuns === routine.id;
+  const runs = linkButton("Runs", () => showRuns(shown ? 0 : routine.id), `Runs of ${routine.name}`);
+  runs.ariaExpanded = String(shown);
+  const start = async () => { if (await runCommand("run_routine", { id: routine.id })) await showRuns(routine.id); };
+  return element("div", { className: `card item${routine.on ? "" : " is-off"}`, role: "group", ariaLabel: routine.name, dataset: { key: `routine-${routine.id}` } },
+    element("div", { className: "item-head" }, element("p", { className: "item-text item-name" }, routine.name), on),
+    element("p", {}, scheduleText(routine.schedule)),
+    element("p", { className: "muted" }, routine.on ? `Next run: ${timeLabel(routine.next)}` : "Paused"),
+    element("p", { className: "muted clamp" }, routine.instruction),
+    element("div", { className: "item-acts" }, linkButton("Run now", start, `Run ${routine.name} now`), runs,
+      linkButton("Edit", () => openRoutine(routine), `Edit ${routine.name}`), linkButton("Delete", () => deleteRoutine(routine), `Delete ${routine.name}`)),
+    shown ? runList(routine) : "");
+}
+
+const routineSignature = (assistant) => JSON.stringify([lists.get(listName("list_routines", assistant.id))?.json, openRuns,
+  lists.get(listName("routine_runs", openRuns))?.json, new Date().toDateString(), assistant.name]);
+
+function routineParts(assistant) {
+  const list = listOf("list_routines", assistant.id);
+  const add = element("button", { type: "button", className: "push wide", dataset: { key: "new-routine" } }, "New routine…");
+  add.addEventListener("click", () => openRoutine({ id: 0, bot: assistant.id, name: "", instruction: "", schedule: "0 8 * * mon-fri", on: true }));
+  if (!list) return [element("p", { className: "tab-empty" }, "Loading…")];
+  if (!list.length) return [add, element("p", { className: "tab-empty" }, `No routines yet. A routine is work that ${assistant.name} does on a schedule, such as a plan for your day at 8:00. You can also ask for one in the chat.`)];
+  return [add, ...list.map(routineCard), element("p", { className: "muted note" }, "Routines run only while this computer is awake and Crewdy is open.")];
+}
+
+// The sheet that makes or changes a routine.
+const routineSheet = {
+  dialog: document.getElementById("routine"),
+  name: document.getElementById("routine-name"),
+  instruction: document.getElementById("routine-instruction"),
+  when: document.getElementById("routine-when"),
+  error: document.getElementById("routine-error"),
+  routine: null,
+  plan: null,
+};
+const PLAN_KINDS = [["day", "Every day"], ["weekdays", "Weekdays"], ["days", "Days of the week"], ["hour", "Every hour"], ["month", "Every month"], ["custom", "Custom"]];
+
+function planProblem({ kind, time, days, line }) {
+  if (kind === "custom") return line.trim() ? "" : "Type a schedule";
+  if (kind === "days" && !days.length) return "Choose one day or more";
+  return kind !== "hour" && !time ? "Choose a time" : "";
+}
+
+function drawPlan() {
+  const { plan } = routineSheet;
+  const skips = plan.kind === "month" && plan.date > 28 ? ". Shorter months have no run." : "";
+  document.getElementById("routine-text").textContent = planProblem(plan) || `${planText(plan)}${skips}`;
+}
+
+// A control of the plan. Each change shows the schedule in words below.
+function planInput(key, props, read = (input) => input.value) {
+  const input = element("input", { value: String(routineSheet.plan[key]), ...props });
+  input.addEventListener("input", () => { routineSheet.plan[key] = read(input); drawPlan(); });
+  return input;
+}
+
+function drawWhen() {
+  const { plan } = routineSheet;
+  const kind = popup("How often", PLAN_KINDS, plan.kind, (value) => {
+    // The custom line starts as the schedule that the person chose before.
+    if (value === "custom") plan.line = lineOf(plan);
+    plan.kind = value;
+    drawWhen();
+    routineSheet.when.querySelector("select").focus();
+  });
+  const time = () => planInput("time", { type: "time", ariaLabel: "Time", required: true });
+  const whole = (max) => (input) => Math.min(max, Math.max(Number(input.min), Math.round(Number(input.value)) || Number(input.min)));
+  const days = () => element("div", { className: "days", role: "group", ariaLabel: "Days" }, ...WEEK.map((day) => {
+    const input = element("input", { type: "checkbox", checked: plan.days.includes(day), ariaLabel: dayName(day, "long") });
+    input.addEventListener("change", () => { plan.days = WEEK.filter((item) => (item === day ? input.checked : plan.days.includes(item))); drawPlan(); });
+    return element("label", { className: "day" }, input, element("span", {}, dayName(day, "short")));
+  }));
+  routineSheet.when.replaceChildren(kind, ...{
+    day: () => [time()],
+    weekdays: () => [time()],
+    days: () => [time(), days()],
+    hour: () => [element("span", { className: "muted" }, "at minute"), planInput("minute", { type: "number", min: "0", max: "59", ariaLabel: "Minute" }, whole(59))],
+    month: () => [element("span", { className: "muted" }, "on day"), planInput("date", { type: "number", min: "1", max: "31", ariaLabel: "Day of the month" }, whole(31)), time()],
+    custom: () => [planInput("line", { type: "text", ariaLabel: "Schedule", autocomplete: "off", spellcheck: false }),
+      element("p", { className: "muted" }, "Five fields: minute, hour, day, month, weekday. For example, 0 8 * * mon-fri.")],
+  }[plan.kind]());
+  drawPlan();
+}
+
+function routineError(text) {
+  routineSheet.error.textContent = text;
+  routineSheet.error.hidden = !text;
+}
+
+function openRoutine(routine) {
+  Object.assign(routineSheet, { routine, plan: planOf(routine.schedule) });
+  document.getElementById("routine-title").textContent = routine.id ? "Edit routine" : `New routine for ${nameOf(routine.bot)}`;
+  routineSheet.name.value = routine.name;
+  routineSheet.instruction.value = routine.instruction;
+  routineError("");
+  drawWhen();
+  routineSheet.dialog.showModal();
+  routineSheet.name.focus();
+}
+
+document.getElementById("routine-form").addEventListener("input", () => routineError(""));
+document.getElementById("routine-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const { name, instruction, plan, routine } = routineSheet;
+  const empty = [name, instruction].find((box) => !box.value.trim());
+  const problem = empty === name ? "Type a name" : empty ? "Type what the bot must do" : planProblem(plan);
+  if (problem) { empty?.focus(); return routineError(problem); }
+  try {
+    await invoke("save_routine", { routine: { ...routine, name: name.value.trim(), instruction: instruction.value.trim(), schedule: lineOf(plan) } });
+  } catch (error) {
+    return routineError(String(error));
+  }
+  routineSheet.dialog.close();
+  await loadTab();
+});
+document.getElementById("routine-cancel").addEventListener("click", () => routineSheet.dialog.close());
+
 // The panel has regions, so a redraw touches only the parts that can change and never the text that the person edits.
 let detailsKey = "";
+const DETAIL_REGIONS = {
+  Profile: (assistant, region) => [region("head"), profileEditor(assistant), region("more")],
+  Memories: (assistant, region) => [memoryForm(assistant), region("list")],
+  Routines: (assistant, region) => [region("list")],
+  Activity: (assistant, region) => [region("list")],
+};
 
 function renderDetails(assistant) {
   const profile = document.getElementById("profile");
@@ -1463,18 +1948,28 @@ function renderDetails(assistant) {
   if (key !== detailsKey) {
     detailsKey = key;
     const region = (name) => element("div", { className: "region", dataset: { region: name } });
-    keepFocus(profile, () => profile.replaceChildren(region("tabs"), region("head"),
-      ...(detailsTab === "Profile" ? [profileEditor(assistant), region("more")] : [])));
+    keepFocus(profile, () => profile.replaceChildren(region("tabs"), ...DETAIL_REGIONS[detailsTab](assistant, region)));
+    loadTab();
   }
   const fill = (name, nodes) => {
     const box = profile.querySelector(`[data-region="${name}"]`);
     keepFocus(box, () => box.replaceChildren(...nodes));
   };
-  fill("tabs", [tabBar()]);
-  if (detailsTab === "Activity") return fill("head", activityParts(assistant));
-  fill("head", headParts(assistant));
-  fill("more", moreParts(assistant));
+  fill("tabs", [tabBar("Details", TABS, detailsTab, chooseTab)]);
+  if (detailsTab === "Profile") {
+    fill("head", headParts(assistant));
+    return fill("more", moreParts(assistant));
+  }
+  if (detailsTab === "Activity") return fill("list", activityParts(assistant));
+  // These lists have boxes that the person edits, so they draw again only when something in them changed.
+  const box = profile.querySelector('[data-region="list"]');
+  const [parts, signature] = { Memories: [memoryParts, memorySignature], Routines: [routineParts, routineSignature] }[detailsTab];
+  const now = signature(assistant);
+  if (drawn.get(box) === now) return;
+  drawn.set(box, now);
+  fill("list", parts(assistant));
 }
+const drawn = new WeakMap();
 
 // Teach wake name: the shown name is the wake word, so Crewdy hears it 5 times before it is saved.
 const sheet = {
@@ -1556,10 +2051,13 @@ document.getElementById("teach-start").addEventListener("click", runTeach);
 document.getElementById("teach-cancel").addEventListener("click", closeTeach);
 sheet.dialog.addEventListener("cancel", (event) => { event.preventDefault(); closeTeach(); });
 
-// The avatar editor, under the avatar: an uploaded photo, cropped to a 256 px PNG.
+// The avatar editor, under the avatar: a color for the mascot, or an uploaded photo, cropped to a 256 px PNG.
+const EDITOR_TABS = ["Mascot", "Photo"];
 const editor = {
   node: document.getElementById("avatar-editor"),
   assistant: null,
+  tab: EDITOR_TABS[0],
+  color: "",
   photo: null,
   zoom: 1,
   offset: { x: 0, y: 0 },
@@ -1596,14 +2094,39 @@ function editorButton(label, run, primary = false) {
   return button;
 }
 
-async function saveAvatar(canvas) {
+async function saveAvatar(command, args) {
   try {
-    await invoke("set_avatar", { bot: editor.assistant.id, png: canvas.toDataURL("image/png").split(",")[1] });
+    await invoke(command, { bot: editor.assistant.id, ...args });
     closeEditor();
     await refresh();
   } catch (error) {
     toast(`Could not use this image. ${error}`);
   }
+}
+
+const colorName = (color) => upperFirst(color.replace("-", " "));
+
+// The mascot of the bot's letter in each color, as radio buttons, so the arrows move between the colors.
+function mascotBody() {
+  const { letter } = editor.assistant.mascot;
+  const store = () => saveAvatar("set_mascot", { color: editor.color });
+  const name = element("p", { className: "center" }, colorName(editor.color));
+  const colors = view.colors.map(([color, hex]) => {
+    const input = element("input", { type: "radio", name: "mascot-color", value: color, checked: color === editor.color, ariaLabel: colorName(color) });
+    input.addEventListener("change", () => { editor.color = color; name.textContent = colorName(color); });
+    input.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      // Without this, the same Return key also presses the avatar, which gets the focus next.
+      event.preventDefault();
+      store();
+    });
+    const face = element("span", { className: "avatar" }, mascotImage(letter, color));
+    face.style.setProperty("--tint", hex);
+    return element("label", { className: "color", title: colorName(color) }, input, face);
+  });
+  return [element("div", { className: "colors", role: "radiogroup", ariaLabel: "Color" }, ...colors), name,
+    ...(editor.assistant.avatar ? [element("p", { className: "muted center" }, "The mascot replaces the photo.")] : []),
+    element("div", { className: "editor-buttons" }, editorButton("Cancel", closeEditor), editorButton("Set Avatar", store, true))];
 }
 
 function uploadBody() {
@@ -1632,30 +2155,41 @@ function uploadBody() {
     element("div", { className: "zoom" }, element("span", {}, "−"), slider, element("span", {}, "+")),
     element("div", { className: "editor-buttons" },
       editorButton("Restart", () => { Object.assign(editor, { zoom: 1, offset: { x: 0, y: 0 } }); renderEditor(); }),
-      editorButton("Set Avatar", () => saveAvatar(photoPng()), true))];
+      editorButton("Set Avatar", () => saveAvatar("set_avatar", { png: photoPng().toDataURL("image/png").split(",")[1] }), true))];
 }
 
 function renderEditor() {
-  const reset = element("button", { type: "button", className: "reset", disabled: !editor.assistant.avatar }, "Reset");
+  const reset = element("button", { type: "button", className: "reset", disabled: !editor.assistant.avatar }, "Remove Photo");
   reset.addEventListener("click", async () => { await removeAvatar(editor.assistant); closeEditor(); });
-  editor.node.replaceChildren(
+  const choose = (tab, focus) => {
+    editor.tab = tab;
+    renderEditor();
+    if (focus) editor.node.querySelector(`[data-key="tab-${tab}"]`).focus();
+  };
+  keepFocus(editor.node, () => editor.node.replaceChildren(
     element("div", { className: "editor-head" }, element("p", { className: "editor-title" }, "Avatar"), reset),
-    element("div", { className: "editor-body" }, ...uploadBody()));
+    element("div", { className: "editor-tabs" }, tabBar("Kind of avatar", EDITOR_TABS, editor.tab, choose)),
+    element("div", { className: "editor-body" }, ...(editor.tab === "Mascot" ? mascotBody() : uploadBody()))));
+  placeEditor();
 }
 
 function openEditor(assistant) {
-  editor.assistant = assistant;
-  renderEditor();
+  Object.assign(editor, { assistant, tab: EDITOR_TABS[0], color: assistant.mascot.color });
   editor.node.hidden = false;
+  renderEditor();
+  editor.node.querySelector(".editor-body input:checked").focus();
+}
+
+function placeEditor() {
   const box = document.querySelector(".photo").getBoundingClientRect();
   const width = editor.node.offsetWidth;
   editor.node.style.left = `${Math.min(window.innerWidth - width - 8, Math.max(8, box.left + box.width / 2 - width / 2))}px`;
   // A short window keeps the whole editor on screen, even if it covers the avatar.
   editor.node.style.top = `${Math.max(8, Math.min(box.bottom + 10, window.innerHeight - editor.node.offsetHeight - 8))}px`;
-  editor.node.querySelector(".editor-body button").focus();
 }
 
 function closeEditor() {
+  if (editor.node.contains(document.activeElement)) document.querySelector(".photo")?.focus();
   editor.node.hidden = true;
   editor.photo = null;
 }
@@ -1741,7 +2275,7 @@ function botMenu(event, assistant) {
       ["name", "Rename…", onPage(() => startRename(assistant))],
       ["image", "Set Avatar…", onPage(() => openEditor(assistant))],
       ["wake", "Teach Wake Name…", onPage(() => openTeach(assistant, assistant.name))],
-      assistant.avatar ? ["image", "Remove Avatar", () => removeAvatar(assistant)] : null,
+      assistant.avatar ? ["image", "Remove Photo", () => removeAvatar(assistant)] : null,
     ],
     [
       assistant.hidden
@@ -1813,12 +2347,12 @@ botMenuNode.addEventListener("keydown", (event) => {
 document.addEventListener("pointerdown", (event) => { if (!botMenuNode.hidden && !event.target.closest("#bot-menu")) closeBotMenu(); });
 window.addEventListener("blur", closeBotMenu);
 
-// A sheet that asks once before a step that cannot be undone. It resolves true only for the red button.
-function confirmSheet(title, text, ok) {
+// A sheet that asks once before a step that cannot be undone. It resolves true only for its second button.
+function confirmSheet(title, text, ok, tone = "danger") {
   const dialog = document.getElementById("confirm");
   document.getElementById("confirm-title").textContent = title;
   document.getElementById("confirm-text").textContent = text;
-  document.getElementById("confirm-ok").textContent = ok;
+  Object.assign(document.getElementById("confirm-ok"), { textContent: ok, className: `push ${tone}` });
   dialog.returnValue = "";
   dialog.showModal();
   return new Promise((resolve) => dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true }));
@@ -1826,7 +2360,7 @@ function confirmSheet(title, text, ok) {
 
 async function confirmDelete(assistant) {
   const yes = await confirmSheet(`Delete ${assistant.name}?`,
-    `Crewdy removes ${assistant.name}, its wake name, avatar, and chat from this computer. You cannot undo this.`, "Delete");
+    `Crewdy removes ${assistant.name}, its wake name, avatar, chat, routines, and own memories from this computer. You cannot undo this.`, "Delete");
   if (!yes) return;
   try {
     await invoke("delete_bot", { bot: assistant.id });
@@ -2201,7 +2735,12 @@ async function submitAddBot() {
     add.dialog.close();
     await openPage(id);
     const assistant = view.bots.find((a) => a.id === id);
-    if (assistant) openTeach(assistant, assistant.name);
+    if (!assistant) return;
+    openTeach(assistant, assistant.name);
+    // The new bot speaks first when the wake name step ends, in any way.
+    sheet.dialog.addEventListener("close", () => {
+      invoke("start_interview", { bot: id }).then(refresh).catch((error) => toast(String(error)));
+    }, { once: true });
   } catch (error) {
     addError(String(error));
     add.name.focus();
@@ -2296,6 +2835,7 @@ const SECTION_BODY = {
   "Activity log": () => logSection(),
   Privacy: () => [
     setting("Your words", "", "Crewdy listens on this computer. Only the text of a prompt goes to the agent of your bot, and to the company that runs that agent."),
+    toggle("Learn about you", "learn_memories", "Crewdy saves facts from your own messages only, and shows them in Memories. This uses a little of your agent's plan."),
     setting("Keep chats", daysPopup("Keep chats", "history_days", [0, 30, 90, 365]), "Crewdy deletes older messages by itself."),
     setting("Chats", clearButton(), "All messages with all bots. The activity log stays."),
     setting("Privacy policy", action("Open", () => invoke("open_link", { name: "privacy" }))),
@@ -2349,8 +2889,8 @@ function logTable() {
   const cell = (text, className = "") => element("td", { className, title: text }, text);
   const table = element("table", { className: "log" },
     element("thead", {}, element("tr", {}, ...["Time", "Bot", "Tool", "What", "Result", "Who"].map((name) => element("th", { scope: "col" }, name)))),
-    element("tbody", {}, ...audit.rows.map((line) => element("tr", {},
-      cell(auditTime.format(new Date(line.time * 1000))), cell(nameOf(line.bot)), cell(line.tool), cell(line.input, "what"),
+    element("tbody", {}, ...audit.rows.map((line) => [line, toolWords({ name: line.tool, input: line.input })]).map(([line, words]) => element("tr", {},
+      cell(auditTime.format(new Date(line.time * 1000))), cell(nameOf(line.bot)), cell(words.name), cell(words.text, "what"),
       cell(upperFirst(firstLine(line.result)), line.result.startsWith("failed") || line.result.startsWith("refused") ? "no" : ""), cell(WHO[line.who] ?? line.who)))));
   return element("div", { className: "log-scroll", tabIndex: 0, role: "region", ariaLabel: "Activity log", dataset: { key: "log-scroll" } }, table);
 }
@@ -2365,7 +2905,7 @@ function logSection() {
   return [
     element("div", { className: "log-tools" },
       popup("Bot", [["", "All bots"], ...view.bots.map((bot) => [bot.id, bot.name])], audit.bot, filter("bot")),
-      popup("Tool", [["", "All tools"], ...[...audit.tools].sort().map((tool) => [tool, tool])], audit.tool, filter("tool")),
+      popup("Tool", [["", "All tools"], ...[...audit.tools].sort().map((tool) => [tool, toolWords({ name: tool, input: "" }).name])], audit.tool, filter("tool")),
       element("span", { className: "grow" }), more,
       action("Export CSV", async () => {
         try { settingsStatus(`Saved to ${await invoke("export_audit", {})}`, "ok"); } catch (error) { settingsStatus(String(error), "no"); }
@@ -2699,7 +3239,7 @@ promptBox().addEventListener("keydown", (event) => {
   const box = promptBox();
   if (event.key !== "ArrowUp" || box.value || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
   const assistant = currentAssistant();
-  const last = assistant && historyOf(assistant).findLast((exchange) => exchange.prompt)?.prompt;
+  const last = assistant && historyOf(assistant).findLast((exchange) => exchange.prompt && !isRoutine(exchange))?.prompt;
   if (!last) return;
   event.preventDefault();
   box.value = last;
@@ -2717,6 +3257,6 @@ listen("stream", ({ payload }) => showStream(payload));
 listen("notice", ({ payload }) => showNotice(payload));
 listen("menu", (event) => COMMANDS[event.payload]?.());
 if (zoom !== 1) setZoom(zoom);
-listen("changed", refresh);
+listen("changed", () => { refresh(); loadTab(); });
 setInterval(refresh, REFRESH_MS);
 refresh();

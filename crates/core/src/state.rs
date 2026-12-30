@@ -27,6 +27,8 @@ pub struct Bot {
     pub harness: String,
     /// The bot's job in one line. Its longer instructions are in bots/<id>/instructions.md.
     pub role: String,
+    /// The mascot color that the person chose. None is a color from the ID.
+    pub color: Option<String>,
     /// The time of the last avatar change. The image is avatars/<id>.png.
     pub avatar: Option<u64>,
     /// The voice that reads the replies. None is the voice in the settings.
@@ -53,6 +55,8 @@ struct StoredBot {
     harness: Option<String>,
     #[serde(default)]
     role: String,
+    #[serde(default)]
+    color: Option<String>,
     #[serde(default, alias = "alias_icon")]
     avatar: Option<u64>,
     #[serde(default)]
@@ -77,6 +81,7 @@ impl From<StoredBot> for Bot {
                 .filter(|id| harness::find(id).is_some())
                 .unwrap_or_else(|| harness::DEFAULT.into()),
             role: stored.role,
+            color: stored.color,
             avatar: stored.avatar,
             voice: stored.voice,
             speed: stored.speed,
@@ -94,6 +99,7 @@ impl Bot {
             name: name.into(),
             harness: harness.into(),
             role: String::new(),
+            color: None,
             avatar: None,
             voice: None,
             speed: None,
