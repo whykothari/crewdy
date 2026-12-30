@@ -1,63 +1,6 @@
-// Tests the Crewdy page in a real browser with a fake Tauri bridge.
-// Run: ./scripts/test-ui.sh. Set SHOTS to a folder to keep screenshots.
-import { createRequire } from "node:module";
-import { readFileSync } from "node:fs";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import path from "node:path";
+// The page with a fake bridge. page-kit.mjs has the helpers, and run.mjs runs this file.
 import assert from "node:assert/strict";
-
-// scripts/test-ui.sh puts the npx copy of Playwright on NODE_PATH, which only require reads.
-const require = createRequire(import.meta.url);
-const playwright = require("playwright");
-const here = path.dirname(fileURLToPath(import.meta.url));
-const root = path.resolve(here, "../..");
-const page_url = pathToFileURL(path.join(root, "frontend/src/index.html")).href;
-const mock = readFileSync(path.join(here, "mock.js"), "utf8");
-const shots = process.env.SHOTS;
-const engine = process.argv[2] ?? "chromium";
-const shot = (page, name) => shots && page.screenshot({ path: path.join(shots, `${engine}-${name}.png`) });
-
-const browser = await playwright[engine].launch();
-const results = [];
-
-async function open(size = { width: 1180, height: 720 }, scheme = "light") {
-  const context = await browser.newContext({ viewport: size, colorScheme: scheme });
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
-  page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
-  await page.addInitScript(mock);
-  await page.goto(page_url);
-  await page.waitForSelector("#assistants button");
-  return { context, page, errors };
-}
-
-const width = (page, selector) => page.$eval(selector, (node) => Math.round(node.getBoundingClientRect().width));
-const title = (page) => page.$eval("#title", (node) => node.textContent);
-const edge = async (page, id) => {
-  const box = await page.locator(`#${id}`).boundingBox();
-  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-};
-async function drag(page, id, toX) {
-  const from = await edge(page, id);
-  await page.mouse.move(from.x, from.y);
-  await page.mouse.down();
-  await page.mouse.move(toX, from.y, { steps: 12 });
-  await page.mouse.up();
-}
-
-async function test(name, body) {
-  const session = await open(...(body.size ? [body.size, body.scheme] : []));
-  try {
-    await body(session.page);
-    assert.deepEqual(session.errors, [], "page errors");
-    results.push(["pass", name]);
-  } catch (error) {
-    results.push(["FAIL", name, error.message.split("\n").slice(0, 4).join(" | ")]);
-  } finally {
-    await session.context.close();
-  }
-}
+import { ask, browser, dark, drag, focused, inside, invoked, mod, open, openPane, shot, small, tab, test, title, width } from "./page-kit.mjs";
 
 await test("shows one sidebar row for each bot and opens the last page", async (page) => {
   assert.deepEqual(await page.$$eval("nav .name", (nodes) => nodes.map((node) => node.textContent)), ["Nova", "Grok"]);
@@ -263,7 +206,7 @@ await test("Settings saves each change and Cmd+comma opens it", async (page) => 
   assert.equal(await page.evaluate(() => calls.some(([cmd]) => cmd === "clear_history")), false);
   await page.click("text=Click Again to Clear");
   await page.waitForFunction(() => document.getElementById("settings-status").textContent === "Chats cleared");
-  assert.deepEqual(await page.$$eval("#settings-nav button", (n) => n.map((b) => b.textContent)), ["General", "Appearance", "Voice", "Listening", "Notices", "Skills", "Rules", "Activity log", "Privacy"]);
+  assert.deepEqual(await page.$$eval("#settings-nav button", (n) => n.map((b) => b.textContent)), ["General", "Appearance", "Voice", "Listening", "Notices", "Skills", "Apps", "Outside agents", "Your setup", "Rules", "Activity log", "Privacy"]);
   await page.click("#settings-done");
   assert.equal(await page.isVisible("#settings"), false);
 });
@@ -315,7 +258,7 @@ await test("the details panel shows status, agent, voice, and an Activity tab", 
 await test("Configure voice and Configure wake collapse and keep their state", async (page) => {
   await page.click("nav button:has-text('Grok')");
   await page.waitForFunction(() => document.querySelector(".who h1")?.textContent === "Grok");
-  assert.deepEqual(await page.$$eval(".group .group-title", (nodes) => nodes.map((node) => node.textContent)), ["Rules", "Configure voice", "Configure notices", "Configure wake"]);
+  assert.deepEqual(await page.$$eval(".group .group-title", (nodes) => nodes.map((node) => node.textContent)), ["Apps", "Rules", "Configure voice", "Configure notices", "Configure wake"]);
   assert.match(await page.textContent("[data-group=voice] summary"), /System voice, 1.0x/);
   assert.equal(await page.evaluate(() => document.querySelector("[data-group=voice]").open), false);
   assert.match(await page.textContent("[data-group=wake] summary"), /Not ready/);
@@ -390,10 +333,6 @@ await test("double-click and arrow keys change the sidebar width", async (page) 
   assert.equal(await width(page, ".sidebar"), 280);
 });
 
-const inside = async (page, selector) => {
-  const box = await page.locator(selector).boundingBox();
-  assert.ok(box.y + box.height <= page.viewportSize().height, `${selector} ends at ${Math.round(box.y + box.height)} px`);
-};
 await test("keyboard shortcuts open bots, go back, and hide panels", async (page) => {
   const mod = "Meta";
   await page.keyboard.press(`${mod}+2`);
@@ -647,21 +586,9 @@ await test("the + menu attaches text files and starts Teach a task", async (page
   assert.ok(await page.evaluate(() => calls.some(([cmd, a]) => cmd === "dictate" && a.task === true)));
 });
 
-const small = async (page) => {
-  assert.ok(await width(page, ".chat") >= 360, `chat is ${await width(page, ".chat")} px`);
-  await inside(page, ".composer");
-  await inside(page, ".status");
-  await inside(page, ".details");
-  await shot(page, "small");
-};
 small.size = { width: 820, height: 520 };
 await test("the smallest window keeps the chat, composer, and status inside", small);
 
-const dark = async (page) => {
-  const background = await page.$eval("body", (node) => getComputedStyle(node).backgroundColor);
-  assert.equal(background, "rgb(20, 20, 20)");
-  await shot(page, "dark");
-};
 dark.size = { width: 1180, height: 720 };
 dark.scheme = "dark";
 await test("dark mode uses the dark colours", dark);
@@ -987,7 +914,6 @@ await test("an open bot brings back the chat and the details panel", async (page
 });
 
 const messages = (page) => page.locator("#messages");
-const ask = (page, text) => page.fill("#prompt", text).then(() => page.press("#prompt", "Enter"));
 const atBottom = (page) => messages(page).evaluate((n) => n.scrollHeight - n.scrollTop - n.clientHeight < 80);
 
 await test("a reply streams in with no redraw, and Stop ends the turn", async (page) => {
@@ -1334,9 +1260,6 @@ await test("a screen reader hears one line when a reply ends, and not each word"
   await page.waitForFunction(() => document.getElementById("announcer").textContent === "Nova replied: Hi there.");
 });
 
-const mod = process.platform === "darwin" ? "Meta" : "Control";
-const invoked = (page, name) => page.evaluate((cmd) => calls.filter(([c]) => c === cmd).map(([, args]) => args), name);
-const tab = (page, name) => page.click(`#profile [data-key="tab-${name}"]`);
 const face = (page, selector) => page.getAttribute(`${selector} img`, "src");
 
 await test("each bot shows its mascot, and a rename changes the letter", async (page) => {
@@ -1622,7 +1545,6 @@ const openChat = async (page, name) => {
   await page.click(`nav .row:has(.name:text-is("${name}"))`);
   await page.waitForFunction((text) => document.getElementById("title").textContent.endsWith(text), name);
 };
-const focused = (page) => page.evaluate(() => { const { id, dataset, textContent } = document.activeElement; return id || dataset.key || textContent; });
 const navNames = (page) => page.$$eval("nav .name", (nodes) => nodes.map((node) => node.textContent));
 
 await test("the plus button makes a group: the sheet checks it, and the new chat opens", async (page) => {
@@ -2015,11 +1937,6 @@ await test("an empty crew has nothing in Tasks and Pages, and says what comes th
   assert.equal(await page.isVisible("#prompt"), true);
 });
 
-const openPane = async (page, name) => {
-  await page.keyboard.press(process.platform === "darwin" ? "Meta+Comma" : "Control+Comma");
-  await page.click(`#settings-nav >> text=${name}`);
-};
-
 await test("Settings makes, edits, turns off, and deletes a skill", async (page) => {
   await page.evaluate(() => mockSkill({ name: "from-disk", description: "A file that you put in the folder", on: false }));
   await openPane(page, "Skills");
@@ -2201,9 +2118,3 @@ const railScreens = async (page) => {
 };
 railScreens.size = { width: 1180, height: 720 };
 await test("the rail keeps Tasks and Pages as icons", railScreens);
-
-await browser.close();
-for (const [status, name, why] of results) console.log(`${status}  ${name}${why ? `: ${why}` : ""}`);
-const failed = results.filter(([status]) => status === "FAIL").length;
-console.log(`${engine}: ${results.length - failed} passed, ${failed} failed`);
-process.exit(failed ? 1 : 0);

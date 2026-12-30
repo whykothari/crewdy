@@ -1,7 +1,7 @@
 //! Every turn of every chat, with its tool calls, in crewdy.db. Text goes through `redact` before it is saved, so
 //! the file holds no known key or token.
 
-use crate::Result;
+use crate::{Result, outside};
 use crate::db::Db;
 use crate::redact::redact;
 use crate::state::now;
@@ -61,7 +61,7 @@ fn exchange(row: &Row) -> rusqlite::Result<Exchange> {
         answered: row.get(6)?,
         status: row.get(7)?,
         error: row.get(8)?,
-        origin: row.get(9)?,
+        origin: outside::shown(row.get(9)?),
         harness: row.get(10)?,
         model: row.get(11)?,
         tokens: input.zip(output).map(|(input, output)| Tokens { input, output }),
@@ -98,6 +98,17 @@ pub fn cut(text: &str, limit: usize) -> String {
         Some((end, _)) => format!("{}\n… (cut here, {} characters in all)", &text[..end], text.chars().count()),
         None => text.into(),
     }
+}
+
+/// Who wrote a prompt when it was not the person: another bot, or an agent outside Crewdy.
+pub fn author(origin: &str, name_of: impl Fn(&str) -> String) -> Option<String> {
+    let bot = origin.strip_prefix("bot:").map(name_of);
+    bot.or_else(|| origin.strip_prefix(outside::ORIGIN).map(|name| format!("{name} (outside Crewdy)")))
+}
+
+/// Who asked for a turn, as the database has it.
+pub fn origin(db: &Db, turn: i64) -> Result<String> {
+    Ok(db.conn().query_row("SELECT origin FROM turns WHERE id = ?", [turn], |row| row.get(0))?)
 }
 
 /// Saves a prompt, and returns the ID of its turn.
@@ -335,7 +346,7 @@ pub fn transcript(db: &Db, chat: &str, name: impl Fn(&str) -> String) -> Result<
     let mut parts = Vec::new();
     for turn in turns {
         if !turn.prompt.is_empty() {
-            let author = turn.origin.strip_prefix("bot:").map_or_else(|| "You".into(), &name);
+            let author = author(&turn.origin, &name).unwrap_or_else(|| "You".into());
             parts.push(format!("**{author}:** {}", turn.prompt));
         }
         for call in &turn.calls {

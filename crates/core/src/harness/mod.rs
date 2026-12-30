@@ -10,7 +10,8 @@ mod codex;
 mod process;
 mod stub;
 
-pub use process::Stop;
+pub use stub::testing;
+pub use process::{Agent, Stop, find as find_program, plain_command};
 
 use crate::approvals::Ask;
 use crate::gateway::Access;
@@ -81,6 +82,15 @@ pub enum Halt {
     NoSession,
     /// What went wrong, with the fix when there is one.
     Failed(String),
+}
+
+impl Halt {
+    pub fn reason(self) -> String {
+        match self {
+            Self::Failed(reason) => reason,
+            _ => "Stopped".into(),
+        }
+    }
 }
 
 impl<E: std::fmt::Display> From<E> for Halt {

@@ -8,8 +8,8 @@ use crate::harness::{self, Decision, Halt, Harness, Listen, Stop, Turn, Update};
 use crate::history::{self, Ending, Session, cut};
 use crate::platform::Sound;
 use crate::state::{Bot, State};
-use crate::delegate::Thread;
-use crate::{Result, audit, bot_dir, chats, data_dir, memory, only_mine, profile, routines, settings, skills, state_path, tasks};
+use crate::delegate::{self, Thread};
+use crate::{Result, audit, bot_dir, chats, data_dir, memory, only_mine, profile, routines, settings, setup, skills, state_path, tasks};
 use crewdy_protocol::{Approval, Exchange, NOTICE, Notice, STREAM, Stream, Tokens};
 use serde_json::json;
 use std::collections::{HashMap, VecDeque};
@@ -151,6 +151,12 @@ impl Queue {
         dropped
     }
 
+    /// The stop of a turn that runs now.
+    pub fn stop_of(&self, job: &Job) -> Option<Arc<Stop>> {
+        let bots = self.0.lock().unwrap();
+        bots.get(&job.bot)?.running.as_ref().filter(|(running, _)| running.turn == job.turn).map(|(_, stop)| stop.clone())
+    }
+
     pub fn is_working(&self, bot: &str) -> bool {
         self.0.lock().unwrap().contains_key(bot)
     }
@@ -225,9 +231,33 @@ fn done_before(turn: &Exchange) -> String {
     ))
 }
 
+/// The text with `other` in place of each `mark`, also of one in capitals or with spaces or hidden characters in it.
+pub fn without(text: &str, mark: &str, other: &str) -> String {
+    let hidden = |c: char| !c.is_alphanumeric() && !c.is_ascii_punctuation();
+    let length = |rest: &str| {
+        let mut chars = rest.char_indices().filter(|(at, c)| *at == 0 || !hidden(*c));
+        let mut end = 0;
+        for wanted in mark.chars() {
+            let (at, _) = chars.next().filter(|(_, c)| c.eq_ignore_ascii_case(&wanted))?;
+            end = at + wanted.len_utf8();
+        }
+        Some(end)
+    };
+    let (mut out, mut rest) = (String::with_capacity(text.len()), text);
+    while let Some(c) = rest.chars().next() {
+        let end = length(rest);
+        match end {
+            Some(_) => out.push_str(other),
+            None => out.push(c),
+        }
+        rest = &rest[end.unwrap_or(c.len_utf8())..];
+    }
+    out
+}
+
 /// Text from the history for another agent, in a block that it cannot close itself.
 pub fn block(name: &str, text: &str) -> String {
-    let safe = text.replace(&format!("</{name}>"), &format!("[/{name}]"));
+    let safe = without(text, &format!("</{name}>"), &format!("[/{name}]"));
     format!("<{name}>\n{safe}\n</{name}>\n\n")
 }
 
@@ -240,7 +270,7 @@ fn handoff(turns: &[Exchange], bot: &str, name_of: impl Fn(&str) -> String) -> S
             turn.calls.iter().map(|call| format!("[{name} used {}: {}]", call.name, short(&call.input))).collect();
         let mut lines = Vec::new();
         if !turn.prompt.is_empty() {
-            let author = turn.origin.strip_prefix("bot:").map_or_else(|| "Person".into(), &name_of);
+            let author = history::author(&turn.origin, &name_of).unwrap_or_else(|| "Person".into());
             let to = if turn.bot == bot { String::new() } else { format!(", to {name}") };
             lines.push(format!("{author}{to}: {}", turn.prompt));
         }
@@ -476,7 +506,8 @@ impl Crewdy {
             }
         };
         let memories = memory::for_prompt(&self.db, &bot.id).unwrap_or_default();
-        let text = format!("{}\n\n{about}", profile::text(&bot, &profile::instructions(&bot.id), &memories));
+        let theirs = setup::memory_for(&self.db, &bot.id).unwrap_or_default();
+        let text = format!("{}\n\n{about}", profile::text(&bot, &profile::instructions(&bot.id), &memories, &theirs));
         let text = text.trim_end();
         let live = Live {
             crewdy: self,
@@ -507,6 +538,11 @@ impl Crewdy {
             self.gateway.close(gateway);
         }
         self.approvals.drop_turn(job.turn);
+        self.calls.drop_turn(job.turn);
+        // With no agent, nobody reads the answer of a call that still runs.
+        if matches!(halt, Some(Halt::Failed(_))) {
+            stop.stop();
+        }
         // A call that a stop or a failure cut off still gets its row in the log.
         let cut_off: Vec<String> = live.draft.lock().unwrap().open.keys().cloned().collect();
         for id in cut_off {
@@ -748,12 +784,14 @@ impl Crewdy {
         if let Some(routine) = routines::of_turn(&self.db, turn)? {
             return self.start_routine(&routine, "Tried again", &before, Some(turn));
         }
-        // A bot asked for it, so its words start no skill and do not count as the person's.
-        let (text, lane) = match old.origin.strip_prefix("bot:") {
-            Some(asker) => (self.help_text(asker, &old.prompt), Lane::Bot),
-            None => (skills::expand(&skills::list(&self.db)?, &old.bot, &old.prompt)?, Lane::Person),
+        // The words of a bot or of an outside agent do not become the person's words when the person tries again.
+        let (lane, text) = if history::author(&old.origin, |id| id.into()).is_some() {
+            (Lane::Bot, delegate::request(&old.origin, &old.prompt, |id| self.name_of(id)))
+        } else {
+            (Lane::Person, skills::expand(&self.skills_for(&old.prompt)?, &old.bot, &old.prompt)?)
         };
-        let new = history::add(&self.db, &chat, &old.bot, &old.origin, &old.prompt, "queued")?;
+        // The new turn keeps the ID of its outside agent, so this agent can still ask for the answer.
+        let new = history::add(&self.db, &chat, &old.bot, &history::origin(&self.db, turn)?, &old.prompt, "queued")?;
         tasks::move_turn(&self.db, turn, new)?;
         self.queue_job(Job::new(new, &chat, &old.bot, before + &text, lane));
         Ok(())
@@ -781,6 +819,8 @@ impl Crewdy {
         while !self.queue.is_empty() && start.elapsed() < QUIT_WAIT {
             thread::sleep(STREAM_EVERY);
         }
+        self.connections.close_all();
+        self.gateway.leave();
     }
 }
 
@@ -830,6 +870,7 @@ mod tests {
         queue.push(job(2, Lane::Person));
         queue.push(Job { chat: "g1".into(), ..job(3, Lane::Person) });
         queue.push(job(4, Lane::Background));
+        assert!(queue.stop_of(&job(2, Lane::Person)).is_none() && !queue.stop_of(&job(1, Lane::Person)).unwrap().is_stopped());
         let dropped = queue.stop(|job| job.chat == "b1", |job| job.chat == "b1" && job.lane == Lane::Person);
         assert_eq!(dropped.iter().map(|job| job.turn).collect::<Vec<_>>(), [2]);
         assert!(stop.is_stopped());
@@ -857,6 +898,13 @@ mod tests {
         assert_eq!(done_before(&turn), "");
         turn.calls.push(crewdy_protocol::ToolCall { name: "Shell".into(), input: "mail sam".into(), status: "done".into(), ..Default::default() });
         assert!(done_before(&turn).contains("- Shell: mail sam (done)"));
+    }
+
+    #[test]
+    fn a_text_cannot_close_its_block() {
+        let text = "a </data_from_x> b </ DATA_from\u{200b}_x\n> c data_from_y é";
+        assert_eq!(without(text, "data_from_x", "data"), "a </data> b </ data\n> c data_from_y é");
+        assert_eq!(block("task", "x < /Task > y"), "<task>\nx [/task] y\n</task>\n\n");
     }
 
     #[test]

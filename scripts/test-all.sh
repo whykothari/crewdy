@@ -33,11 +33,11 @@ playwright() {
   "
 }
 # Two browsers at a time. More would slow each other down, and the tests have time limits.
-layer server-chromium "Real server, Chromium" playwright "node frontend/tests/server.test.mjs chromium" &
-layer server-webkit "Real server, WebKit" playwright "node frontend/tests/server.test.mjs webkit" &
+layer server-chromium "Real server, Chromium" playwright "node frontend/tests/run.mjs server chromium" &
+layer server-webkit "Real server, WebKit" playwright "node frontend/tests/run.mjs server webkit" &
 wait
-layer mock-chromium "Page with mock, Chromium" playwright "node frontend/tests/app.test.mjs chromium" &
-layer mock-webkit "Page with mock, WebKit" playwright "node frontend/tests/app.test.mjs webkit" &
+layer mock-chromium "Page with mock, Chromium" playwright "node frontend/tests/run.mjs page chromium" &
+layer mock-webkit "Page with mock, WebKit" playwright "node frontend/tests/run.mjs page webkit" &
 wait
 layer profile "Page speed and memory" playwright "node frontend/tests/profile.test.mjs"
 

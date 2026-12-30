@@ -54,6 +54,9 @@ Wake words, speech-to-text, and voice match run on your computer. Crewdy keeps a
 - **Tasks and pages.** See what each bot works on and what needs you. Bots write pages that you can edit, and each version stays.
 - **Skills.** Save instructions once and run them with `/name`. Crewdy also reads `SKILL.md` files.
 - **Briefs and trackers.** Get a morning brief of what needs you, or let a bot watch a web page and tell you when it changes.
+- **Apps.** Connect any MCP server, such as your calendar or your notes, and choose which bots use which tools. Crewdy keeps the sign-in, and a tool asks you until you mark it as safe.
+- **Your own setup.** Bots can use the skills, memory files, and MCP servers that you already have in Claude Code or Codex. This is off until you turn it on.
+- **Bots for other agents.** Ask a bot a question from Claude Code or another agent on your computer. You choose the bots it can reach.
 - **Quiet hours.** Bots make no sound at night, and you set how much they may say aloud before you ask.
 - **You approve risky actions.** A bot asks before it deletes, sends, pays, reads a password file, or leaves its sandbox. Allow it once, always allow that exact command, or refuse.
 - **A full history.** Search each chat, see each tool that a bot used, and read the activity log.
@@ -160,6 +163,16 @@ Click the plus button, then New Group. A prompt with no `@name` goes to the lead
 
 Ask a bot: "Watch this page each hour, and tell me when the price is under 300 dollars". You see the address, the schedule, and what it looks for, and say yes. Crewdy reads the page itself and starts the bot only when the text changes.
 
+### Connect an app
+
+Open Settings, then Apps, and click Connect Apps. Paste the web address of an MCP server, or the command that starts one. Crewdy shows the command of a local app and waits for your yes before it starts. Then choose the bots, and for each tool whether it asks you each time or may read with no question. A tool that deletes, sends, or pays always asks.
+
+An app source is a folder or a Git repository with apps in the open [Agent Plugins](https://agent-plugins.org/specification) format. Add one to see its apps in the same window. Crewdy has no app source of its own yet.
+
+### Ask a bot from another agent
+
+Open Settings, then Outside agents. Add an agent, choose what it can do and its bots, and copy the setup line that Crewdy shows. The agent then has the tools `list_bots` and `bot_status`, and with "Can give tasks" also `ask_bot`. It never speaks for you: an action that needs a yes still asks you in Crewdy. `codex exec` cannot ask you anything, so there Codex can only look at your bots.
+
 ## Your data
 
 Crewdy keeps all data on your computer, in one folder:
@@ -170,14 +183,18 @@ Crewdy keeps all data on your computer, in one folder:
 | File | What it holds |
 | --- | --- |
 | `state.json` | Bots, wake words, voice print, primary bot, and sidebar flags |
-| `crewdy.db` | The chats, the tools that bots used, the memories, the routines, the groups, the tasks, the pages, the skills, the rules, and the activity log |
+| `crewdy.db` | The chats, the tools that bots used, the memories, the routines, the groups, the tasks, the pages, the skills, the apps, the outside agents, the rules, and the activity log |
 | `bots/<id>/` | The instructions of a bot, and `files/`, the folder where it works |
 | `skills/<name>/SKILL.md` | Skills that you put there yourself. Crewdy finds them, and they stay off until you turn them on |
+| `app-sources/` | A copy of each app source that is a Git repository |
+| `plugin-data/<name>/` | The files that a local app keeps |
 | `settings.json` | App settings |
 | `avatars/<id>.png` | Bot avatars, 256 px |
 | `models/` | The speech models from `fetch-models.sh` |
 
 Crewdy hides passwords and keys before it saves a chat. Only your user account can open the chats. The agent that you choose for a bot sends its prompts to the company behind that agent.
+
+The keys and sign-in tokens of your apps are in the macOS Keychain, or in the Secret Service on Linux. No agent gets them.
 
 Crewdy saves no audio. The voice print is a list of numbers, not a recording.
 
@@ -227,7 +244,7 @@ Unit tests of all crates:
 cargo test --workspace --lib --bins
 ```
 
-Window tests in Chromium and WebKit, with a fake bridge (`frontend/tests/mock.js`) and against the real core (`frontend/tests/server.test.mjs`). They also check the speed and memory of the page. They need Node.js 22 or newer and get Playwright with `npx`.
+Window tests in Chromium and WebKit, with a fake bridge (`*.page.mjs`) and against the real core (`*.server.mjs`), in `frontend/tests`. They also check the speed and memory of the page. They need Node.js 22 or newer and get Playwright with `npx`.
 
 ```bash
 ./scripts/test-ui.sh

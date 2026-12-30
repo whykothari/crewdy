@@ -3,6 +3,9 @@
 //! the clipboard, the tray, and sounds, goes through the `Host` trait.
 
 use crate::approvals::{self, Approvals};
+use crate::apps;
+use crate::calls::Calls;
+use crate::connect::Connections;
 use crate::db::Db;
 use crate::platform::{self, Sound};
 use crate::speech::{Engine, Event, Listener, VOICE_MATCH};
@@ -11,12 +14,13 @@ use crate::turns::{Lane, Queue};
 use crate::gateway::Gateway;
 use crate::harness::Stop;
 use crate::memory::{self, New};
+use crate::outside::{self, Limits};
 use crate::{
-    Result, audit, avatars_dir, bot_dir, chats, data_dir, harness, history, mascot, models_dir, only_mine, pages, profile,
-    routines, settings, skills, state_path, tasks,
+    Result, audit, avatars_dir, bot_dir, catalog, chats, data_dir, harness, history, mascot, models_dir, only_mine, pages, profile,
+    routines, settings, setup, skills, state_path, tasks,
 };
 use crewdy_protocol::{
-    About, BotView, CHANGED, Chat, Exchange, Harness, LINES, Memory, Routine, Settings, Skill, TRAINING, View,
+    About, Apps, BotView, CHANGED, Chat, Exchange, Harness, LINES, Memory, Routine, Settings, Skill, TRAINING, View,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -115,6 +119,9 @@ pub struct Crewdy {
     pub(crate) queue: Queue,
     pub(crate) approvals: Approvals,
     pub gateway: Gateway,
+    pub(crate) connections: Connections,
+    pub(crate) calls: Calls,
+    pub(crate) limits: Limits,
     /// Ends the quiet work, such as finding new memories, when Crewdy quits.
     pub(crate) quiet: Stop,
     /// The agents as the last check found them.
@@ -267,6 +274,9 @@ impl Crewdy {
             queue: Queue::default(),
             approvals: Approvals::default(),
             gateway: Gateway::default(),
+            connections: Connections::default(),
+            calls: Calls::default(),
+            limits: Limits::default(),
             quiet: Stop::default(),
             harnesses: Mutex::new(harness::unchecked()),
             files: Mutex::default(),
@@ -340,7 +350,64 @@ impl Crewdy {
                 self.changed();
                 done()
             }
-            "list_skills" => Ok(serde_json::to_value(skills::list(&self.db)?)?),
+            "list_apps" => {
+                let entries = apps::list(&self.db)?;
+                let (catalog, sources) = (catalog::list(&self.db, &entries)?, catalog::sources(&self.db)?);
+                Ok(serde_json::to_value(Apps { connected: entries.into_iter().map(|entry| entry.app).collect(), catalog, sources })?)
+            }
+            "add_connection" => {
+                let (name, place, secrets): (String, String, Option<Vec<String>>) =
+                    (arg(args, "name")?, arg(args, "place")?, arg(args, "secrets")?);
+                Ok(serde_json::to_value(self.add_connection(&name, &place, secrets.unwrap_or_default())?)?)
+            }
+            "connect_app" => Ok(serde_json::to_value(self.connect_app(arg(args, "source")?, &arg::<String>(args, "folder")?)?)?),
+            "approve_app" => Ok(serde_json::to_value(self.approve_app(&arg::<String>(args, "app")?, &arg::<String>(args, "place")?)?)?),
+            "reconnect_app" => Ok(serde_json::to_value(self.connect(&arg::<String>(args, "app")?)?)?),
+            "sign_in_app" => self.sign_in(&arg::<String>(args, "app")?).and_then(|()| done()),
+            "stop_sign_in" => {
+                self.stop_sign_in(&arg::<String>(args, "app")?);
+                done()
+            }
+            "set_app_secret" => {
+                let (app, name, value): (String, String, String) = (arg(args, "app")?, arg(args, "name")?, arg(args, "value")?);
+                Ok(serde_json::to_value(self.set_app_secret(&app, &name, &value)?)?)
+            }
+            "remove_connection" => self.remove_connection(&arg::<String>(args, "app")?).and_then(|()| done()),
+            "set_app_bot" => {
+                self.set_app_bot(&arg::<String>(args, "app")?, &arg::<String>(args, "bot")?, arg(args, "on")?)?;
+                done()
+            }
+            "set_bot_tool" => {
+                let (app, tool, bot): (String, String, String) = (arg(args, "app")?, arg(args, "tool")?, arg(args, "bot")?);
+                apps::set_tool(&self.db, &app, &tool, &bot, arg(args, "on")?)?;
+                self.changed();
+                done()
+            }
+            "set_tool_class" => {
+                apps::set_class(&self.db, &arg::<String>(args, "app")?, &arg::<String>(args, "tool")?, &arg::<String>(args, "class")?)?;
+                self.changed();
+                done()
+            }
+            "add_app_source" => self.add_app_source(&arg::<String>(args, "place")?).and_then(|()| done()),
+            "remove_app_source" => self.remove_app_source(arg(args, "id")?).and_then(|()| done()),
+            "refresh_app_sources" => self.refresh_app_sources().and_then(|()| done()),
+            "scan_existing_setup" => Ok(serde_json::to_value(self.scan_setup()?)?),
+            "set_existing_setup" => self.set_setup(&arg::<String>(args, "key")?, &arg::<Vec<String>>(args, "bots")?).and_then(|()| done()),
+            "list_outside_agents" => Ok(serde_json::to_value(outside::list(&self.db)?)?),
+            "add_outside_agent" => {
+                self.add_outside_agent(&arg::<String>(args, "name")?, &arg::<String>(args, "level")?, &arg::<Vec<String>>(args, "bots")?)
+            }
+            "set_outside_agent" => {
+                outside::change(&self.db, arg(args, "id")?, &arg::<String>(args, "level")?, &arg::<Vec<String>>(args, "bots")?, arg(args, "on")?)?;
+                self.changed();
+                done()
+            }
+            "remove_outside_agent" => {
+                outside::remove(&self.db, arg(args, "id")?)?;
+                self.changed();
+                done()
+            }
+            "list_skills" => Ok(serde_json::to_value(setup::all_skills(&self.db)?)?),
             "save_skill" => skills::save(&self.db, &arg::<Skill>(args, "skill")?).and_then(|()| done()),
             "delete_skill" => skills::delete(&self.db, &arg::<String>(args, "name")?).and_then(|()| done()),
             "set_breaks_quiet" => {
@@ -812,6 +879,7 @@ impl Crewdy {
         tasks::delete_of(&self.db, bot)?;
         pages::keep_of(&self.db, bot)?;
         approvals::remove_rules_of(&self.db, bot)?;
+        self.leave_setup(bot)?;
         memory::delete_of(&self.db, bot)?;
         routines::delete_of(&self.db, bot)?;
         // `bot` was in the state a moment ago, so this is a folder that Crewdy made.
@@ -903,7 +971,7 @@ impl Crewdy {
         } else {
             chats::targets(&chats::get(&self.db, chat)?.ok_or("This bot is not in your crew")?, &state, text)
         };
-        let skills = skills::list(&self.db)?;
+        let skills = self.skills_for(text)?;
         bots.into_iter().map(|bot| skills::expand(&skills, &bot, text).map(|text| (bot, text))).collect()
     }
 

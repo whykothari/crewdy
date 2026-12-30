@@ -7,9 +7,15 @@
   <link rel="icon" href="brand/favicon.svg" type="image/svg+xml">
   <meta name="color-scheme" content="light dark">
   <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="apps.css">
+  <link rel="stylesheet" href="setup.css">
+  <link rel="stylesheet" href="share.css">
   <script src="bridge.js" defer></script>
   <script src="markdown.js" defer></script>
   <script src="work.js" defer></script>
+  <script src="apps.js" defer></script>
+  <script src="setup.js" defer></script>
+  <script src="share.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -213,6 +219,14 @@
         <div class="buttons"><button id="settings-done" type="submit" class="push default">Done</button></div>
       </section>
     </form>
+  </dialog>
+  <dialog id="apps" class="sheet apps" aria-labelledby="apps-title">
+    <button id="apps-close" type="button" class="close" aria-label="Close"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
+    <div id="apps-body" class="apps-body"></div>
+    <p id="apps-status" class="status-line left" role="status"></p>
+  </dialog>
+  <dialog id="outside" class="sheet outside" aria-labelledby="outside-title">
+    <form id="outside-form" method="dialog" novalidate><div id="outside-body"></div></form>
   </dialog>
   <dialog id="shortcuts" class="sheet shortcuts" aria-labelledby="shortcuts-title">
     <form method="dialog">

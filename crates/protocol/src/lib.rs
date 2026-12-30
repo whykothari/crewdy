@@ -234,6 +234,141 @@ pub struct Skill {
     pub bots: Vec<String>,
     /// A skill that Crewdy finds on disk stays off until the person turns it on.
     pub on: bool,
+    /// The app or the agent that it comes from. Empty for a skill of Crewdy, which the person can edit.
+    pub source: String,
+    /// An app wrote it, and not the person.
+    pub from_app: bool,
+}
+
+/// An app that the person connected: one MCP server. Bots reach it only through Crewdy.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct App {
+    /// Short, such as "linear". The name of each of its tools starts with it.
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    /// An image as a data URL, or empty.
+    pub icon: String,
+    /// Where it comes from: an app source, "Claude Code", or "Codex". Empty when the person added it.
+    pub source: String,
+    /// It runs a program on this computer.
+    pub local: bool,
+    /// The web address, or the whole command.
+    pub place: String,
+    /// The folder where a local app starts, or empty when it is the app's own data folder.
+    pub folder: String,
+    /// "connected", "approve" (the person must approve the command), "secrets" (values are missing), "sign_in", or
+    /// "failed".
+    pub state: String,
+    /// Why it failed, or empty.
+    pub problem: String,
+    /// The names of the values that the person must type, such as an API key.
+    pub secrets: Vec<String>,
+    /// The names in `secrets` that have a value. Crewdy never shows a value again.
+    pub saved: Vec<String>,
+    /// The bots that can use it.
+    pub bots: Vec<String>,
+    pub tools: Vec<AppTool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppTool {
+    pub name: String,
+    pub description: String,
+    /// "read" runs at once, and "write" asks the person first. Empty is new: no bot sees it until the person picks one.
+    pub class: String,
+    /// The app says that this tool changes nothing. It is only a hint.
+    pub says_read: bool,
+    /// The bots that must not use it.
+    pub off_for: Vec<String>,
+    /// Why it asks each time, also as "read": "delete", "message", "money", "password", or "change", where a rule can allow
+    /// one exact call. Empty when it does not.
+    pub always: String,
+}
+
+/// An app that an app source offers.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CatalogApp {
+    pub source: i64,
+    /// Its folder in the source. `connect_app` takes it with the source.
+    pub folder: String,
+    pub name: String,
+    pub description: String,
+    pub icon: String,
+    pub categories: Vec<String>,
+    pub keywords: Vec<String>,
+    pub prompts: Vec<String>,
+    pub requirements: Vec<String>,
+    pub limitations: Vec<String>,
+    /// It runs a program on this computer.
+    pub local: bool,
+    /// The web address or the whole command of each of its servers.
+    pub places: Vec<String>,
+    /// The IDs of its connections.
+    pub connected: Vec<String>,
+    /// What Crewdy could not read in it, or empty.
+    pub problem: String,
+}
+
+/// A git repository or a folder on this computer that has apps.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSource {
+    pub id: i64,
+    pub place: String,
+    /// The version of a git source, or empty.
+    pub commit: String,
+    pub problem: String,
+}
+
+/// What `list_apps` gives.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Apps {
+    pub connected: Vec<App>,
+    pub catalog: Vec<CatalogApp>,
+    pub sources: Vec<AppSource>,
+}
+
+/// An agent outside Crewdy, such as Claude Code in a terminal, that can talk to some of the bots.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OutsideAgent {
+    pub id: i64,
+    pub name: String,
+    /// "read" sees the bots and what they do. "ask" can also give them a task.
+    pub level: String,
+    /// The bots that it can reach.
+    pub bots: Vec<String>,
+    /// Off keeps its settings, and refuses each of its calls.
+    pub on: bool,
+    pub created: u64,
+    /// The time of its last call, or 0.
+    pub used: u64,
+}
+
+/// A skill, a memory file, or an MCP server that the person already set up in Claude Code or Codex.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SetupItem {
+    pub key: String,
+    /// "skill", "memory", or "server".
+    pub kind: String,
+    pub name: String,
+    /// "Claude Code", "Codex", or "Shared".
+    pub agent: String,
+    pub path: String,
+    /// The web address or the whole command of a server, or empty.
+    pub place: String,
+    /// The ID of the app that this server became, or empty.
+    pub app: String,
+    /// The bots that can use it.
+    pub bots: Vec<String>,
+    /// Why Crewdy cannot use it, or empty.
+    pub problem: String,
 }
 
 /// The letter mascot of a bot. The image is frontend/src/brand/mascot/<letter>/<color>.webp.
@@ -394,6 +529,10 @@ pub struct Settings {
     pub quiet_to: String,
     /// The most messages in an hour that bots say aloud before the person asks.
     pub spoken_per_hour: u32,
+    /// Bots can use what the person set up in Claude Code and Codex. Each item still needs a yes for each bot.
+    pub setup_skills: bool,
+    pub setup_memory: bool,
+    pub setup_servers: bool,
 }
 
 impl Default for Settings {
@@ -413,6 +552,9 @@ impl Default for Settings {
             quiet_from: String::new(),
             quiet_to: String::new(),
             spoken_per_hour: 6,
+            setup_skills: false,
+            setup_memory: false,
+            setup_servers: false,
         }
     }
 }

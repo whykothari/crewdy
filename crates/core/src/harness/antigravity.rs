@@ -141,9 +141,9 @@ fn answer(params: &Value, folder: &Path, listen: &dyn Listen) -> Value {
         input: tool_input(call),
         paths: paths(call),
         flagged: leaves(call, folder),
-        deletes: call["kind"] == "delete",
+        kind: (call["kind"] == "delete").then_some("delete"),
         own: own(call),
-        reviewed: false,
+        ..Ask::default()
     });
     let wanted = if decision == Decision::Refuse { "reject_once" } else { "allow_once" };
     let option = params["options"].as_array().into_iter().flatten().find(|option| option["kind"] == wanted);
@@ -321,7 +321,7 @@ mod tests {
         let log = Log::new(Decision::Allow);
         let folder = std::env::temp_dir();
         assert_eq!(answer(&params, &folder, &log)["outcome"]["optionId"], "allow");
-        assert!(log.asks()[0].deletes);
+        assert_eq!(log.asks()[0].kind, Some("delete"));
         assert_eq!(answer(&params, &folder, &Log::new(Decision::Refuse))["outcome"]["optionId"], "deny");
         let outside = json!({"kind": "execute", "rawInput": {"CommandLine": "ls", "BypassSandbox": true}});
         assert!(leaves(&outside, &folder) && !leaves(&json!({"kind": "execute", "rawInput": {}}), &folder));

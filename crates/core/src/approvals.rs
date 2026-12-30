@@ -40,8 +40,10 @@ pub struct Ask {
     pub paths: Vec<String>,
     /// The agent's own review, or its sandbox, sent this action to the person.
     pub flagged: bool,
-    /// The agent says that this action deletes something.
-    pub deletes: bool,
+    /// What the action does, when the agent or the gateway knows it: "delete", "message", "money", or "password".
+    pub kind: Option<&'static str>,
+    /// The line for the card, or empty for the usual one of the tool.
+    pub title: String,
     /// The tool belongs to Crewdy, and the gateway checks each call itself.
     pub own: bool,
     /// The agent reviews the action itself after Crewdy lets it through. An agent that has only a sandbox does not.
@@ -61,8 +63,8 @@ pub enum Verdict {
 
 /// "delete", "message", "money", "password", or none for a routine action.
 fn sensitive(ask: &Ask, data: &Path, folder: &Path) -> Option<&'static str> {
-    if ask.deletes {
-        return Some("delete");
+    if ask.kind.is_some() {
+        return ask.kind;
     }
     match ask.tool.as_str() {
         SHELL => shell::kind(&ask.input).or_else(|| shell::reaches(&ask.input, data, folder).then_some("password")),
@@ -125,6 +127,9 @@ fn can_send(tool: &str, own: bool) -> bool {
 
 /// One plain line for the card.
 fn title(ask: &Ask) -> String {
+    if !ask.title.is_empty() {
+        return ask.title.clone();
+    }
     match ask.tool.as_str() {
         SHELL if ask.flagged && !ask.reviewed => "Run a command outside the sandbox".into(),
         SHELL => "Run a command".into(),
@@ -189,6 +194,12 @@ pub fn remove_rule(db: &Db, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Removes the rules for the tools of an app, so another app that gets its ID starts with none.
+pub fn remove_rules_of_app(db: &Db, app: &str) -> Result<()> {
+    db.conn().execute("DELETE FROM rules WHERE substr(tool, 1, length(?1)) = ?1", [format!("{app}__")])?;
+    Ok(())
+}
+
 pub fn remove_rules_of(db: &Db, bot: &str) -> Result<()> {
     db.conn().execute("DELETE FROM rules WHERE bot = ?", [bot])?;
     Ok(())
@@ -215,6 +226,8 @@ pub enum Choice {
 
 struct Waiting {
     approval: Approval,
+    /// The exact input. The approval shows it with secrets hidden.
+    input: String,
     choice: Option<Choice>,
 }
 
@@ -249,15 +262,15 @@ impl Approvals {
             created: now(),
             expires: now() + WAIT_SECONDS,
         };
-        self.waiting.lock().unwrap().push(Waiting { approval: approval.clone(), choice: None });
+        self.waiting.lock().unwrap().push(Waiting { approval: approval.clone(), input: ask.input.clone(), choice: None });
         approval
     }
 
     /// The approval that a turn asked for before with the same action. An agent calls a gateway tool again to wait longer.
-    pub fn same(&self, turn: i64, tool: &str, detail: &str) -> Option<Approval> {
+    pub fn same(&self, turn: i64, ask: &Ask) -> Option<Approval> {
         let waiting = self.waiting.lock().unwrap();
-        let same = |a: &Approval| a.exchange == turn && a.tool == tool && a.detail == redact(detail);
-        waiting.iter().map(|w| &w.approval).find(|approval| same(approval)).cloned()
+        let same = |w: &&Waiting| w.approval.exchange == turn && w.approval.tool == ask.tool && w.input == ask.input;
+        waiting.iter().find(same).map(|w| w.approval.clone())
     }
 
     /// A turn that ended waits for nothing.
@@ -342,7 +355,7 @@ mod tests {
         assert_eq!(kind(&shell("cat ../../../state.json")), Some("password"));
         let edit = Ask { tool: EDIT.into(), input: "a.md\ncontent: put keys in .env".into(), paths: vec!["a.md".into()], ..Ask::default() };
         assert_eq!(kind(&edit), None);
-        assert_eq!(kind(&Ask { deletes: true, ..edit }), Some("delete"));
+        assert_eq!(kind(&Ask { kind: Some("delete"), ..edit }), Some("delete"));
     }
 
     #[test]
@@ -375,6 +388,11 @@ mod tests {
         for wide in ["Shell: rm", "Shell", "Read", "Edit files"] {
             assert!(set_rule(&db, "b1", wide, "allow").is_err(), "{wide}");
         }
+        for tool in ["notes__add: text: Tea", "notesx_add: a"] {
+            set_rule(&db, "b1", tool, "ask").unwrap();
+        }
+        remove_rules_of_app(&db, "notes").unwrap();
+        assert_eq!(rules(&db, None).unwrap().len(), 3);
     }
 
     #[test]
@@ -415,8 +433,8 @@ mod tests {
         assert!(approvals.add("b1", "b1", 1, &send(true), None, folder).warnings.is_empty());
         let third = approvals.add("b1", "b1", 2, &shell("rm c"), None, folder);
         assert_eq!(approvals.wait_until(&third, || true), None);
-        assert_eq!(approvals.same(2, SHELL, "rm c"), Some(third.clone()));
-        assert!(approvals.same(1, SHELL, "rm c").is_none());
+        assert_eq!(approvals.same(2, &shell("rm c")), Some(third.clone()));
+        assert!(approvals.same(1, &shell("rm c")).is_none());
         approvals.drop_turn(2);
         assert_eq!(approvals.wait_until(&third, || true), Some(Choice::NoAnswer));
     }
