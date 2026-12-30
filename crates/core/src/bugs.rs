@@ -5,7 +5,7 @@ use crate::api::Crewdy;
 use crate::history::cut;
 use crate::redact::redact;
 use crate::web;
-use crate::{Result, data_dir, harness, only_mine, settings};
+use crate::{Result, data_dir, harness, only_mine, personal, settings};
 use crewdy_protocol::Report;
 use std::path::PathBuf;
 use std::process::Command;
@@ -15,8 +15,14 @@ const TITLE_LIMIT: usize = 120;
 const PART_LIMIT: usize = 2_500;
 /// GitHub refuses a longer address.
 const URL_LIMIT: usize = 8_000;
-/// A phone number has this many digits.
-const PHONE: std::ops::RangeInclusive<usize> = 9..=15;
+/// Messages of Rust itself. After these starts comes the value that was wrong.
+const WHOLE_STARTS: [&str; 3] =
+    ["called `Result::unwrap()` on an `Err` value", "assertion `left == right` failed", "assertion `left != right` failed"];
+/// These say which numbers were wrong, and can then quote the text.
+const CUT_STARTS: [&str; 8] = [
+    "index out of bounds", "byte index", "start byte index", "end byte index", "range start index", "range end index", "slice index starts at",
+    "begin <= end",
+];
 
 fn crash_path() -> PathBuf {
     data_dir().join("crash.txt")
@@ -28,7 +34,10 @@ pub fn watch_crashes() {
     std::panic::set_hook(Box::new(move |info| {
         before(info);
         let path = crash_path();
-        if std::fs::write(&path, clean(&info.to_string())).is_ok() {
+        let message = info.payload().downcast_ref::<String>().map_or("", String::as_str);
+        let message = safe_message(info.payload().downcast_ref::<&str>().copied(), message);
+        let place = info.location().map(ToString::to_string).unwrap_or_default();
+        if std::fs::write(&path, clean(&format!("panicked at {place}:\n{message}"))).is_ok() {
             let _ = only_mine(&path);
         }
     }));
@@ -39,80 +48,27 @@ pub fn crashed() -> bool {
     settings::load().bug_reports && crash_path().exists()
 }
 
-fn is_mail(word: &str) -> bool {
-    word.split_once('@').is_some_and(|(name, host)| !name.is_empty() && host.contains('.') && !host.starts_with('.'))
-}
-
-/// Replaces each phone number. A number is a run of digits with the usual signs between them.
-fn hide_phones(text: &str) -> String {
-    let (mut out, mut run) = (String::new(), String::new());
-    let close = |run: &mut String, out: &mut String| {
-        let body = run.trim_end_matches(|c: char| !c.is_ascii_digit());
-        let digits = body.chars().filter(char::is_ascii_digit).count();
-        // Digits with no sign at all are a size or a time, not a phone number.
-        let signs = body.chars().any(|c| !c.is_ascii_digit());
-        if PHONE.contains(&digits) && signs {
-            out.push_str("[phone]");
-            out.push_str(&run[body.len()..]);
-        } else {
-            out.push_str(run);
-        }
-        run.clear();
-    };
-    for c in text.chars() {
-        if c.is_ascii_digit() || (c == '+' && run.is_empty()) || (c == '(' && !run.ends_with('(')) || (!run.is_empty() && " -.)".contains(c)) {
-            run.push(c);
-        } else {
-            close(&mut run, &mut out);
-            out.push(c);
-        }
+/// What a panic says, when it cannot hold words of a chat. A fixed text of the program is safe. The text of an error or of
+/// a slice is not, so of a known message only the start stays, up to the first mark.
+fn safe_message(fixed: Option<&str>, message: &str) -> String {
+    if let Some(fixed) = fixed {
+        return fixed.into();
     }
-    close(&mut run, &mut out);
-    out
-}
-
-/// Replaces each email address.
-fn hide_mails(text: &str) -> String {
-    let part = |c: char| c.is_alphanumeric() || "@._+-".contains(c);
-    let (mut out, mut rest) = (String::new(), text);
-    while !rest.is_empty() {
-        let word = rest.find(|c| !part(c)).unwrap_or(rest.len());
-        let (word, tail) = rest.split_at(word);
-        out.push_str(if is_mail(word) { "[email]" } else { word });
-        let next = tail.chars().next().map_or(0, char::len_utf8);
-        out.push_str(&tail[..next]);
-        rest = &tail[next..];
+    if let Some(whole) = WHOLE_STARTS.iter().find(|start| message.starts_with(*start)) {
+        return (*whole).into();
     }
-    out
-}
-
-/// Replaces a whole word in any case.
-fn hide_word(text: &str, word: &str, mark: &str) -> String {
-    if word.len() < 3 {
-        return text.into();
-    }
-    let part = |c: char| c.is_alphanumeric();
-    let (mut out, mut rest) = (String::new(), text);
-    while !rest.is_empty() {
-        let end = rest.find(|c| !part(c)).unwrap_or(rest.len());
-        let (found, tail) = rest.split_at(end);
-        out.push_str(if found.eq_ignore_ascii_case(word) { mark } else { found });
-        let next = tail.chars().next().map_or(0, char::len_utf8);
-        out.push_str(&tail[..next]);
-        rest = &tail[next..];
-    }
-    out
+    let known = CUT_STARTS.iter().any(|start| message.starts_with(start));
+    let end = message.find(['`', '\'', '"', '\n']).unwrap_or(message.len());
+    if known { message[..end].trim().into() } else { "The message can hold private text, so it is not here.".into() }
 }
 
 /// The same text with no secret, address, phone number, or name of the person. Each one leaves a mark.
 fn clean_for(text: &str, home: &str) -> String {
-    let user = home.rsplit(['/', '\\']).next().unwrap_or_default();
-    let text = if home.len() > 1 { text.replace(home, "~") } else { text.into() };
-    hide_word(&hide_phones(&hide_mails(&redact(&text))), user, "[user]")
+    personal::hide(&redact(text), home, |_, _, _| true)
 }
 
 fn clean(text: &str) -> String {
-    clean_for(text, &std::env::home_dir().unwrap_or_default().display().to_string())
+    clean_for(text, &personal::home())
 }
 
 /// Text that GitHub shows as it is: no link, no picture, and no name that gets a message. The fence is longer than any
@@ -191,6 +147,7 @@ impl Crewdy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::hint::black_box;
 
     #[test]
     fn a_report_names_no_person() {
@@ -202,10 +159,30 @@ mod tests {
         for gone in [&key, "samlee", "SamLee", "example.com", "555"] {
             assert!(!clean.contains(gone), "{gone} in {clean}");
         }
-        assert!(clean.contains("~/app/src/a.rs:12:5") && clean.contains("[email], call [phone] or [phone]. [user]'s Mac"), "{clean}");
+        assert!(clean.contains("~/app/src/a.rs:12:5") && clean.contains("[email], call [phone] or [phone]. [name]'s Mac"), "{clean}");
         for same in ["Crewdy 0.1.0 on macOS 27.0.0", "size 1234567890123", "a @ b, x@y", "line 12 of 300", ""] {
             assert_eq!(clean_for(same, "/Users/samlee"), same);
         }
+    }
+
+    #[test]
+    fn a_crash_says_nothing_of_a_chat() {
+        let crash = |run: fn()| {
+            let error = std::panic::catch_unwind(run).unwrap_err();
+            safe_message(error.downcast_ref::<&str>().copied(), error.downcast_ref::<String>().map_or("", String::as_str))
+        };
+        // The compiler cannot see through these, so it does not reject a line that always fails.
+        fn text() -> String {
+            black_box("my secret é").into()
+        }
+        assert_eq!(crash(|| drop(text()[..11].to_string())), "end byte index 11 is not a char boundary; it is inside");
+        assert!(!crash(|| drop(text()[..99].to_string())).contains("secret"));
+        assert!(!crash(|| assert_eq!(text(), "x")).contains("secret"));
+        assert!(!crash(|| panic!("{}", text())).contains("secret"));
+        assert_eq!(crash(|| black_box(Err::<(), _>(text())).unwrap()), WHOLE_STARTS[0]);
+        assert!(!crash(|| black_box(Err::<(), _>(text())).expect("reads")).contains("secret"));
+        assert_eq!(crash(|| black_box(None::<()>).unwrap()), "called `Option::unwrap()` on a `None` value");
+        assert_eq!(crash(|| drop(black_box(vec![text()])[black_box(3)].clone())), "index out of bounds: the len is 1 but the index is 3");
     }
 
     #[test]

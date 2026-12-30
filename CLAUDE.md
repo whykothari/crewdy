@@ -52,6 +52,10 @@ One Cargo workspace and one web frontend. Dependencies point one way: app → se
   - `tasks`: what each bot works on, and what needs the person. `pages`: Markdown pages of the bots, with a revision for each save. A save with an old revision fails.
   - `skills`: saved instructions that `/name` puts in the prompt. It also reads `skills/<name>/SKILL.md` in the data folder.
   - `fetch`: gets a public web page for a tracker with `curl`, and refuses addresses on this computer or a private network. A tracker starts its bot only when the text of the page changes.
+  - `apps`: the connected apps and what each tool may do. A tool of a new app asks at each call. A tool that an app adds later stays hidden. `catalog` reads app sources in the Agent Plugins format. `connect` starts apps, and starts a local one only when the person approved its command and its code. `calls` checks and runs each call of a bot, and marks the result as data.
+  - `mcp`: the MCP client. `web` sends each request with `curl`, with every secret through standard input. `signin` is OAuth with PKCE. `secrets` keeps the tokens in the Keychain or the Secret Service, or in the temp data folder in test mode. `hash` is SHA-256.
+  - `setup`: finds the skills, memory files, and MCP servers of Claude Code and Codex. It never writes those files and never copies a key.
+  - `outside`: agents outside Crewdy that ask a bot over `POST /mcp` or `crewdy mcp`. Each has its own token, bots, and level. Its prompt has the authority of a bot, never of the person.
   - `mascot`: the letter and the color of a bot. The pictures are in `frontend/src/brand/mascot`.
   - `speech`: `Listener` (Silero VAD gate, then the sherpa-onnx keyword spotter, then streaming speech-to-text, then voice match) and `Engine::enroll`.
   - `bpe`: turns a typed name into the BPE tokens that the zipformer keyword model knows, so wake words need no training data.
@@ -60,7 +64,7 @@ One Cargo workspace and one web frontend. Dependencies point one way: app → se
   - `api`: `Crewdy::call(cmd, args)` runs every command that a frontend can call. The `Host` trait holds what differs between the app and test mode: events, clipboard, tray, sounds, speech. `deliver` puts a prompt in the bot's queue. `listen` is the microphone loop.
 - `crates/server` (`crewdy-server`): one WebSocket on 127.0.0.1. A new token at each start, checks of the Host and Origin headers, and `Events` to send events to every client. In test mode it also serves `frontend/src`.
 - `crates/app` (`crewdy`, the binary): the Tauri shell. It starts core and the server, then the window, the tray menu, the macOS menu, and the `listen` thread. It has no Tauri commands. `crewdy serve --test` runs core and the server with no window, a temp data folder (`CREWDY_DATA_DIR`), no sound, and the stub harness.
-- `frontend/src`: plain HTML, CSS, and JavaScript with no build step and no framework. Tauri serves it as `frontendDist`, with `withGlobalTauri` on. `bridge.js` connects to the server with the address and token in `window.__CREWDY__` (the app) or `#token=` (a browser). `app.js` calls the commands with `invoke` and redraws on the `changed` event. `work.js` has the Tasks and Pages screens. It loads before `app.js`, which has the rest.
+- `frontend/src`: plain HTML, CSS, and JavaScript with no build step and no framework. Tauri serves it as `frontendDist`, with `withGlobalTauri` on. `bridge.js` connects to the server with the address and token in `window.__CREWDY__` (the app) or `#token=` (a browser). `app.js` calls the commands with `invoke` and redraws on the `changed` event. `work.js` has the Tasks and Pages screens, and `apps.js` has Connect Apps, Outside agents, and Your setup. They load before `app.js`, which has the rest.
 - `frontend/tests`: Playwright tests. `run.mjs` runs them. `app.test.mjs` and `*.page.mjs` use the fake bridge in `mock.js` and `mock-*.js`, with the helpers in `page-kit.mjs`. `server.test.mjs` and `*.server.mjs` start `crewdy serve --test` for each test and use the real core, with the helpers in `server-kit.mjs`. To run one part, give its name: `node frontend/tests/run.mjs page webkit app`. Tauri does not serve this folder.
 
 A bot `id` never changes, so a rename keeps the chat and the avatar. A new install starts with no bots, and the UI shows a welcome page.
@@ -72,6 +76,7 @@ A bot `id` never changes, so a rename keeps the chat and the avatar. A new insta
 - Put logic in `crates/core`, with a unit test. Do not add Tauri, network, or UI code to core.
 - The server binds 127.0.0.1 only and needs the token. Do not bind another address. Remote access (issues 29 and 35) needs its own sign-in first.
 - Speech tests are for later. Tests use typed prompts.
+- A key or a token of an app never goes in a command line, an agent's config, the database, or a log.
 - Never start an agent with a flag that skips its approvals or its sandbox. Each adapter must send a sensitive action through `Listen::ask`.
 - In test mode the test agent runs `run <command>`, `tool <name> <json>`, `slow`, and `fail` prompts with no network.
 

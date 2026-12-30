@@ -136,6 +136,7 @@ fn read_app(root: &Path) -> Result<(CatalogApp, Vec<(String, Server)>)> {
         requirements: texts(&card["requirements"]),
         limitations: texts(&card["limitations"]),
         local: servers.iter().any(|(_, server)| server.is_local()),
+        places: servers.iter().map(|(_, server)| server.place()).collect(),
         problem: problems.join(". "),
         ..CatalogApp::default()
     };

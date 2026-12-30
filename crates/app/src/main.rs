@@ -153,6 +153,10 @@ impl Host for TestHost {
         Ok(())
     }
 
+    fn pick_folder(&self) -> Result<Option<String>> {
+        Err("Test mode has no folder window".into())
+    }
+
     fn set_launch_at_login(&self, on: bool) -> std::io::Result<()> {
         eprintln!("launch at login: {on}");
         Ok(())

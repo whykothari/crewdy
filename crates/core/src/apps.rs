@@ -5,7 +5,7 @@ use crate::db::Db;
 use crate::hash;
 use crate::mcp::Tool;
 use crate::redact::redact;
-use crate::{Result, data_dir, settings};
+use crate::{Result, calls, data_dir, settings};
 use crewdy_protocol::{App, AppTool};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -179,9 +179,12 @@ fn list_in(row: &Row, at: usize) -> rusqlite::Result<Vec<String>> {
 
 fn entry(row: &Row) -> rusqlite::Result<Entry> {
     let server: Server = serde_json::from_str(&row.get::<_, String>(6)?).unwrap_or_default();
+    let id: String = row.get(0)?;
+    let own = !server.is_local() || (server.root.is_empty() && server.cwd.is_empty());
     Ok(Entry {
         app: App {
-            id: row.get(0)?,
+            folder: if own { String::new() } else { server.folder(&id).display().to_string() },
+            id,
             name: row.get(1)?,
             description: row.get(2)?,
             icon: row.get(3)?,
@@ -219,6 +222,7 @@ pub fn list(db: &Db) -> Result<Vec<Entry>> {
                 class: row.get(3)?,
                 says_read: row.get(4)?,
                 off_for: list_in(row, 5)?,
+                always: calls::kind(&row.get::<_, String>(1)?).unwrap_or_default().into(),
             });
         }
     }

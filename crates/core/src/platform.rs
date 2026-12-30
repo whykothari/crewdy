@@ -250,6 +250,34 @@ pub fn open(url: &str) -> std::io::Result<()> {
     Command::new(program).arg(url).spawn().map(drop)
 }
 
+/// The page of the system settings where the person allows the microphone. Linux has none.
+pub const MICROPHONE_PAGE: Option<&str> =
+    if cfg!(target_os = "macos") { Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") } else { None };
+
+/// Shows the folder window of the system, and waits for the person. None when they cancel it.
+pub fn pick_folder() -> crate::Result<Option<String>> {
+    let output = if cfg!(target_os = "macos") {
+        let script = r#"POSIX path of (choose folder with prompt "Pick a folder for your bots")"#;
+        // Without `activate` the window can open behind Crewdy.
+        Command::new("/usr/bin/osascript").args(["-e", "activate", "-e", script]).output()?
+    } else {
+        let zenity = find_program("zenity").ok_or("Crewdy needs zenity to show folders. Install it, or type the folder.")?;
+        Command::new(zenity).args(["--file-selection", "--directory", "--title=Pick a folder for your bots"]).output()?
+    };
+    let error = String::from_utf8_lossy(&output.stderr);
+    picked(output.status.success(), &String::from_utf8_lossy(&output.stdout), &error)
+}
+
+fn picked(ok: bool, path: &str, error: &str) -> crate::Result<Option<String>> {
+    let path = path.trim_end_matches('\n');
+    // osascript ends with error -128 after Cancel, and zenity ends with no path. zenity can print warnings that do not count.
+    match (ok, path) {
+        (true, path) if !path.is_empty() => Ok(Some(if path == "/" { path } else { path.trim_end_matches('/') }.into())),
+        _ if cfg!(target_os = "macos") && !error.contains("(-128)") => Err(format!("The folder window did not open. {}", error.trim()).into()),
+        _ => Ok(None),
+    }
+}
+
 /// Starts Crewdy when the person logs in: a LaunchAgent on macOS, an autostart entry on Linux.
 pub fn set_launch_at_login(on: bool) -> std::io::Result<()> {
     let home = std::env::home_dir().ok_or_else(|| std::io::Error::other("no home folder"))?;
@@ -348,6 +376,14 @@ mod tests {
         assert_eq!(parse_voices(mac), ["Albert", "Eddy (English (UK))"]);
         let linux = "NAME                 LANGUAGE     VARIANT\nenglish              en           none\ngerman               de           none\n";
         assert_eq!(parse_voices(linux), ["english"]);
+    }
+
+    #[test]
+    fn a_picked_folder_has_no_slash_at_its_end_and_cancel_is_no_error() {
+        assert_eq!(picked(true, "/Users/sam/My notes/\n", "").unwrap().as_deref(), Some("/Users/sam/My notes"));
+        assert_eq!(picked(true, "/\n", "").unwrap().as_deref(), Some("/"));
+        assert_eq!(picked(false, "", "50:60: execution error: User canceled. (-128)").unwrap(), None);
+        assert_eq!(picked(false, "", "execution error: not allowed (-1743)").is_err(), cfg!(target_os = "macos"));
     }
 
     #[test]

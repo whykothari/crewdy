@@ -61,7 +61,7 @@ fn words(name: &str) -> Vec<String> {
 }
 
 /// The kind of an action that always asks, from the name of the tool.
-fn kind(tool: &str) -> Option<&'static str> {
+pub fn kind(tool: &str) -> Option<&'static str> {
     let words = words(tool);
     if words.first().is_some_and(|first| READS.contains(&first.as_str())) {
         return None;
@@ -108,7 +108,9 @@ impl Crewdy {
             return Err(format!("The person did not answer yet. Call {} again with the same input to wait longer.", ask.tool).into());
         };
         let allowed = matches!(choice, Choice::Once | Choice::Always);
-        if let Some(rule) = approval.rule.as_deref().filter(|_| choice == Choice::Always) {
+        // The person can remove the app while the bot waits, and a rule must not stay without its app.
+        let usable = || apps::usable(&self.db, &job.bot).is_ok_and(|all| all.iter().any(|usable| usable.name == ask.tool));
+        if let Some(rule) = approval.rule.as_deref().filter(|_| choice == Choice::Always && usable()) {
             approvals::set_rule(&self.db, &job.bot, rule, "allow")?;
         }
         self.decided(job, ask, if choice == Choice::NoAnswer { "no answer" } else { "you" }, allowed)
