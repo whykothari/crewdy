@@ -6,9 +6,11 @@ mod login;
 mod pipe;
 mod policy;
 mod proxy;
+mod teach;
 
 pub use login::{Logins, forget_login, saved_logins};
 pub use policy::{ACT, OPEN};
+pub use teach::steps_prompt;
 
 use crate::api::Crewdy;
 use crate::approvals::{self, Ask};
@@ -24,6 +26,7 @@ use login::Hidden;
 use pipe::Pipe;
 use policy::Element;
 use proxy::Proxy;
+use teach::Lesson;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -121,6 +124,8 @@ struct Seen {
     sites: HashSet<String>,
     /// The person has the control, so the bot waits.
     control: bool,
+    /// The steps of the person, while they teach a task.
+    lesson: Option<Lesson>,
     /// An address that the page wanted and that this bot may not open.
     blocked: Option<String>,
     /// What a page said in a window of the browser.
@@ -143,6 +148,7 @@ impl Seen {
             loading: false,
             sites: HashSet::new(),
             control: false,
+            lesson: None,
             blocked: None,
             said: Vec::new(),
             popup: None,
@@ -736,7 +742,10 @@ impl Crewdy {
         let Some(browser) = self.browsers.get(bot) else {
             return Ok(computer);
         };
-        (computer.open, computer.control) = (true, browser.seen().control);
+        {
+            let seen = browser.seen();
+            (computer.open, computer.control, computer.steps) = (true, seen.control, seen.lesson.as_ref().map(Lesson::lines));
+        }
         // A page that loads has no place for a moment.
         if let Ok(Some((_, url, title))) = browser.place() {
             (computer.url, computer.title) = (cut(&browser.hide(&url), URL_LIMIT), browser.hide(&title));
@@ -760,7 +769,7 @@ impl Crewdy {
         }
         {
             let mut seen = browser.seen();
-            (seen.control, seen.used) = (on, Instant::now());
+            (seen.control, seen.used, seen.lesson) = (on, Instant::now(), None);
             if let Some((address, ..)) = place {
                 seen.sites.insert(policy::site(&address.host).into());
             }
@@ -771,17 +780,20 @@ impl Crewdy {
         Ok(())
     }
 
-    /// Ends each control that the person forgot, then closes the browsers that nobody uses.
+    /// Ends each control that the person forgot, then closes the browsers that nobody uses. A page that hangs cannot hide
+    /// what the person typed, so its browser closes, and the next round does not wait for it again.
     pub(crate) fn rest_browsers(&'static self) {
         for bot in self.browsers.left_alone() {
             if let Err(error) = self.control_computer(&bot, false, "Crewdy") {
                 eprintln!("browser: {error}");
+                self.browsers.close(&bot);
+                self.changed();
             }
         }
         self.browsers.close_idle();
     }
 
-    /// One click, key, or move of the person. Nothing of it is saved.
+    /// One click, key, or move of the person. Crewdy keeps nothing of it, but for the steps of a task that they teach.
     pub(crate) fn steer_computer(&self, bot: &str, step: &Value) -> Result<()> {
         let browser = self.browsers.get(bot).ok_or("This browser is closed")?;
         if !browser.seen().control {
@@ -792,6 +804,7 @@ impl Crewdy {
         let text = |name: &str| step[name].as_str().unwrap_or_default().to_string();
         let whole = |name: &str| step[name].as_u64().unwrap_or(0);
         let (x, y) = (number("x").clamp(0.0, WIDTH.into()), number("y").clamp(0.0, HEIGHT.into()));
+        browser.watch(step);
         browser.start_step();
         match step["kind"].as_str().unwrap_or_default() {
             "go" => return browser.go(&Address::parse(text("url").trim())?, LOAD),

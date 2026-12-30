@@ -91,7 +91,7 @@ fn check_prompt(facts: &[Fact]) -> String {
 }
 
 impl Crewdy {
-    fn ask_for(&self, bot: &str, harness: &dyn Harness, prompt: &str) -> Result<String> {
+    pub(crate) fn ask_for(&self, bot: &str, harness: &dyn Harness, prompt: &str) -> Result<String> {
         let folder = bot_dir(bot).join("notes");
         // A deleted bot has no folder, and this must not bring it back.
         if !folder.exists() {

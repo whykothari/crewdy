@@ -4,7 +4,7 @@
 //! A brief is a routine that waits until the person is there. A tracker is a routine that reads a web page itself, and
 //! runs the bot only when the page changes.
 
-use crate::{Result, fetch, tasks};
+use crate::{Result, browser, fetch, tasks};
 use crate::api::Crewdy;
 use crate::db::Db;
 use crate::history;
@@ -24,7 +24,7 @@ const LATE: &str = "Late, because this computer was asleep or Crewdy was closed"
 const RUNS: usize = 50;
 pub const NAME_LIMIT: usize = 60;
 pub const TEXT_LIMIT: usize = 5_000;
-const COLUMNS: &str = "id, bot, name, instruction, schedule, is_on, next, last, kind, url, level, problem";
+const COLUMNS: &str = "id, bot, name, instruction, schedule, is_on, next, last, kind, url, level, problem, steps";
 pub const BRIEF: &str = "brief";
 pub const TRACKER: &str = "tracker";
 const KINDS: [&str; 3] = ["routine", BRIEF, TRACKER];
@@ -61,6 +61,7 @@ fn routine(row: &Row) -> rusqlite::Result<Routine> {
         url: row.get(9)?,
         level: row.get(10)?,
         problem: row.get(11)?,
+        steps: row.get(12)?,
     })
 }
 
@@ -81,6 +82,9 @@ pub fn check(db: &Db, wanted: &Routine) -> Result<u64> {
     }
     let schedule = Schedule::parse(&wanted.schedule)?;
     let next = schedule.next(db, now())?;
+    if wanted.steps.chars().count() > TEXT_LIMIT {
+        return Err(format!("Use at most {TEXT_LIMIT} characters for the steps").into());
+    }
     if kind == TRACKER {
         fetch::check(&wanted.url)?;
         if schedule.next(db, next)? < next + PAGE_SECONDS {
@@ -103,19 +107,20 @@ pub fn save(db: &Db, wanted: &Routine) -> Result<i64> {
     let next = check(db, wanted)?;
     let (name, instruction, kind, level) = (wanted.name.trim(), wanted.instruction.trim(), kind(wanted), level(wanted));
     let url = if kind == TRACKER { wanted.url.trim() } else { "" };
+    let steps = if kind == KINDS[0] { wanted.steps.trim() } else { "" };
     let conn = db.conn();
     if wanted.id == 0 {
         conn.execute(
-            "INSERT INTO routines (bot, name, instruction, schedule, is_on, next, last, kind, url, level) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
-            params![wanted.bot, name, instruction, wanted.schedule.trim(), wanted.on, next, kind, url, level],
+            "INSERT INTO routines (bot, name, instruction, schedule, is_on, next, last, kind, url, level, steps) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)",
+            params![wanted.bot, name, instruction, wanted.schedule.trim(), wanted.on, next, kind, url, level, steps],
         )?;
         return Ok(conn.last_insert_rowid());
     }
     let changed = conn.execute(
         // Another page or another question makes the last look at the page old.
         "UPDATE routines SET name = ?1, seen = CASE WHEN url = ?8 AND instruction = ?2 THEN seen ELSE '' END, instruction = ?2,
-         schedule = ?3, is_on = ?4, next = ?5, url = ?8, level = ?9, fails = 0, problem = '' WHERE id = ?6 AND bot = ?7 AND kind = ?10",
-        params![name, instruction, wanted.schedule.trim(), wanted.on, next, wanted.id, wanted.bot, url, level, kind],
+         schedule = ?3, is_on = ?4, next = ?5, url = ?8, level = ?9, steps = ?11, fails = 0, problem = '' WHERE id = ?6 AND bot = ?7 AND kind = ?10",
+        params![name, instruction, wanted.schedule.trim(), wanted.on, next, wanted.id, wanted.bot, url, level, kind, steps],
     )?;
     if changed == 0 { Err("This bot has no such routine".into()) } else { Ok(wanted.id) }
 }
@@ -166,6 +171,16 @@ pub fn runs(db: &Db, id: i64) -> Result<Vec<Run>> {
 pub fn of_turn(db: &Db, turn: i64) -> Result<Option<Routine>> {
     let id: Option<i64> = db.conn().query_row("SELECT routine FROM runs WHERE turn = ?", [turn], |row| row.get(0)).optional()?;
     id.map(|id| get(db, id)).transpose()
+}
+
+/// Whether no run of a taught routine ended well before this turn. The person checks that run.
+pub fn is_first(db: &Db, routine: &Routine, turn: i64) -> Result<bool> {
+    let ended: i64 = db.conn().query_row(
+        "SELECT COUNT(*) FROM runs JOIN turns ON turns.id = turn WHERE routine = ? AND turn != ? AND status = 'done'",
+        params![routine.id, turn],
+        |row| row.get(0),
+    )?;
+    Ok(!routine.steps.is_empty() && ended == 0)
 }
 
 /// Remembers that a turn is a run of a routine.
@@ -293,6 +308,10 @@ impl Crewdy {
                 let prompt = format!("{before}{BRIEF_PROMPT}\n\n{}{}", block("open_tasks", &work), routine.instruction);
                 self.queue_run(routine, &routine.name, prompt, note, old)
             }
+            _ if !routine.steps.is_empty() => {
+                let steps = browser::steps_prompt(&routine.steps, is_first(&self.db, routine, 0)?);
+                self.queue_run(routine, &routine.instruction, format!("{before}{steps}{}", routine.instruction), note, old)
+            }
             _ => self.queue_run(routine, &routine.instruction, format!("{before}{}", routine.instruction), note, old),
         }
     }
@@ -396,6 +415,26 @@ mod tests {
         assert!(save(&db, &Routine { name: " ".into(), ..daily("b1") }).is_err());
         delete_of(&db, "b1").unwrap();
         assert!(list(&db, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_taught_routine_asks_for_a_check_until_one_run_ends_well() {
+        let db = Db::in_memory();
+        let id = save(&db, &Routine { steps: " Open https://a.example ".into(), ..daily("b1") }).unwrap();
+        let routine = get(&db, id).unwrap();
+        assert_eq!(routine.steps, "Open https://a.example");
+        let run = |status: &str| {
+            let turn = history::add(&db, "b1", "b1", "routine:1", "x", status).unwrap();
+            add_run(&db, id, turn, "").unwrap();
+            is_first(&db, &routine, turn).unwrap()
+        };
+        assert!(run("failed") && run("done") && !run("done"));
+        let plain = get(&db, save(&db, &daily("b1")).unwrap()).unwrap();
+        assert!(!is_first(&db, &plain, 0).unwrap());
+        // Only a routine follows steps.
+        let brief = save(&db, &Routine { kind: BRIEF.into(), steps: "x".into(), ..daily("b1") }).unwrap();
+        assert_eq!(get(&db, brief).unwrap().steps, "");
+        assert!(save(&db, &Routine { steps: "x".repeat(TEXT_LIMIT + 1), ..daily("b1") }).is_err());
     }
 
     #[test]
