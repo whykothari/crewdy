@@ -1,0 +1,29 @@
+/* The browser of a bot in the details, the sheet to use it, and the box for a sign-in. */
+.computer { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px 12px; }
+.computer-picture { width: 100%; aspect-ratio: 16 / 10; margin-bottom: 6px; border: 1px solid var(--line); border-radius: var(--r-sm); background: #ffffff; object-fit: cover; }
+.computer-title { font-weight: 500; overflow-wrap: anywhere; }
+.computer .buttons { flex-wrap: wrap; margin-top: 10px; }
+.saved-logins .row .one-line { flex: 1; min-width: 0; }
+
+.computer-sheet { width: min(980px, calc(100vw - 48px), calc((100vh - 250px) * 1.6 + 44px)); padding: 16px 18px; }
+.computer-bar { display: flex; align-items: center; gap: 8px; margin: 8px 0 10px; }
+.computer-bar input { flex: 1; min-width: 0; padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg); color: var(--text); font: 13px var(--font); user-select: text; -webkit-user-select: text; }
+.computer-page { overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-sm); background: #ffffff; }
+.computer-page img { display: block; width: 100%; aspect-ratio: 16 / 10; }
+.computer-page:focus { outline: 3px solid var(--focus); outline-offset: 0; }
+.computer-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 12px; }
+.computer-foot .push { flex: none; }
+
+.login-bar svg { width: 17px; height: 17px; flex: none; fill: none; stroke: var(--wait); stroke-width: var(--stroke); stroke-linecap: round; stroke-linejoin: round; }
+.login-site { margin: 0 0 10px; padding: 8px 10px; border-radius: var(--r-sm); background: var(--hover); font: 13px/18px ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.login-page { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 10px; margin: 0 0 10px; font-size: 12px; }
+.login-page dt { color: var(--muted); }
+.login-page dd { margin: 0; overflow-wrap: anywhere; }
+.login-sheet:focus { outline: none; }
+.login-sheet .push.wide { margin-top: 12px; }
+.login-or { margin-top: 12px; text-align: center; font-size: 12px; }
+.login-sheet .field input { padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg); color: var(--text); font: 13px var(--font); user-select: text; -webkit-user-select: text; }
+.login-save { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.login-save input { margin: 0; accent-color: var(--accent); }
+.login-note { margin-top: 12px; font-size: 12px; }
+.login-hand { margin-right: auto; }

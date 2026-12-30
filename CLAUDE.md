@@ -57,6 +57,7 @@ One Cargo workspace and one web frontend. Dependencies point one way: app → se
   - `setup`: finds the skills, memory files, and MCP servers of Claude Code and Codex. It never writes those files and never copies a key.
   - `outside`: agents outside Crewdy that ask a bot over `POST /mcp` or `crewdy mcp`. Each has its own token, bots, and level. Its prompt has the authority of a bot, never of the person.
   - `sandbox`: the preset, sites, and folders for the commands of a bot. It writes the limits for the own sandbox of Claude Code and of Codex. Antigravity has a sandbox with no settings, so there each unknown command asks.
+  - `browser`: the browser of each bot, with a profile of its own in `bots/<id>/browser`. At most 3 run at one time. `pipe` talks to Chrome, `proxy` checks each address before it connects, `policy` decides which action asks, and `page.js` reads the page in a world of its own. `login` puts what the person typed on the page and on no other site. A bot never gets a password, a code, or a card number.
   - `talk`: when a bot listens for an answer with no name, and when the person cuts in. It has only the decisions, and `api::listen` runs them.
   - `checks`: the Setup Checklist and the usage of each plan, with only the numbers that a provider gives.
   - `import`: bots from another app. Known formats go through code. Other text goes to an agent with every tool refused, and code keeps only facts that are in the text word for word.

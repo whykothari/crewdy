@@ -4,6 +4,7 @@
 
 use crate::approvals::{self, Approvals};
 use crate::apps;
+use crate::browser::{Browsers, Logins};
 use crate::calls::Calls;
 use crate::connect::Connections;
 use crate::db::Db;
@@ -17,7 +18,7 @@ use crate::harness::Stop;
 use crate::memory::{self, New};
 use crate::outside::{self, Limits};
 use crate::{
-    Result, audit, avatars_dir, bot_dir, bugs, catalog, chats, data_dir, harness, history, mascot, models_dir, only_mine, pages, profile,
+    Result, audit, avatars_dir, bot_dir, browser, bugs, catalog, chats, data_dir, harness, history, mascot, models_dir, only_mine, pages, profile,
     routines, sandbox, settings, setup, skills, state_path, tasks,
 };
 use crewdy_protocol::{
@@ -114,6 +115,10 @@ pub trait Host: Send + Sync {
     fn set_launch_at_login(&self, on: bool) -> std::io::Result<()> {
         platform::set_launch_at_login(on)
     }
+    /// Whether a bot's browser can open pages of this computer. Only the test server says yes, for the pages of the tests.
+    fn opens_local_pages(&self) -> bool {
+        false
+    }
 }
 
 pub struct Crewdy {
@@ -125,6 +130,8 @@ pub struct Crewdy {
     pub(crate) connections: Connections,
     pub(crate) calls: Calls,
     pub(crate) limits: Limits,
+    pub(crate) browsers: Browsers,
+    pub(crate) logins: Logins,
     /// Ends the quiet work, such as finding new memories, when Crewdy quits.
     pub(crate) quiet: Stop,
     /// The agents as the last check found them.
@@ -291,6 +298,8 @@ impl Crewdy {
             connections: Connections::default(),
             calls: Calls::default(),
             limits: Limits::default(),
+            browsers: Browsers::default(),
+            logins: Logins::default(),
             quiet: Stop::default(),
             harnesses: Mutex::new(harness::unchecked()),
             files: Mutex::default(),
@@ -630,6 +639,13 @@ impl Crewdy {
             }
             "test_sandbox" => Ok(serde_json::to_value(self.test_sandbox(&arg::<String>(args, "bot")?)?)?),
             "reset_computer" => self.reset_computer(&arg::<String>(args, "bot")?).and_then(|()| done()),
+            "computer" => Ok(serde_json::to_value(self.computer(&arg::<String>(args, "bot")?, arg(args, "picture")?)?)?),
+            "control_computer" => self.control_computer(&arg::<String>(args, "bot")?, arg(args, "on")?, "you").and_then(|()| done()),
+            "steer_computer" => self.steer_computer(&arg::<String>(args, "bot")?, &args["step"]).and_then(|()| done()),
+            "reset_browser" => self.reset_browser(&arg::<String>(args, "bot")?).and_then(|()| done()),
+            "answer_login" => self.answer_login(args).and_then(|()| done()),
+            "list_logins" => Ok(json!(browser::saved_logins()?)),
+            "forget_login" => browser::forget_login(&arg::<String>(args, "site")?).and_then(|()| done()),
             "usage" => Ok(serde_json::to_value(self.usage())?),
             "run_checks" => Ok(serde_json::to_value(self.run_checks()?)?),
             "preview_import" => {
@@ -707,7 +723,11 @@ impl Crewdy {
         let (page, approvals) = (self.shown_page(&state), self.approvals.list());
         // The bot and the chat of each thing that waits for the person.
         let mut needs = tasks::needs(&self.db).unwrap_or_default();
-        needs.extend(approvals.iter().map(|approval| (approval.bot.clone(), approval.chat.clone())));
+        // The bot and the chat of each action or sign-in that a turn waits for.
+        let logins = self.logins.list();
+        let asks: Vec<(String, String)> = approvals.iter().map(|approval| (approval.bot.clone(), approval.chat.clone()))
+            .chain(logins.iter().map(|login| (login.bot.clone(), login.chat.clone()))).collect();
+        needs.extend(asks.iter().cloned());
         // The page asks for the view after each change, so the menu bar stays current with it.
         self.host.view_read(&state, needs.len());
         let history = self.shown_history(&page).unwrap_or_else(|error| {
@@ -721,7 +741,7 @@ impl Crewdy {
                 .map(|bot| {
                     let mut view = bot_view(&state, bot);
                     view.needs = needs.iter().filter(|(bot, _)| *bot == view.id).count();
-                    let asks = approvals.iter().filter(|approval| approval.bot == view.id).count();
+                    let asks = asks.iter().filter(|(bot, _)| *bot == view.id).count();
                     let last = history.get(&view.id).and_then(|turns| turns.last());
                     view.state = bot_state(self.queue.is_working(&view.id), asks, last);
                     view
@@ -731,7 +751,7 @@ impl Crewdy {
                 .unwrap_or_default()
                 .into_iter()
                 .map(|chat| {
-                    let asks = approvals.iter().filter(|approval| approval.chat == chat.id).count();
+                    let asks = asks.iter().filter(|(_, id)| *id == chat.id).count();
                     let last = history.get(&chat.id).and_then(|turns| turns.last());
                     Chat {
                         needs: needs.iter().filter(|(_, id)| *id == chat.id).count(),
@@ -755,6 +775,7 @@ impl Crewdy {
             crashed: bugs::crashed(),
             needs: needs.len(),
             approvals,
+            logins,
             proposals: memory::list(&self.db, None).unwrap_or_default().into_iter().filter(|memory| !memory.confirmed).collect(),
         }
     }
@@ -974,6 +995,7 @@ impl Crewdy {
             let _ = std::fs::remove_file(avatar);
         }
         self.end_work(bot, "You deleted this bot");
+        self.browsers.close(bot);
         history::remove(&self.db, bot)?;
         for (empty, name) in chats::leave(&self.db, bot)? {
             history::remove(&self.db, &empty)?;

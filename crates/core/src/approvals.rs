@@ -7,7 +7,7 @@ use crate::db::Db;
 use crate::harness::Stop;
 use crate::redact::redact;
 use crate::sandbox::Walls;
-use crate::{outgoing, shell};
+use crate::{browser, outgoing, shell};
 use crate::state::now;
 use crewdy_protocol::{Approval, Rule};
 use rusqlite::params;
@@ -25,6 +25,8 @@ pub const SHELL: &str = "Shell";
 pub const EDIT: &str = "Edit files";
 const FETCH: &str = "WebFetch";
 const READ: &str = "Read";
+/// The tools that open a web address. A rule for one holds a site.
+const OPENS: [&str; 2] = [FETCH, browser::OPEN];
 /// The longest action that a rule can hold.
 const RULE_LIMIT: usize = 500;
 
@@ -87,14 +89,15 @@ fn site(input: &str) -> Option<&str> {
 }
 
 /// The rule that "Always allow" makes. It covers exactly this action, or one web site, so it cannot cover a worse one.
-/// None when no rule can hold the action: a file change shows other text each time, and a masked key must not be saved.
+/// None when no rule can hold the action: a file change shows other text each time, a page can change behind a button, and
+/// a masked key must not be saved.
 fn rule_name(ask: &Ask) -> Option<String> {
     let input = ask.input.trim();
     // The gateway asks each time, so a rule for its tools would do nothing.
-    if ask.own || ask.tool == EDIT || input.is_empty() || input.len() > RULE_LIMIT || redact(input) != input {
+    if ask.own || [EDIT, browser::ACT].contains(&ask.tool.as_str()) || input.is_empty() || input.len() > RULE_LIMIT || redact(input) != input {
         return None;
     }
-    let what = if ask.tool == FETCH { site(input)? } else { input };
+    let what = if OPENS.contains(&ask.tool.as_str()) { site(input)? } else { input };
     // A yes to a line in the sandbox is no yes to the same line outside it.
     let place = if ask.flagged && !ask.reviewed { OUTSIDE } else { "" };
     Some(format!("{}{place}: {what}", ask.tool))
@@ -115,7 +118,7 @@ fn holds(rule: &str, ask: &Ask) -> bool {
     input == start
         || match ask.tool.as_str() {
             SHELL => shell::runs(input, start),
-            FETCH => site(input) == Some(start),
+            tool if OPENS.contains(&tool) => site(input) == Some(start),
             _ => false,
         }
 }
@@ -148,19 +151,17 @@ fn title(ask: &Ask) -> String {
 /// Decides about an action of a bot that works in `folder`. `data` is Crewdy's own folder, and `walls` says what else
 /// the bot can reach.
 pub fn judge(db: &Db, bot: &str, ask: &Ask, data: &Path, folder: &Path, walls: &Walls) -> Result<Verdict> {
-    let rules = rules(db, Some(bot))?;
-    let held = |level: &str| rules.iter().any(|rule| rule.level == level && holds(&rule.tool, ask));
-    if held("never") {
+    let level = level(db, bot, ask)?;
+    if level == Some("never") {
         return Ok(Verdict::Refuse);
     }
     if let Some(kind) = sensitive(ask, data, folder) {
         return Ok(Verdict::Ask(Some(kind)));
     }
-    if held("ask") {
-        return Ok(Verdict::Ask(None));
-    }
-    if rule_name(ask).is_some_and(|name| rules.iter().any(|rule| rule.level == "allow" && rule.tool == name)) {
-        return Ok(Verdict::Allow);
+    match level {
+        Some("ask") => return Ok(Verdict::Ask(None)),
+        Some(_) => return Ok(Verdict::Allow),
+        None => {}
     }
     // With no review behind it, a command runs only when Crewdy knows that it is harmless.
     let unknown = ask.tool == SHELL && !ask.reviewed && !shell::is_plain(&ask.input, folder);
@@ -168,6 +169,16 @@ pub fn judge(db: &Db, bot: &str, ask: &Ask, data: &Path, folder: &Path, walls: &
     // The sandbox of an agent holds only its commands, so the page reader of an agent needs its own check.
     let far = ask.tool == FETCH && !site(&ask.input).is_some_and(|site| walls.reaches(site));
     Ok(if ask.flagged || unknown || outside || far { Verdict::Ask(None) } else { Verdict::Pass })
+}
+
+/// What the rules of the person say about an action: "never", "ask", "allow", or nothing. The strictest one wins.
+pub fn level(db: &Db, bot: &str, ask: &Ask) -> Result<Option<&'static str>> {
+    let rules = rules(db, Some(bot))?;
+    let held = |level: &str| rules.iter().any(|rule| rule.level == level && holds(&rule.tool, ask));
+    if let Some(level) = ["never", "ask"].into_iter().find(|level| held(level)) {
+        return Ok(Some(level));
+    }
+    Ok(rule_name(ask).is_some_and(|name| rules.iter().any(|rule| rule.level == "allow" && rule.tool == name)).then_some("allow"))
 }
 
 pub fn set_rule(db: &Db, bot: &str, tool: &str, level: &str) -> Result<()> {
@@ -368,7 +379,8 @@ mod tests {
         let name = |tool: &str, input: &str| rule_name(&Ask { tool: tool.into(), input: input.into(), reviewed: true, ..Ask::default() });
         assert_eq!(name(SHELL, "bash build.sh").unwrap(), "Shell: bash build.sh");
         assert_eq!(name(FETCH, "https://docs.rs/serde?q=1\nprompt: x").unwrap(), "WebFetch: docs.rs");
-        assert_eq!(name(EDIT, "a.md"), None);
+        assert_eq!(name(browser::OPEN, "https://docs.rs/serde?q=1").unwrap(), "browser_open: docs.rs");
+        assert_eq!((name(EDIT, "a.md"), name(browser::ACT, "Click: \"Next\"")), (None, None));
         assert_eq!(name(SHELL, ""), None);
         assert_eq!(name(SHELL, &format!("curl -H 'Authorization: Bearer {}'", "x1".repeat(15))), None);
     }

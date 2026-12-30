@@ -164,6 +164,10 @@ impl Host for TestHost {
         eprintln!("launch at login: {on}");
         Ok(())
     }
+
+    fn opens_local_pages(&self) -> bool {
+        true
+    }
 }
 
 /// Teaches a wake word from the command line: `crewdy add <name>`.

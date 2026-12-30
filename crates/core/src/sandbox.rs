@@ -366,7 +366,7 @@ impl Crewdy {
             .collect())
     }
 
-    /// Deletes the files that a bot made. The chat stays, and the agent starts a new session with it.
+    /// Deletes the files that a bot made, and its browser with the sign-ins there. The chat stays, and the agent starts a new session with it.
     pub(crate) fn reset_computer(&self, bot: &str) -> Result<()> {
         State::load(&state_path())?.bot(bot).ok_or("This bot is not in your crew")?;
         self.end_work(bot, "You reset the computer of this bot");
@@ -374,6 +374,7 @@ impl Crewdy {
         if files.exists() {
             std::fs::remove_dir_all(files)?;
         }
+        self.reset_browser(bot)?;
         history::forget_sessions(&self.db, Some(bot))?;
         self.changed();
         Ok(())

@@ -75,7 +75,8 @@ export async function test(name, body) {
   } finally {
     await context.close();
     server.child.kill();
-    rmSync(server.data, { recursive: true, force: true });
+    // The browser of a bot ends just after the server, and writes until then.
+    rmSync(server.data, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 
@@ -133,7 +134,8 @@ export async function until(read, passes) {
   for (let tries = 0; ; tries += 1) {
     const value = await read();
     if (passes(value)) return value;
-    if (tries === 100) throw new Error(`still ${JSON.stringify(value).slice(0, 300)}`);
+    // A browser of a bot can need some seconds to start on a computer that is busy.
+    if (tries === 400) throw new Error(`still ${JSON.stringify(value).slice(0, 300)}`);
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
