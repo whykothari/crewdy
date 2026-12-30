@@ -82,7 +82,14 @@ const appsSheet = {
   view: "home", id: "", card: null, bot: "", back: [], query: "", tag: "", tags: false, all: [], drafts: {}, busy: new Set(), waits: "", problem: "", key: false, setupOff: false,
 };
 
-const loadApps = () => loadList("list_apps", "", {}).then(renderApps);
+let newestApps = null;
+// Every change in the core starts a read too, and loadList drops an older one. So this waits until the newest one is there.
+async function loadApps() {
+  newestApps = loadList("list_apps", "", {});
+  let read;
+  do { read = newestApps; await read; } while (read !== newestApps);
+  renderApps();
+}
 const showsApps = () => appsSheet.dialog.open || (settingsSheet.dialog.open && ["Apps", "Your setup"].includes(settingsSheet.section));
 // To list the apps, the core reads the files of each app source. A bot at work gives many events, so one read serves them all.
 const APPS_WAIT_MS = 2000;
@@ -137,11 +144,11 @@ function drawApps(change) {
 
 const placeOfApps = () => ({ view: appsSheet.view, id: appsSheet.id, card: appsSheet.card, bot: appsSheet.bot });
 const goApps = (name, change = {}) => { appsSheet.back.push(placeOfApps()); drawApps({ view: name, ...change }); };
-const backApps = () => (appsSheet.back.length ? drawApps(appsSheet.back.pop()) : appsSheet.dialog.close());
+const backApps = () => (appsSheet.back.length ? drawApps(appsSheet.back.pop()) : closeApps());
 
 async function openApps(name = "home", change = {}) {
   if (!appsSheet.dialog.open) {
-    Object.assign(appsSheet, { back: [], query: "", tag: "", tags: false, all: [], bot: "" });
+    Object.assign(appsSheet, { back: [], query: "", tag: "", tags: false, all: [], bot: "", opener: document.activeElement?.dataset.key ?? "" });
     appsSheet.dialog.showModal();
   }
   drawApps({ view: name, ...change });
@@ -161,11 +168,18 @@ async function showApp(id, bot = "") {
 appsSheet.dialog.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || event.isComposing) return;
   event.preventDefault();
-  backApps();
+  if (appsSheet.dialog.open) backApps();
 });
-document.getElementById("apps-close").addEventListener("click", () => appsSheet.dialog.close());
-// The redraw of Settings below waits while this window is open.
-appsSheet.dialog.addEventListener("close", () => { appsSheet.drafts = {}; renderApps(); });
+document.getElementById("apps-close").addEventListener("click", () => closeApps());
+// The page below can have a new copy of the button that opened this window, so the browser cannot give the focus back.
+function closeApps() {
+  appsSheet.dialog.close();
+  appsSheet.drafts = {};
+  const { activeElement: at, body } = document;
+  if (at !== body && !appsSheet.dialog.contains(at)) return;
+  const below = settingsSheet.dialog.open ? settingsSheet.dialog : body;
+  (below.querySelector(`[data-key="${CSS.escape(appsSheet.opener)}"]`) ?? below.querySelector("#settings-nav [aria-selected=true]"))?.focus();
+}
 
 // Runs one command. The same button does nothing until the answer comes. Returns undefined after an error.
 async function runApps(key, command, args) {
@@ -199,11 +213,12 @@ async function connectWith(command, args, key = "connect") {
 }
 
 // A button that says that it works. It keeps the keyboard focus, so it is not disabled.
+// With no run, it submits its form. Enter in a form with two or more fields needs such a button.
 function busyButton(key, label, busyLabel, run, tone = "") {
   const busy = appsSheet.busy.has(key);
-  const button = element("button", { type: "button", className: `push ${tone}${busy ? " is-busy" : ""}`, ariaDisabled: String(busy), dataset: { key } },
+  const button = element("button", { type: run ? "button" : "submit", className: `push ${tone}${busy ? " is-busy" : ""}`, ariaDisabled: String(busy), dataset: { key } },
     busy ? element("span", { className: "app-spin", ariaHidden: "true" }) : "", busy ? busyLabel : label);
-  button.addEventListener("click", () => { if (!appsSheet.busy.has(key)) run(); });
+  button.addEventListener("click", (event) => { if (appsSheet.busy.has(key)) event.preventDefault(); else run?.(); });
   return button;
 }
 
@@ -328,7 +343,7 @@ function startParts(more) {
 }
 
 function openYourSetup() {
-  appsSheet.dialog.close();
+  closeApps();
   openSettings("Your setup");
 }
 
@@ -426,7 +441,7 @@ function keyForm(app, names, label) {
   const form = element("form", { className: "app-keys", noValidate: true }, ...names.map((name) => element("label", { className: "field" }, element("span", {}, name),
     draftBox(`key-${name}`, { type: "password", placeholder: app.saved.includes(name) ? "Saved. A new value replaces it." : "" }))),
     element("p", { className: "muted" }, "Crewdy keeps it in the secret store of this computer. No bot sees it, and Crewdy never shows it again."),
-    element("div", { className: "buttons" }, busyButton("connect", label, "Connecting…", () => form.requestSubmit())));
+    element("div", { className: "buttons" }, busyButton("connect", label, "Connecting…")));
   form.addEventListener("submit", (event) => { event.preventDefault(); if (!appsSheet.busy.has("connect")) save(); });
   return form;
 }
@@ -581,7 +596,7 @@ function placeHint(place) {
 
 function appsForm(key, label, busyLabel, fields, submit) {
   const form = element("form", { className: "app-form", noValidate: true }, ...fields,
-    element("div", { className: "buttons" }, appsButton("Cancel", backApps), busyButton(key, label, busyLabel, () => form.requestSubmit(), "default")));
+    element("div", { className: "buttons" }, appsButton("Cancel", backApps), busyButton(key, label, busyLabel, null, "default")));
   form.addEventListener("submit", (event) => { event.preventDefault(); if (!appsSheet.busy.has(key)) submit(); });
   return form;
 }
@@ -650,7 +665,8 @@ const paneDrawn = { section: "", signature: "" };
 // Draws an open pane again only when its data changed, so an open list keeps its place.
 function renderAppPanes() {
   const { section, dialog } = settingsSheet;
-  if (!dialog.open || !APPS_PANES[section] || !view) return;
+  // A skill of an app has a link to the app.
+  if (!dialog.open || !(APPS_PANES[section] || section === "Skills") || !view) return;
   const signature = JSON.stringify([["list_apps", "list_outside_agents", "scan_existing_setup"].map((command) => lists.get(listName(command, ""))?.json), [...appsSheet.busy], view.bots.map((bot) => [bot.id, bot.name, bot.avatar])]);
   if (paneDrawn.section === section && paneDrawn.signature === signature) return;
   Object.assign(paneDrawn, { section, signature });
@@ -795,6 +811,8 @@ function secretParts() {
 
 async function closeOutside() {
   if (outsideSheet.made && !outsideSheet.copied && !await confirmSheet("Close with no copy?", "Crewdy cannot show the secret again. You can remove this agent and add it again.", "Close")) return;
+  outsideSheet.made = null;
+  outsideSheet.body.replaceChildren();
   outsideSheet.dialog.close();
 }
 
@@ -818,8 +836,6 @@ document.getElementById("outside-form").addEventListener("submit", async (event)
   outsideSheet.body.querySelector("h2").focus();
 });
 outsideSheet.dialog.addEventListener("keydown", (event) => { if (event.key === "Escape" && !event.isComposing) { event.preventDefault(); closeOutside(); } });
-// The secret leaves the page with the sheet.
-outsideSheet.dialog.addEventListener("close", () => { outsideSheet.made = null; outsideSheet.body.replaceChildren(); });
 
 // Your setup: what the person has already in Claude Code and Codex.
 const SETUP_KINDS = [

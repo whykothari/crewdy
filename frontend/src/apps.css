@@ -2,9 +2,9 @@
 .sheet.apps { width: min(860px, calc(100vw - 48px)); height: calc(100vh - var(--topbar) - 24px); padding: 26px 32px 14px; }
 .sheet.apps[open] { display: flex; flex-direction: column; }
 .apps > .close { position: absolute; top: 12px; right: 12px; z-index: 1; }
-.apps-body { display: flex; flex: 1; flex-direction: column; gap: 10px; }
+.apps-body { display: flex; flex: 1 0 auto; flex-direction: column; gap: 10px; }
 .apps-body > *, .app-start > * { flex: none; }
-.apps > .status-line { position: sticky; bottom: -14px; margin: 10px -32px -14px; padding: 8px 32px 10px; background: var(--card); }
+.apps > .status-line { position: sticky; bottom: -14px; flex: none; margin: 10px -32px -14px; padding: 8px 32px 10px; background: var(--card); }
 .apps > .status-line:empty { visibility: hidden; }
 .apps h2 { outline: none; }
 .apps h3, .outside h3 { margin: 0; font-size: 13px; font-weight: 600; }
