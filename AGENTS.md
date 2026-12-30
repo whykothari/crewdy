@@ -61,13 +61,13 @@ One Cargo workspace and one web frontend. Dependencies point one way: app → se
 - `crates/server` (`crewdy-server`): one WebSocket on 127.0.0.1. A new token at each start, checks of the Host and Origin headers, and `Events` to send events to every client. In test mode it also serves `frontend/src`.
 - `crates/app` (`crewdy`, the binary): the Tauri shell. It starts core and the server, then the window, the tray menu, the macOS menu, and the `listen` thread. It has no Tauri commands. `crewdy serve --test` runs core and the server with no window, a temp data folder (`CREWDY_DATA_DIR`), no sound, and the stub harness.
 - `frontend/src`: plain HTML, CSS, and JavaScript with no build step and no framework. Tauri serves it as `frontendDist`, with `withGlobalTauri` on. `bridge.js` connects to the server with the address and token in `window.__CREWDY__` (the app) or `#token=` (a browser). `app.js` calls the commands with `invoke` and redraws on the `changed` event. `work.js` has the Tasks and Pages screens. It loads before `app.js`, which has the rest.
-- `frontend/tests`: Playwright tests. `app.test.mjs` uses the fake bridge in `mock.js`. `server.test.mjs` starts `crewdy serve --test` for each test and uses the real core. Tauri does not serve this folder.
+- `frontend/tests`: Playwright tests. `run.mjs` runs them. `app.test.mjs` and `*.page.mjs` use the fake bridge in `mock.js` and `mock-*.js`, with the helpers in `page-kit.mjs`. `server.test.mjs` and `*.server.mjs` start `crewdy serve --test` for each test and use the real core, with the helpers in `server-kit.mjs`. To run one part, give its name: `node frontend/tests/run.mjs page webkit app`. Tauri does not serve this folder.
 
 A bot `id` never changes, so a rename keeps the chat and the avatar. A new install starts with no bots, and the UI shows a welcome page.
 
 ## Rules
 
-- A new command goes in `Crewdy::call` in `crates/core/src/api.rs`, and its types in `crates/protocol` when the frontend reads them. The frontend can call nothing else. Add a test in `frontend/tests/server.test.mjs` when a person can see the command work.
+- A new command goes in `Crewdy::call` in `crates/core/src/api.rs`, and its types in `crates/protocol` when the frontend reads them. The frontend can call nothing else. Add a test in `frontend/tests/server.test.mjs`, or in the `*.server.mjs` file of its part, when a person can see the command work.
 - The CSP in `crates/app/tauri.conf.json` and the server's page policy block inline scripts and inline styles, so keep all code in the `.js` and `.css` files.
 - Put logic in `crates/core`, with a unit test. Do not add Tauri, network, or UI code to core.
 - The server binds 127.0.0.1 only and needs the token. Do not bind another address. Remote access (issues 29 and 35) needs its own sign-in first.
