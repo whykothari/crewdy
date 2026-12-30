@@ -26,8 +26,6 @@ use std::path::Path;
 pub const DEFAULT: &str = stub::Stub::ID;
 
 pub const READY: &str = "ready";
-/// The status before the first check.
-pub const UNKNOWN: &str = "unknown";
 pub const MISSING: &str = "missing";
 pub const SIGNED_OUT: &str = "signed_out";
 pub const UNKNOWN: &str = "unknown";

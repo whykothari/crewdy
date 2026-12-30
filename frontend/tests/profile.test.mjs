@@ -1,7 +1,7 @@
 // Profiles the Crewdy page with the Chrome DevTools Protocol, and checks speed and memory budgets.
 // Run: ./scripts/test-ui.sh. Set SHOTS to a folder to keep the trace and CPU profile for the DevTools Performance panel.
 import { createRequire } from "node:module";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import path from "node:path";
 import assert from "node:assert/strict";
@@ -13,7 +13,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
 const pageUrl = pathToFileURL(path.join(root, "frontend/src/index.html")).href;
 const appJs = pathToFileURL(path.join(root, "frontend/src/app.js")).href;
-const mock = readFileSync(path.join(here, "mock.js"), "utf8");
+// The same fakes as in page-kit.mjs.
+const mock = ["mock.js", ...readdirSync(here).filter((name) => /^mock-.+\.js$/.test(name)).sort()]
+  .map((name) => readFileSync(path.join(here, name), "utf8")).join("\n");
 const out = process.env.SHOTS;
 // A 4 times slower CPU stands in for an older laptop.
 const SLOW_CPU = 4;
