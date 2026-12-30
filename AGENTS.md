@@ -47,6 +47,11 @@ One Cargo workspace and one web frontend. Dependencies point one way: app → se
   - `gateway`: the tools that Crewdy gives to every agent, over MCP at `POST /mcp`. Each turn gets its own token, which ends with the turn. The gateway checks each call itself. A tool that makes or resumes scheduled work, or that deletes, calls `ask_first`, because text that a bot read can be behind the call. A call must return in under 50 seconds, because Claude Code gives up after 60.
   - `memory`: what the bots know about the person. "Remember…" from the person saves a fact with the person's own words at once. Each other fact of a bot is a proposal, and the person says yes to it in the chat. `learn` finds facts in new messages in the background. It saves with no yes, after code checks that each quote is real and a second model call agrees.
   - `routines`: the scheduled work of a bot, its runs, and the thread that starts it. `schedule` reads the cron text.
+  - `chats`: groups and channels. A chat ID is a bot ID, or the ID of a group or a channel. The first bot leads. `delegate` lets a bot ask another one in the same chat, with limits on depth and count.
+  - `outgoing`: finds private details in a message before a bot sends it, for the approval card.
+  - `tasks`: what each bot works on, and what needs the person. `pages`: Markdown pages of the bots, with a revision for each save. A save with an old revision fails.
+  - `skills`: saved instructions that `/name` puts in the prompt. It also reads `skills/<name>/SKILL.md` in the data folder.
+  - `fetch`: gets a public web page for a tracker with `curl`, and refuses addresses on this computer or a private network. A tracker starts its bot only when the text of the page changes.
   - `mascot`: the letter and the color of a bot. The pictures are in `frontend/src/brand/mascot`.
   - `speech`: `Listener` (Silero VAD gate, then the sherpa-onnx keyword spotter, then streaming speech-to-text, then voice match) and `Engine::enroll`.
   - `bpe`: turns a typed name into the BPE tokens that the zipformer keyword model knows, so wake words need no training data.
@@ -55,7 +60,7 @@ One Cargo workspace and one web frontend. Dependencies point one way: app → se
   - `api`: `Crewdy::call(cmd, args)` runs every command that a frontend can call. The `Host` trait holds what differs between the app and test mode: events, clipboard, tray, sounds, speech. `deliver` puts a prompt in the bot's queue. `listen` is the microphone loop.
 - `crates/server` (`crewdy-server`): one WebSocket on 127.0.0.1. A new token at each start, checks of the Host and Origin headers, and `Events` to send events to every client. In test mode it also serves `frontend/src`.
 - `crates/app` (`crewdy`, the binary): the Tauri shell. It starts core and the server, then the window, the tray menu, the macOS menu, and the `listen` thread. It has no Tauri commands. `crewdy serve --test` runs core and the server with no window, a temp data folder (`CREWDY_DATA_DIR`), no sound, and the stub harness.
-- `frontend/src`: plain HTML, CSS, and JavaScript with no build step and no framework. Tauri serves it as `frontendDist`, with `withGlobalTauri` on. `bridge.js` connects to the server with the address and token in `window.__CREWDY__` (the app) or `#token=` (a browser). `app.js` calls the commands with `invoke` and redraws on the `changed` event.
+- `frontend/src`: plain HTML, CSS, and JavaScript with no build step and no framework. Tauri serves it as `frontendDist`, with `withGlobalTauri` on. `bridge.js` connects to the server with the address and token in `window.__CREWDY__` (the app) or `#token=` (a browser). `app.js` calls the commands with `invoke` and redraws on the `changed` event. `work.js` has the Tasks and Pages screens. It loads before `app.js`, which has the rest.
 - `frontend/tests`: Playwright tests. `app.test.mjs` uses the fake bridge in `mock.js`. `server.test.mjs` starts `crewdy serve --test` for each test and uses the real core. Tauri does not serve this folder.
 
 A bot `id` never changes, so a rename keeps the chat and the avatar. A new install starts with no bots, and the UI shows a welcome page.

@@ -50,6 +50,11 @@ Wake words, speech-to-text, and voice match run on your computer. Crewdy keeps a
 - **A mascot for each bot.** A bot is the first letter of its name, in one of 16 colors. You can use a photo instead.
 - **Bots that know you.** A new bot asks you three questions. After that it remembers what you tell it, shows you each fact with your own words, and forgets when you say so.
 - **Routines.** Ask for "every weekday at 8, list my meetings", and the bot does it on time while your computer is awake and Crewdy is open.
+- **Groups and channels.** Put several bots in one chat, and mention one with `@`. Bots can ask each other for help, and you see each request.
+- **Tasks and pages.** See what each bot works on and what needs you. Bots write pages that you can edit, and each version stays.
+- **Skills.** Save instructions once and run them with `/name`. Crewdy also reads `SKILL.md` files.
+- **Briefs and trackers.** Get a morning brief of what needs you, or let a bot watch a web page and tell you when it changes.
+- **Quiet hours.** Bots make no sound at night, and you set how much they may say aloud before you ask.
 - **You approve risky actions.** A bot asks before it deletes, sends, pays, reads a password file, or leaves its sandbox. Allow it once, always allow that exact command, or refuse.
 - **A full history.** Search each chat, see each tool that a bot used, and read the activity log.
 - **Local only.** The app talks to its window over one WebSocket on 127.0.0.1, with a new token at each start.
@@ -147,6 +152,14 @@ cargo run -p crewdy -- add Nova
 
 Say the name of the bot, then your prompt. Stop talking to send it. To stop a prompt, end it with "cancel". You can also type a prompt in the chat of the bot.
 
+### Put bots in a group
+
+Click the plus button, then New Group. A prompt with no `@name` goes to the lead bot. A channel is the same for one subject, with a purpose that each bot in it knows.
+
+### Watch a web page
+
+Ask a bot: "Watch this page each hour, and tell me when the price is under 300 dollars". You see the address, the schedule, and what it looks for, and say yes. Crewdy reads the page itself and starts the bot only when the text changes.
+
 ## Your data
 
 Crewdy keeps all data on your computer, in one folder:
@@ -157,8 +170,9 @@ Crewdy keeps all data on your computer, in one folder:
 | File | What it holds |
 | --- | --- |
 | `state.json` | Bots, wake words, voice print, primary bot, and sidebar flags |
-| `crewdy.db` | The chats, the tools that bots used, the memories, the routines, the rules, and the activity log |
+| `crewdy.db` | The chats, the tools that bots used, the memories, the routines, the groups, the tasks, the pages, the skills, the rules, and the activity log |
 | `bots/<id>/` | The instructions of a bot, and `files/`, the folder where it works |
+| `skills/<name>/SKILL.md` | Skills that you put there yourself. Crewdy finds them, and they stay off until you turn them on |
 | `settings.json` | App settings |
 | `avatars/<id>.png` | Bot avatars, 256 px |
 | `models/` | The speech models from `fetch-models.sh` |
