@@ -386,7 +386,6 @@ const callText = ({ name, input, output }) => `${name}: ${input}${output ? `\n\n
 const partsOf = (turn) => [turn.prompt, ...(sharing.tools ? turn.calls.map(callText) : []), turn.answer].filter(Boolean);
 const pickedTurns = () => sharing.turns.filter((turn) => sharing.picked.has(turn.id));
 
-const OUTSIDE = "outside:";
 // The names in the file, from the origin of the turn.
 function authorOf({ origin }) {
   if (origin.startsWith(ASKED)) return nameOf(origin.slice(ASKED.length));

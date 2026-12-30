@@ -108,7 +108,9 @@ impl Crewdy {
         // A test must not ask the real agents for the plan of the person, unless a bot of the test uses them.
         let bots = State::load(&state_path()).unwrap_or_default().bots;
         let used = |agent: &Harness| !harness::testing() || bots.iter().any(|bot| bot.harness == agent.id);
-        let ready = self.agents().into_iter().filter(|agent| agent.status == harness::READY && used(agent));
+        // The page can ask before the first check of the agents ends.
+        let known = Some(self.agents()).filter(|agents| !agents.is_empty()).unwrap_or_else(|| self.check_harnesses());
+        let ready = known.into_iter().filter(|agent| agent.status == harness::READY && used(agent));
         let agents: Vec<_> = ready.filter_map(|agent| harness::find(&agent.id)).collect();
         std::thread::scope(|scope| {
             let runs: Vec<_> = agents.iter().map(|agent| (agent, scope.spawn(|| agent.usage()))).collect();
