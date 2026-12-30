@@ -82,7 +82,7 @@ await test("the corner menu works by keyboard and opens the Setup Checklist", as
   await page.keyboard.press("ArrowRight");
   assert.equal(await page.isVisible("#support-menu"), true);
   assert.deepEqual(await page.$$eval("#support-menu [role=menuitem]", (nodes) => nodes.map((node) => node.textContent)),
-    ["Help Center", "Keyboard Shortcuts⌘/", "Setup Checklist", "Send Feedback", "About Crewdy"]);
+    ["Help Center", "Keyboard Shortcuts⌘/", "Setup Checklist", "Report a Problem…", "About Crewdy"]);
   const [support, item] = await Promise.all(["#support-menu", "#support-item"].map((s) => page.locator(s).boundingBox()));
   assert.ok(support.x >= item.x + item.width, "Support opens to the right");
   await page.keyboard.press("ArrowLeft");
@@ -684,7 +684,8 @@ await test("an empty chat offers starters, and Share, the mic, and the wave butt
   assert.ok(await page.isDisabled("#share"));
   await page.evaluate(() => { mockReply("NOVA", "Hi"); });
   await page.waitForFunction(() => !document.getElementById("share").disabled);
-  await page.click("#share");
+  await page.click("#chat-menu");
+  await page.click("#bot-menu >> text=Copy as Text");
   await page.waitForFunction(() => document.getElementById("toast").textContent === "Chat copied as text");
   await page.click("#dictate");
   await page.waitForFunction(() => document.getElementById("toast").textContent === "Talk to Nova now");
@@ -1184,7 +1185,7 @@ await test("rules show in plain words, change their level, and go away", async (
 
 await test("the chat menu exports the chat and deletes it after a question", async (page) => {
   await page.click("#chat-menu");
-  assert.deepEqual(await page.$$eval("#bot-menu button", (n) => n.map((b) => b.textContent)), ["Export Chat", "Delete Chat…"]);
+  assert.deepEqual(await page.$$eval("#bot-menu button", (n) => n.map((b) => b.textContent)), ["Copy as Text", "Export Chat", "Delete Chat…"]);
   const [menu, button] = await Promise.all(["#bot-menu", "#chat-menu"].map((s) => page.locator(s).boundingBox()));
   assert.equal(Math.round(menu.x + menu.width), Math.round(button.x + button.width), "the menu ends at its button");
   await shot(page, "chat-menu");
@@ -1549,7 +1550,7 @@ const navNames = (page) => page.$$eval("nav .name", (nodes) => nodes.map((node) 
 await test("the plus button makes a group: the sheet checks it, and the new chat opens", async (page) => {
   await page.focus("#side-add");
   await page.keyboard.press("Enter");
-  assert.deepEqual(await page.$$eval("#bot-menu [role=menuitem]", (n) => n.map((x) => x.textContent)), ["New Bot…", "New Group…", "New Channel…"]);
+  assert.deepEqual(await page.$$eval("#bot-menu [role=menuitem]", (n) => n.map((x) => x.textContent)), ["New Bot…", "New Group…", "New Channel…", "Import a Bot…"]);
   await page.keyboard.press("Escape");
   assert.equal(await focused(page), "side-add", "Escape gives the focus back");
   await page.keyboard.press("Enter");
