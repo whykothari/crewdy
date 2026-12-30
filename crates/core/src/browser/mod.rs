@@ -621,7 +621,7 @@ impl Crewdy {
         (computer.open, computer.control) = (true, browser.seen().control);
         // A page that loads has no place for a moment.
         if let Ok(Some((_, url, title))) = browser.place() {
-            (computer.url, computer.title) = (cut(&url, URL_LIMIT), title);
+            (computer.url, computer.title) = (cut(&browser.hide(&url), URL_LIMIT), browser.hide(&title));
         }
         if picture {
             let shot = browser.call("Page.captureScreenshot", &json!({"format": "jpeg", "quality": PICTURE_QUALITY}))?;

@@ -208,7 +208,7 @@ impl Crewdy {
         if !done {
             return Err("The person did not sign in. Do not ask again for this site now.".into());
         }
-        self.after(job, browser, "The person typed the sign-in, and Crewdy sent it to the site. You do not get what they typed. Check that it worked.")
+        self.after(job, browser, "The person signed in. You do not get what they typed. Check that it worked.")
     }
 
     /// The person's answer to a sign-in: what they typed, the saved one, or no.
@@ -220,6 +220,13 @@ impl Crewdy {
         if args["refuse"] == true {
             self.logins.end(&login.id, End::Refused);
             log("refused")?;
+            self.changed();
+            return Ok(());
+        }
+        // The person used the browser itself to sign in.
+        if args["by_hand"] == true {
+            self.logins.end(&login.id, End::Done);
+            log("signed in by hand")?;
             self.changed();
             return Ok(());
         }
