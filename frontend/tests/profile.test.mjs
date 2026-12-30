@@ -109,7 +109,13 @@ for (const [place, button] of Object.entries(PLACES)) {
     await page.clock.runFor(3000);
     const views = () => page.evaluate(() => calls.filter(([cmd]) => cmd === "view").length);
     const firstViews = await views();
-    const before = await metrics(cdp);
+    // A slow computer can still draw the last change of the click.
+    let before = await metrics(cdp);
+    for (let last; last?.LayoutCount !== before.LayoutCount || last.RecalcStyleCount !== before.RecalcStyleCount;) {
+      last = before;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      before = await metrics(cdp);
+    }
     await page.clock.runFor(30000);
     const change = delta(before, await metrics(cdp), ["LayoutCount", "RecalcStyleCount", "ScriptDuration"]);
     report.push([`Idle on ${place}, 10 refreshes`, change]);

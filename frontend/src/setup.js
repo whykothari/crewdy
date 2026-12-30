@@ -86,7 +86,7 @@ async function saveAccess(id, wanted, from = "") {
   }
 }
 
-function problemLine(id, from) {
+function accessProblem(id, from) {
   const problem = access.problems.get(id);
   return problem?.from === from ? element("p", { className: "field-error", role: "alert" }, problem.text) : "";
 }
@@ -104,7 +104,7 @@ function addLine(id, name, label, placeholder, add) {
   });
   const button = element("button", { type: "button", className: "push", ariaLabel: label, dataset: { key: `access-${name}-add` } }, "Add");
   button.addEventListener("click", save);
-  return element("div", {}, element("div", { className: "access-add" }, box, button), problemLine(id, name));
+  return element("div", {}, element("div", { className: "access-add" }, box, button), accessProblem(id, name));
 }
 
 function removeButton(label, run) {
@@ -160,7 +160,7 @@ function accessEditor(id) {
     element("div", { className: "card", role: "radiogroup", ariaLabel: id ? `What ${nameOf(id)} can reach` : "What your bots can reach" },
       id ? line("same", "Same as all bots", `Now ${levelName(all.preset)}. You choose it in Settings, Access.`, null) : "",
       ...ACCESS_LEVELS.map(([preset, name, text]) => line(preset, name, text, { ...(sandbox ?? all), preset }))),
-    problemLine(id, ""),
+    accessProblem(id, ""),
     ...(sandbox?.preset === "standard" ? siteList(id, sandbox) : []),
     ...(sandbox ? folderList(id, sandbox) : [])];
 }

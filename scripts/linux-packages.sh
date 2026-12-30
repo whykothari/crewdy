@@ -7,9 +7,10 @@ cd "$(dirname "$0")/.."
 shots=target/linux-packages
 mkdir -p "$shots"
 [ $# -gt 0 ] || set -- ubuntu:24.04 ubuntu:26.04 debian:13
+failed=0
 for image in "$@"; do
   echo "== $image"
-  docker run --rm -i -v "$PWD/target/release/bundle":/bundle:ro -v "$PWD/$shots":/shots -e NAME="${image//:/-}" "$image" bash -s <<'IN'
+  docker run --rm -i -v "$PWD/target/release/bundle":/bundle:ro -v "$PWD/$shots":/shots -e NAME="${image//:/-}" "$image" bash -s <<'IN' || failed=1
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
@@ -45,3 +46,4 @@ apt-get remove -yqq crewdy >/dev/null
 start appimage env APPIMAGE_EXTRACT_AND_RUN=1 /tmp/crewdy.AppImage
 IN
 done
+exit "$failed"

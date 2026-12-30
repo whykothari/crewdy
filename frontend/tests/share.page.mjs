@@ -146,7 +146,7 @@ await test("a name that Crewdy cannot use stops the import at its box", async (p
 });
 
 await test("Escape asks before it drops a checked import, and stops the wait for an agent", async (page) => {
-  await page.evaluate(() => { window.mockReadMs = 150; });
+  await page.evaluate(() => { window.mockReadMs = 1000; });
   await startImport(page);
   await press(page, "import", "Read with Claude Code");
   await page.waitForSelector("#import .flow-acts >> text=Claude Code reads the text");
@@ -154,17 +154,18 @@ await test("Escape asks before it drops a checked import, and stops the wait for
   await page.keyboard.press("Escape");
   assert.equal(await page.locator("#import[open]").count(), 0);
   // The late answer opens nothing.
-  await page.waitForTimeout(250);
+  await page.waitForTimeout(1200);
   await startImport(page);
   assert.equal(await heading(page, "import"), "Import a bot");
   await press(page, "import", "Read with Claude Code");
   await page.waitForSelector(".import-bot");
   await page.keyboard.press("Escape");
   await sheet(page, "confirm");
+  // The browser tells the page a moment later that the question closed.
+  await page.evaluate(() => document.getElementById("confirm").addEventListener("close", () => { window.confirmClosed = true; }, { once: true }));
   await page.click("#confirm >> text=Cancel");
   assert.equal(await page.locator(".import-bot").count(), 2);
-  // The browser tells the page a moment later that the question closed.
-  await page.waitForTimeout(50);
+  await page.waitForFunction(() => window.confirmClosed);
   await page.keyboard.press("Escape");
   await page.click("#confirm-ok");
   await page.waitForFunction(() => !document.getElementById("import").open);
