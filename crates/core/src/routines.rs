@@ -198,7 +198,7 @@ pub fn back_off(db: &Db, routine: &Routine, why: &str) -> Result<()> {
 pub fn look_again(db: &Db, turn: Option<i64>) -> Result<()> {
     db.conn().execute(
         "UPDATE routines SET seen = '' WHERE kind = ?1 AND id IN (SELECT routine FROM runs JOIN turns ON turns.id = turn
-         WHERE CASE WHEN ?2 IS NULL THEN status NOT IN ('done', 'failed', 'interrupted') ELSE turn = ?2 END)",
+         WHERE CASE WHEN ?2 IS NULL THEN status NOT IN ('done', 'quiet', 'failed', 'interrupted') ELSE turn = ?2 END)",
         params![TRACKER, turn],
     )?;
     Ok(())
@@ -442,9 +442,11 @@ mod tests {
             add_run(&db, id, turn, "").unwrap();
             turn
         };
-        run("done");
-        look_again(&db, None).unwrap();
-        assert_eq!(seen(), "new");
+        for ended in ["done", "quiet"] {
+            run(ended);
+            look_again(&db, None).unwrap();
+            assert_eq!(seen(), "new", "{ended}");
+        }
         let stopped = run("interrupted");
         look_again(&db, Some(stopped)).unwrap();
         assert_eq!(seen(), "");

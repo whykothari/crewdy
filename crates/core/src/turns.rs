@@ -715,7 +715,7 @@ impl Crewdy {
 
     /// Saves how a turn ended, for the chat and for its tasks.
     fn save_ending(&self, turn: i64, ending: &Ending) {
-        let told = || if ending.status == "done" { Ok(()) } else { routines::look_again(&self.db, Some(turn)) };
+        let told = || if ["done", "quiet"].contains(&ending.status) { Ok(()) } else { routines::look_again(&self.db, Some(turn)) };
         let saved = history::finish(&self.db, turn, ending).and_then(|()| tasks::end_turn(&self.db, turn, ending.error)).and_then(|()| told());
         if let Err(error) = saved {
             self.show(STATUS, error.to_string());
