@@ -30,6 +30,7 @@ pub const READY: &str = "ready";
 pub const UNKNOWN: &str = "unknown";
 pub const MISSING: &str = "missing";
 pub const SIGNED_OUT: &str = "signed_out";
+pub const UNKNOWN: &str = "unknown";
 const PROBLEM_LIMIT: usize = 300;
 
 /// What an agent needs for one turn.
@@ -185,7 +186,7 @@ fn signed_out(harness: &dyn Harness, fix: &str, version: &str, words: &str) -> H
 /// The fields that hold a command. The other fields of a command, such as its time limit, change nothing for the person.
 const COMMAND_FIELDS: [&str; 3] = ["command", "CommandLine", "cmd"];
 /// The other fields that say what a tool does, best first. Each agent has its own names.
-const MAIN_FIELDS: [&str; 6] = ["file_path", "path", "Path", "AbsolutePath", "url", "query"];
+const MAIN_FIELDS: [&str; 6] = ["url", "file_path", "path", "Path", "AbsolutePath", "query"];
 
 /// The input of a tool as a person reads it: the command, the file, or the address. Other input shows as JSON.
 fn detail(input: &Value) -> String {
