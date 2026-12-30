@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Downloads the speech models. Usage: ./scripts/fetch-models.sh [folder]
 set -euo pipefail
 
 base=https://github.com/k2-fsa/sherpa-onnx/releases/download
@@ -7,16 +8,18 @@ if [ "$(uname)" = Darwin ]; then
 else
   dir="${XDG_DATA_HOME:-$HOME/.local/share}/crewdy/models"
 fi
+dir="${1:-$dir}"
 mkdir -p "$dir"
 cd "$dir"
 
 # A download that stops must not look like an installed model, so each one moves to its place when it is complete.
-new=$(mktemp -d "$dir/.new.XXXXXX")
+new=$(mktemp -d "$PWD/.new.XXXXXX")
 trap 'rm -rf "$new"' EXIT
 
 speech=sherpa-onnx-streaming-zipformer-en-2023-06-26
 if [ ! -d "$speech" ]; then
-  curl -fsSL "$base/asr-models/$speech.tar.bz2" | tar xj -C "$new"
+  curl -fsSL "$base/asr-models/$speech.tar.bz2" -o "$new/$speech.tar.bz2"
+  tar xjf "$new/$speech.tar.bz2" -C "$new"
   mv "$new/$speech" .
 fi
 
