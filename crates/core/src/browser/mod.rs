@@ -11,7 +11,7 @@ pub use login::{Logins, forget_login, saved_logins};
 pub use policy::{ACT, OPEN};
 
 use crate::api::Crewdy;
-use crate::approvals::Ask;
+use crate::approvals::{self, Ask};
 use crate::fetch::Address;
 use crate::harness::{find_program, testing};
 use crate::history::cut;
@@ -225,6 +225,11 @@ impl Browser {
         Err(format!("{} did not open: {}", address.origin(), error.trim_start_matches("net::")).into())
     }
 
+    /// An error when the person took the control while the bot waited for an answer.
+    fn free(&self) -> Result<()> {
+        if self.seen().control { Err("The person took the control of your browser, so nothing happened. Call browser_read to go on after them.".into()) } else { Ok(()) }
+    }
+
     fn start_step(&self) {
         let mut seen = self.seen();
         (seen.blocked, seen.popup) = (None, None);
@@ -415,12 +420,21 @@ impl Crewdy {
     fn may_go(&self, bot: &str, seen: &Mutex<Seen>, url: &str) -> bool {
         let Ok(address) = Address::parse(url) else { return false };
         // The person who has the control decides with each click.
-        seen.lock().unwrap().control || self.is_open_site(bot, seen, &address.host)
+        seen.lock().unwrap().control || self.is_open_site(bot, seen, &address)
     }
 
-    fn is_open_site(&self, bot: &str, seen: &Mutex<Seen>, host: &str) -> bool {
-        let site = policy::site(host);
-        seen.lock().unwrap().sites.contains(site) || self.walls_of(bot).is_ok_and(|walls| walls.reaches(host) || walls.reaches(site))
+    fn is_open_site(&self, bot: &str, seen: &Mutex<Seen>, address: &Address) -> bool {
+        let site = policy::site(&address.host);
+        let ask = Ask { tool: OPEN.into(), input: address.origin(), reviewed: true, ..Ask::default() };
+        let level = approvals::level(&self.db, bot, &ask).unwrap_or(Some("never"));
+        let on_list = || self.walls_of(bot).is_ok_and(|walls| walls.reaches(&address.host) || walls.reaches(site));
+        match level {
+            Some("never") => false,
+            Some("allow") => true,
+            // A question at each visit still ends with the page open.
+            Some(_) => seen.lock().unwrap().sites.contains(site),
+            None => seen.lock().unwrap().sites.contains(site) || on_list(),
+        }
     }
 
     /// Runs one browser tool of a bot.
@@ -469,7 +483,7 @@ impl Crewdy {
     /// Asks the person before the bot opens a site that is not on its list, or an address that does something.
     fn enter(&'static self, job: &Job, browser: &Browser, address: &Address, wait: Duration) -> Result<()> {
         let kind = policy::link_kind("", &address.path);
-        let open = self.is_open_site(&job.bot, &browser.seen, &address.host);
+        let open = self.is_open_site(&job.bot, &browser.seen, address);
         let ask = Ask {
             tool: OPEN.into(),
             title: format!("Open {} in its browser", address.host),
@@ -480,6 +494,7 @@ impl Crewdy {
             ..Ask::default()
         };
         self.permit(job, &ask, wait)?;
+        browser.free()?;
         browser.seen().sites.insert(policy::site(&address.host).into());
         Ok(())
     }
@@ -487,7 +502,7 @@ impl Crewdy {
     /// The page that is open, when this bot may see it. A redirect or the person can have left another site there.
     fn open_page_of(&'static self, job: &Job, browser: &Browser) -> Result<Address> {
         let (address, ..) = browser.place()?.ok_or(CLOSED)?;
-        if !self.is_open_site(&job.bot, &browser.seen, &address.host) {
+        if !self.is_open_site(&job.bot, &browser.seen, &address) {
             self.enter(job, browser, &Address { path: "/".into(), ..address.clone() }, ASK_LIMIT)?;
         }
         Ok(address)
@@ -498,7 +513,7 @@ impl Crewdy {
         let Some((address, url, title)) = browser.place()? else {
             return self.after(job, browser, "No page is open.");
         };
-        if !self.is_open_site(&job.bot, &browser.seen, &address.host) {
+        if !self.is_open_site(&job.bot, &browser.seen, &address) {
             return self.after(job, browser, "The browser is on another site now.");
         }
         let page = browser.ask_page("read", &Value::Null)?;
@@ -516,7 +531,7 @@ impl Crewdy {
         let Some((address, url, title)) = place else {
             return Ok(browser.hide(&format!("{done}\n{}", notes(browser))));
         };
-        let known = self.is_open_site(&job.bot, &browser.seen, &address.host);
+        let known = self.is_open_site(&job.bot, &browser.seen, &address);
         let (url, title) = if known { (cut(&url, URL_LIMIT), title) } else { (address.origin(), String::new()) };
         let text = format!("Address: {url}\nTitle: {title}\n{}", notes(browser));
         Ok(format!("{done} Call {READ} to see the page.\n\n{}", self.page_data(job, browser, &address, &text)))
@@ -555,7 +570,7 @@ impl Crewdy {
         };
         let element = find()?;
         element.check(action, text)?;
-        let open = |host: &str| self.is_open_site(&job.bot, &browser.seen, host);
+        let open = |address: &Address| self.is_open_site(&job.bot, &browser.seen, address);
         if let Some(link) = element.plain_link(action, open) {
             browser.go(&link, left(browser))?;
             return Ok("Opened the link.".into());
@@ -564,6 +579,7 @@ impl Crewdy {
             let (kind, detail) = (element.kind(action, text), browser.hide(&element.card(page, action, text)));
             let title = format!("{} on {}", element.verb(action), page.host);
             self.permit(job, &Ask { tool: ACT.into(), title, input: detail, kind, flagged: true, ..Ask::default() }, ASK_LIMIT)?;
+            browser.free()?;
             // The person said yes to what they saw, and the page can change while they think.
             if browser.place()?.is_none_or(|(now, ..)| now != *page) || find()? != element {
                 return Err("The page changed while the person decided, so nothing happened. Call browser_read again.".into());

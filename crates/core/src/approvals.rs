@@ -151,24 +151,32 @@ fn title(ask: &Ask) -> String {
 /// Decides about an action of a bot that works in `folder`. `data` is Crewdy's own folder, and `walls` says what else
 /// the bot can reach.
 pub fn judge(db: &Db, bot: &str, ask: &Ask, data: &Path, folder: &Path, walls: &Walls) -> Result<Verdict> {
-    let rules = rules(db, Some(bot))?;
-    let held = |level: &str| rules.iter().any(|rule| rule.level == level && holds(&rule.tool, ask));
-    if held("never") {
+    let level = level(db, bot, ask)?;
+    if level == Some("never") {
         return Ok(Verdict::Refuse);
     }
     if let Some(kind) = sensitive(ask, data, folder) {
         return Ok(Verdict::Ask(Some(kind)));
     }
-    if held("ask") {
-        return Ok(Verdict::Ask(None));
-    }
-    if rule_name(ask).is_some_and(|name| rules.iter().any(|rule| rule.level == "allow" && rule.tool == name)) {
-        return Ok(Verdict::Allow);
+    match level {
+        Some("ask") => return Ok(Verdict::Ask(None)),
+        Some(_) => return Ok(Verdict::Allow),
+        None => {}
     }
     // With no review behind it, a command runs only when Crewdy knows that it is harmless.
     let unknown = ask.tool == SHELL && !ask.reviewed && !shell::is_plain(&ask.input, folder);
     let outside = ask.paths.iter().any(|path| walls.blocks(path, folder, ask.tool == EDIT));
     Ok(if ask.flagged || unknown || outside { Verdict::Ask(None) } else { Verdict::Pass })
+}
+
+/// What the rules of the person say about an action: "never", "ask", "allow", or nothing. The strictest one wins.
+pub fn level(db: &Db, bot: &str, ask: &Ask) -> Result<Option<&'static str>> {
+    let rules = rules(db, Some(bot))?;
+    let held = |level: &str| rules.iter().any(|rule| rule.level == level && holds(&rule.tool, ask));
+    if let Some(level) = ["never", "ask"].into_iter().find(|level| held(level)) {
+        return Ok(Some(level));
+    }
+    Ok(rule_name(ask).is_some_and(|name| rules.iter().any(|rule| rule.level == "allow" && rule.tool == name)).then_some("allow"))
 }
 
 pub fn set_rule(db: &Db, bot: &str, tool: &str, level: &str) -> Result<()> {

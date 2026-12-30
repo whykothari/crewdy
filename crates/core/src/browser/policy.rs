@@ -107,19 +107,19 @@ impl Element {
 
     /// The page behind a link that only opens it. Crewdy then opens the address itself, so no script of the page runs on a
     /// click.
-    pub fn plain_link(&self, action: &str, open: impl Fn(&str) -> bool) -> Option<Address> {
+    pub fn plain_link(&self, action: &str, open: impl Fn(&Address) -> bool) -> Option<Address> {
         let address = Address::parse(&self.link).ok()?;
         let plain = action == "click" && self.role == "link" && link_kind(&format!("{} {}", self.label, self.hints), &address.path).is_none();
         // A link to "#" is a button of the page.
-        (plain && open(&address.host) && !self.link.ends_with('#')).then_some(address)
+        (plain && open(&address) && !self.link.ends_with('#')).then_some(address)
     }
 
     /// True for a step that changes nothing outside this page, such as a search.
-    pub fn only_moves(&self, action: &str, text: &str, open: impl Fn(&str) -> bool) -> bool {
+    pub fn only_moves(&self, action: &str, text: &str, open: impl Fn(&Address) -> bool) -> bool {
         if action == "press" && QUIET_KEYS.contains(&text) {
             return true;
         }
-        let stays = !self.post && (self.action.is_empty() || Address::parse(&self.action).is_ok_and(|address| open(&address.host)));
+        let stays = !self.post && (self.action.is_empty() || Address::parse(&self.action).is_ok_and(|address| open(&address)));
         let search = self.search && stays && self.known_kind().is_none();
         search && (action == "press" || (action == "type" && !outgoing::is_private(text)))
     }
@@ -188,8 +188,8 @@ mod tests {
         Element { role: "link".into(), label: label.into(), link: to.into(), ..Element::default() }
     }
 
-    fn open(host: &str) -> bool {
-        host == "shop.example"
+    fn open(address: &Address) -> bool {
+        address.host == "shop.example"
     }
 
     #[test]

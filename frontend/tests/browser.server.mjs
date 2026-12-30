@@ -119,6 +119,14 @@ await chrome("a new site asks, also after a redirect, and a private address neve
   assert.deepEqual((await call(server, "list_rules", { bot })).map((rule) => rule.tool), [`browser_open: localhost:${site.address().port}`]);
   await call(server, "reset_browser", { bot });
   assert.match((await use(server, bot, "browser_open", { url: other })).text, /Other site/);
+  // The rule also counts for a link and for a redirect.
+  assert.match((await use(server, bot, "browser_open", { url: `${base}/jump` })).text, /Other site/);
+  await call(server, "set_rule", { bot, tool: `browser_open: localhost:${site.address().port}`, level: "never" });
+  const count = seen.paths.filter((path) => path === "/other").length;
+  assert.match((await use(server, bot, "browser_open", { url: `${base}/jump` })).text, /did not open/);
+  const home = (await use(server, bot, "browser_open", { url: `${base}/` })).text;
+  await use(server, bot, "browser_act", { action: "click", element: numberOf(home, "Partner") }, "once");
+  assert.equal(seen.paths.filter((path) => path === "/other").length, count);
   for (const url of ["http://10.0.0.1/", "http://169.254.169.254/latest"]) {
     assert.equal((await use(server, bot, "browser_open", { url }, "once")).status, "failed", url);
   }
@@ -166,11 +174,19 @@ await chrome("a page cannot trick the bot or the person", async ({ server }) => 
   const { approvals: [approval] } = await until(() => call(server, "view"), (view) => view.approvals.length === 1);
   await call(server, "control_computer", { bot, on: true });
   await call(server, "steer_computer", { bot, step: { kind: "go", url: `${base}/list` } });
-  await call(server, "control_computer", { bot, on: false });
   const count = seen.posts.length;
+  await call(server, "control_computer", { bot, on: false });
   await call(server, "decide_approval", { id: approval.id, decision: "once" });
   const list = await until(() => turns(server, bot), (all) => all.at(-1).status === "done");
   assert.match(list.at(-1).calls[0].output, /The page changed while the person decided/);
+  assert.equal(seen.posts.length, count);
+  // A yes while the person has the control does nothing.
+  const again = (await use(server, bot, "browser_open", { url: `${base}/` })).text;
+  await call(server, "send_prompt", { bot, text: tool("browser_act", { action: "click", element: numberOf(again, "Place order") }) });
+  const { approvals: [late] } = await until(() => call(server, "view"), (view) => view.approvals.length === 1);
+  await call(server, "control_computer", { bot, on: true });
+  await call(server, "decide_approval", { id: late.id, decision: "once" });
+  assert.match((await until(() => turns(server, bot), (all) => all.at(-1).status === "done")).at(-1).calls[0].output, /took the control/);
   assert.equal(seen.posts.length, count);
 });
 
