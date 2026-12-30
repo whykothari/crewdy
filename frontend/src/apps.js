@@ -79,7 +79,7 @@ function outsideLine(turn, speaker) {
 // The Connect Apps window. `view` is "home", "connected", "app", "card", "add", or "source".
 const appsSheet = {
   dialog: document.getElementById("apps"), body: document.getElementById("apps-body"), line: document.getElementById("apps-status"),
-  view: "home", id: "", card: null, bot: "", back: [], query: "", tag: "", tags: false, all: [], drafts: {}, shown: new Set(), busy: new Set(), waits: "", problem: "", key: false, setupOff: false,
+  view: "home", id: "", card: null, bot: "", back: [], query: "", tag: "", tags: false, all: [], drafts: {}, shown: new Set(), busy: new Set(), waits: "", problem: "", key: false, setupOff: false, runs: 0,
 };
 
 let newestApps = null;
@@ -194,9 +194,11 @@ function closeApps() {
 }
 
 // Runs one command. The same button does nothing until the answer comes. Returns undefined after an error.
-async function runApps(key, command, args) {
+// `done` is the text after it went well. When two run at once, only the last one says its text.
+async function runApps(key, command, args, done = "") {
   if (appsSheet.busy.has(key)) return undefined;
   appsSheet.busy.add(key);
+  const run = appsSheet.runs += 1;
   appsStatus("");
   renderApps();
   let result;
@@ -209,6 +211,7 @@ async function runApps(key, command, args) {
   // An app can bring skills, and its bots get them with it.
   await Promise.all([loadApps(), lists.has(listName("list_skills", "")) && loadList("list_skills", "", {})]);
   renderApps();
+  if (done && result !== undefined && run === appsSheet.runs) appsStatus(done);
   return result;
 }
 
@@ -514,10 +517,9 @@ const toolsOn = (app, bot) => app.tools.filter((tool) => tool.class && !tool.off
 
 function appBots(app) {
   const set = (bot) => async (on) => {
-    const done = await runApps(`bot-${bot.id}`, "set_app_bot", { app: app.id, bot: bot.id, on });
-    if (done !== undefined) appsStatus(on ? `${bot.name} can use ${app.name}.` : `${bot.name} cannot use ${app.name} any more.`);
+    const done = on ? `${bot.name} can use ${app.name}.` : `${bot.name} cannot use ${app.name} any more.`;
     // After an error the switch goes back.
-    else { drawn.delete(appsSheet.body); renderApps(); }
+    if (await runApps(`bot-${bot.id}`, "set_app_bot", { app: app.id, bot: bot.id, on }, done) === undefined) { drawn.delete(appsSheet.body); renderApps(); }
   };
   return [appSection("Bots that can use it"), view.bots.length ? element("div", { className: "card app-lines" }, ...view.bots.map((bot) => {
     const on = app.bots.includes(bot.id);
@@ -536,10 +538,9 @@ function appToolRow(app, tool, bot, twin) {
   const choices = [...(fresh ? [["", "Off until you choose"]] : []), ["write", "Ask each time"], ...(tool.always ? [] : [["read", "Allowed to read"]])];
   const classed = popup(`What ${label} may do`, choices, tool.class, async (level) => {
     if (!level) return;
-    const done = await runApps(`class-${tool.name}`, "set_tool_class", { app: app.id, tool: tool.name, class: level });
-    if (done === undefined) { drawn.delete(appsSheet.body); return renderApps(); }
     const unsure = tool.says_read ? "" : " The app does not say that this tool only reads, so choose Ask each time when you are not sure.";
-    appsStatus(level === "read" ? `${label} runs with no question now.${unsure}` : `${label} asks you each time.`);
+    const done = level === "read" ? `${label} runs with no question now.${unsure}` : `${label} asks you each time.`;
+    if (await runApps(`class-${tool.name}`, "set_tool_class", { app: app.id, tool: tool.name, class: level }, done) === undefined) { drawn.delete(appsSheet.body); renderApps(); }
   });
   classed.dataset.key = `class-${tool.name}`;
   const set = async (on) => {
