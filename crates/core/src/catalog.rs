@@ -4,6 +4,7 @@
 
 use crate::api::Crewdy;
 use crate::apps::{self, Entry, FROM_SOURCE, Server, TOKEN};
+use crate::connect::CONNECTED;
 use crate::db::Db;
 use crate::harness::plain_command;
 use crate::{Result, data_dir, harness, web};
@@ -13,6 +14,8 @@ use rusqlite::params;
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::thread;
+use std::time::{Duration, Instant};
 
 const MANIFEST: &str = "plugin.json";
 const SCHEMA: &str = "https://agent-plugins.org/schemas/1.";
@@ -23,9 +26,10 @@ const DEPTH: usize = 3;
 const APPS: usize = 300;
 const FILE_LIMIT: u64 = 256 * 1024;
 const TEXT_LIMIT: usize = 300;
+const GIT_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 /// A file or a folder in an app. A path or a link that leaves the app gives none.
-fn inside(root: &Path, relative: &str) -> Option<PathBuf> {
+pub(crate) fn inside(root: &Path, relative: &str) -> Option<PathBuf> {
     let root = root.canonicalize().ok()?;
     root.join(relative).canonicalize().ok().filter(|path| path.starts_with(&root))
 }
@@ -111,6 +115,8 @@ fn read_app(root: &Path) -> Result<(CatalogApp, Vec<(String, Server)>)> {
             if server.is_local() {
                 folder.ok_or("Its folder is outside the app")?;
                 server.root = root.canonicalize()?.display().to_string();
+                // The app has no ID yet, and any name gives the same answer.
+                server.stays_inside("new")?;
             }
             if card["connection"]["server"] == *key {
                 server.scopes = texts(&card["connection"]["scopes"]);
@@ -182,6 +188,12 @@ pub fn sources(db: &Db) -> Result<Vec<AppSource>> {
     Ok(sources.collect::<rusqlite::Result<_>>()?)
 }
 
+/// The commit of the git source with this app folder, or an empty text for another folder.
+pub fn commit_of(db: &Db, root: &str) -> Result<String> {
+    let holds = |source: &AppSource| is_git(&source.place) && folder_of(source).canonicalize().is_ok_and(|folder| Path::new(root).starts_with(folder));
+    Ok(sources(db)?.into_iter().find(holds).map(|source| source.commit).unwrap_or_default())
+}
+
 fn source(db: &Db, id: i64) -> Result<AppSource> {
     Ok(sources(db)?.into_iter().find(|source| source.id == id).ok_or("Crewdy has no such app source")?)
 }
@@ -189,12 +201,26 @@ fn source(db: &Db, id: i64) -> Result<AppSource> {
 /// Runs git with no question, no hook, and no other way out than https. Returns its output.
 fn git(args: &[&str]) -> Result<String> {
     let program = harness::find_program("git").ok_or("Install git first. Crewdy gets app sources with it.")?;
-    let output = plain_command(&program)
+    let mut child = plain_command(&program)
+        .args(["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30"])
         .args(["-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always"])
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
-        .output()?;
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let start = Instant::now();
+    // With --quiet, git writes less than a pipe holds, so it cannot wait for a reader.
+    while child.try_wait()?.is_none() {
+        if start.elapsed() > GIT_LIMIT {
+            child.kill()?;
+            child.wait()?;
+            return Err("The app source took too long to answer".into());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let output = child.wait_with_output()?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).trim().into());
     }
@@ -295,6 +321,12 @@ impl Crewdy {
             }
         }
         self.connections.close_all();
+        // The skills of an app load with no start of the app, so a changed app waits for the person at once.
+        for entry in apps::list(&self.db)?.iter().filter(|entry| entry.app.state == CONNECTED && !entry.server.root.is_empty()) {
+            if let Some((state, problem)) = self.blocked(entry)? {
+                apps::set_state(&self.db, &entry.app.id, state, &problem)?;
+            }
+        }
         self.changed();
         Ok(())
     }
@@ -361,7 +393,7 @@ mod tests {
         write(&app, MANIFEST, r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"linear","description":"Find issues.","extensions":{"io.n8n.nod":{"app":"./io.n8n.nod/app.json"},"other":{}}}"#);
         write(&app, "io.n8n.nod/app.json", r#"{"displayName":"Linear","icon":"./io.n8n.nod/icon.svg","categories":["Project management"],"connection":{"server":"linear","scopes":["read","write"]},"prompts":["Find issues"]}"#);
         write(&app, "io.n8n.nod/icon.svg", "<svg/>");
-        write(&app, "mcp.json", r#"{"mcpServers":{"linear":{"type":"streamable-http","url":"https://mcp.linear.app/mcp"},"old":{"type":"sse","url":"https://a.example"},"out":{"command":"node","cwd":"../.."}}}"#);
+        write(&app, "mcp.json", r#"{"mcpServers":{"linear":{"type":"streamable-http","url":"https://mcp.linear.app/mcp"},"old":{"type":"sse","url":"https://a.example"},"out":{"command":"node","cwd":"../.."},"far":{"command":"../x"}}}"#);
         write(&root, "src/apps/bad/plugin.json", "{");
         let mut found = Vec::new();
         find_apps(&root, DEPTH, &mut found);
@@ -371,7 +403,7 @@ mod tests {
         assert_eq!((card.name.as_str(), card.prompts.len(), card.local), ("Linear", 1, false));
         assert_eq!(card.icon, "data:image/svg+xml;base64,PHN2Zy8+");
         assert_eq!((servers.len(), servers[0].1.scopes.len()), (1, 2));
-        assert!(card.problem.contains("old: Crewdy does not know") && card.problem.contains("out: Its folder"), "{}", card.problem);
+        assert!(card.problem.contains("old: Crewdy does not know") && card.problem.contains("out: Its folder") && card.problem.contains("far: Its command"), "{}", card.problem);
         assert!(inside(&app, "../bad/plugin.json").is_none() && inside(&app, "/etc/hosts").is_none());
         std::fs::remove_dir_all(root).unwrap();
     }

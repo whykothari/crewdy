@@ -4,6 +4,7 @@
 use crate::api::Crewdy;
 use crate::apps::{self, Entry};
 use crate::catalog::read_server;
+use crate::connect::CONNECTED;
 use crate::db::Db;
 use crate::harness::testing;
 use crate::redact::redact;
@@ -35,6 +36,17 @@ fn read(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
+/// The text after the spaces, the line breaks, and the comments at its start.
+fn skip_blank(mut text: &str) -> &str {
+    loop {
+        text = text.trim_start();
+        if !text.starts_with('#') {
+            return text;
+        }
+        text = text.split_once('\n').map_or("", |(_, more)| more);
+    }
+}
+
 /// A value of a TOML file, as far as the MCP part of the Codex config needs it: a text, a list, or a small table.
 /// Returns the value and the rest of the text.
 fn toml_value(text: &str) -> Option<(Value, &str)> {
@@ -53,30 +65,36 @@ fn toml_value(text: &str) -> Option<(Value, &str)> {
             Some((value.into(), rest))
         }
         '[' => {
-            let (mut list, mut rest) = (Vec::new(), text[1..].trim_start());
+            let (mut list, mut rest) = (Vec::new(), skip_blank(&text[1..]));
             while !rest.starts_with(']') {
                 let (value, more) = toml_value(rest)?;
                 list.push(value);
-                rest = more.trim_start().trim_start_matches(',').trim_start();
+                rest = after_comma(more);
             }
             Some((list.into(), &rest[1..]))
         }
         '{' => {
-            let (mut table, mut rest) = (Map::new(), text[1..].trim_start());
+            let (mut table, mut rest) = (Map::new(), skip_blank(&text[1..]));
             while !rest.starts_with('}') {
                 let (name, more) = rest.split_once('=')?;
                 let (value, more) = toml_value(more)?;
                 table.insert(name.trim().trim_matches('"').into(), value);
-                rest = more.trim_start().trim_start_matches(',').trim_start();
+                rest = after_comma(more);
             }
             Some((table.into(), &rest[1..]))
         }
         _ => {
             let end = text.find([',', ']', '}', '\n', '#']).unwrap_or(text.len());
-            let word = text[..end].trim();
+            let word = Some(text[..end].trim()).filter(|word| !word.is_empty())?;
             Some((serde_json::from_str(word).unwrap_or_else(|_| word.into()), &text[end..]))
         }
     }
+}
+
+/// The next value of a list or a table.
+fn after_comma(text: &str) -> &str {
+    let text = skip_blank(text);
+    skip_blank(text.strip_prefix(',').unwrap_or(text))
 }
 
 /// The `[mcp_servers.<name>]` tables of a Codex config.
@@ -92,8 +110,9 @@ fn codex_servers(text: &str) -> Map<String, Value> {
                 Some((server, part)) if !name.ends_with('"') => (server.trim_matches('"').into(), Some(part.into())),
                 _ => (name.trim_matches('"').into(), None),
             });
-        } else if let (Some((server, part)), Some((name, _))) = (&table, clean.split_once('='))
+        } else if let (Some((server, part)), Some((name, value))) = (&table, clean.split_once('='))
             && !clean.starts_with('#')
+            && !value.is_empty()
         {
             let name = name.trim().trim_matches('"').to_string();
             // A list can go over more lines, so the value reads from the whole rest.
@@ -143,7 +162,7 @@ fn servers(home: &Path) -> Vec<(String, &'static str, PathBuf, String, Value)> {
 fn server(entry: &Value) -> Result<apps::Server> {
     let server = read_server(entry, true)?;
     let place = server.place();
-    if redact(&place) != place || server.url.contains('?') {
+    if redact(&place) != place || server.url.contains('?') || server.holds_key() {
         return Err("Its command or address has a key in it. Add this app yourself, and type the key in its own field.".into());
     }
     Ok(server)
@@ -230,8 +249,12 @@ pub fn all_skills(db: &Db) -> Result<Vec<Skill>> {
         found.extend(skills::in_file(Path::new(&item.path)).map(|skill| Skill { bots: item.bots, source: item.agent, on: true, ..skill }));
     }
     for entry in apps::list(db)?.into_iter().filter(|entry| !entry.server.root.is_empty() && !entry.app.bots.is_empty()) {
-        let from_app = skills::in_folder(&Path::new(&entry.server.root).join("skills")).into_iter();
-        found.extend(from_app.map(|skill| Skill { bots: entry.app.bots.clone(), source: entry.app.name.clone(), on: true, ..skill }));
+        // Before the person approved the app, its text must not reach a bot.
+        if entry.app.state != CONNECTED {
+            continue;
+        }
+        let from_app = skills::of_app(Path::new(&entry.server.root)).into_iter();
+        found.extend(from_app.map(|skill| Skill { bots: entry.app.bots.clone(), source: entry.app.name.clone(), on: true, from_app: true, ..skill }));
     }
     for skill in found {
         if all.iter().all(|known| known.name != skill.name) {
@@ -323,12 +346,25 @@ command = "no"
     }
 
     #[test]
+    fn a_comment_or_a_stray_sign_does_not_stop_the_codex_config() {
+        let config = "[mcp_servers.a]\nargs = [ # all\n  \"-y\", # yes\n  # none\n  \"b\" # last\n]\nenv = { A = \"1\", # one\n B = 2 }\n";
+        assert_eq!(codex_servers(config)["a"], json!({"args": ["-y", "b"], "env": {"A": "1", "B": 2}}));
+        for broken in ["[1, }", "[,", "{ a = }", "{ a = 1, ]", "{ a = ] }", "[ # x", "", "# x"] {
+            assert_eq!(toml_value(broken), None, "{broken}");
+            let config = format!("[mcp_servers.a]\nargs = {broken}\ncommand = \"x\"\n");
+            assert!(codex_servers(&config).get("a").is_none_or(|a| a["args"].is_null()), "{broken}");
+        }
+    }
+
+    #[test]
     fn no_secret_leaves_the_setup() {
         let local = server(&json!({"command": "npx", "args": ["x"], "env": {"API_KEY": "sk-1", "MODE": "fast"}})).unwrap();
         assert_eq!((local.secrets.len(), local.env.len()), (2, 0));
         for held in [
             json!({"command": "npx", "args": ["--api-key", "sk-1234567890abcdefghij"]}),
             json!({"url": "https://a.example/mcp?key=abc"}),
+            json!({"url": "https://a.example/s/550e8400-e29b-41d4-a716-446655440000/mcp"}),
+            json!({"command": "npx", "args": ["x", "9f8a7b6c5d4e3f2a1b0c9f8a7b6c5d4e"]}),
         ] {
             assert!(server(&held).unwrap_err().to_string().contains("has a key"), "{held}");
         }

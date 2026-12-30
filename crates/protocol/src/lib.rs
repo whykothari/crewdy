@@ -236,6 +236,8 @@ pub struct Skill {
     pub on: bool,
     /// The app or the agent that it comes from. Empty for a skill of Crewdy, which the person can edit.
     pub source: String,
+    /// An app wrote it, and not the person.
+    pub from_app: bool,
 }
 
 /// An app that the person connected: one MCP server. Bots reach it only through Crewdy.

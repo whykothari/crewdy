@@ -11,7 +11,7 @@ use crate::redact::redact;
 use crate::secrets::{self, Secrets};
 use crate::signin::{self, Pending};
 use crate::state::State;
-use crate::{Result, approvals, only_mine, state_path, web};
+use crate::{Result, approvals, catalog, only_mine, state_path, web};
 use crewdy_protocol::App;
 use std::collections::HashMap;
 use std::process::Command;
@@ -26,6 +26,7 @@ const APPROVE: &str = "approve";
 const NEEDS_SECRETS: &str = "secrets";
 const SIGN_IN: &str = "sign_in";
 const FAILED: &str = "failed";
+const KEY_IN_TEXT: &str = "Leave the key out of this text. Name it in the field for keys, and Crewdy asks for its value there.";
 
 type Slot = Arc<Mutex<Option<(Client, Instant)>>>;
 
@@ -105,25 +106,26 @@ fn server_from(place: &str, secrets: Vec<String>) -> Result<Server> {
         return Err("Use only letters, digits, - and _ for the name of a key".into());
     }
     if redact(place) != place {
-        return Err("Leave the key out of this text. Crewdy asks for it in a field that stays secret.".into());
+        return Err(KEY_IN_TEXT.into());
     }
     if place.contains("://") {
         web::check(place)?;
-        return Ok(Server { url: place.into(), secrets, ..Server::default() });
+        let server = Server { url: place.into(), secrets, ..Server::default() };
+        return if server.holds_key() { Err(KEY_IN_TEXT.into()) } else { Ok(server) };
     }
     let mut words = words(place)?;
     let is_env = |word: &String| word.split_once('=').is_some_and(|(name, _)| is_name(name));
     let first = words.iter().position(|word| !is_env(word)).ok_or("Type a web address or a command")?;
     let env = words.drain(..first).filter_map(|word| word.split_once('=').map(|(name, value)| (name.into(), value.into()))).collect();
     let command = words.remove(0);
-    Ok(Server { command, args: words, env, secrets, ..Server::default() })
+    let server = Server { command, args: words, env, secrets, ..Server::default() };
+    if server.holds_key() { Err(KEY_IN_TEXT.into()) } else { Ok(server) }
 }
 
 /// The program of a local app, ready to start.
 fn command(entry: &Entry, secrets: &Secrets) -> Result<Command> {
     let server = &entry.server;
-    let (root, data) = (server.root.as_str(), server.data(&entry.app.id).display().to_string());
-    let filled = |text: &str| text.replace("${PLUGIN_ROOT}", root).replace("${PLUGIN_DATA}", &data);
+    let filled = |text: &str| server.filled(text, &entry.app.id);
     let name = filled(&server.command);
     let program = if name.contains('/') {
         server.folder(&entry.app.id).join(&name)
@@ -134,7 +136,7 @@ fn command(entry: &Entry, secrets: &Secrets) -> Result<Command> {
     command.args(server.args.iter().map(|arg| filled(arg)));
     command.envs(server.env.iter().map(|(name, value)| (name, filled(value))));
     command.envs(&secrets.values);
-    command.env("PLUGIN_ROOT", root).env("PLUGIN_DATA", &data);
+    command.env("PLUGIN_ROOT", &server.root).env("PLUGIN_DATA", server.data(&entry.app.id));
     Ok(command)
 }
 
@@ -171,15 +173,19 @@ impl Crewdy {
         Ok(client)
     }
 
+    fn fingerprint(&self, entry: &Entry) -> Result<String> {
+        entry.server.fingerprint(&entry.app.id, &catalog::commit_of(&self.db, &entry.server.root)?)
+    }
+
     /// Why an app cannot open now, as its state and its problem. None when it can.
-    fn blocked(&self, entry: &Entry) -> Result<Option<(&'static str, String)>> {
+    pub(crate) fn blocked(&self, entry: &Entry) -> Result<Option<(&'static str, String)>> {
         if entry.app.secrets.iter().any(|name| !entry.app.saved.contains(name)) {
             return Ok(Some((NEEDS_SECRETS, String::new())));
         }
         if !entry.server.is_local() {
             return Ok(None);
         }
-        Ok(match entry.server.fingerprint() {
+        Ok(match self.fingerprint(entry) {
             Ok(now) if now == entry.approved => None,
             Ok(_) if entry.approved.is_empty() => Some((APPROVE, String::new())),
             Ok(_) => Some((APPROVE, "The command or the code of this app changed. Look at it again.".into())),
@@ -272,7 +278,7 @@ impl Crewdy {
         if entry.app.place != place {
             return Err("The command changed. Look at it again.".into());
         }
-        apps::set_approved(&self.db, id, &entry.server.fingerprint()?)?;
+        apps::set_approved(&self.db, id, &self.fingerprint(&entry)?)?;
         self.connect(id)
     }
 
@@ -329,6 +335,9 @@ impl Crewdy {
         if entry.server.is_local() {
             return Err("This app has no sign-in".into());
         }
+        // The old problem says nothing about this try.
+        apps::set_state(&self.db, id, &entry.app.state, "")?;
+        self.changed();
         let header = self.connections.asked.lock().unwrap().get(id).cloned().unwrap_or_default();
         let pending = signin::start(id, &entry.server.url, &header, &entry.server.scopes, &self.gateway.address(SIGNED_IN)?);
         let pending = pending.inspect_err(|error| {
@@ -386,7 +395,7 @@ mod tests {
         let local = server_from("MODE=fast npx -y 'my pkg' --at \"C:\\\\a b\" ''", Vec::new()).unwrap();
         assert_eq!((local.command.as_str(), local.env["MODE"].as_str()), ("npx", "fast"));
         assert_eq!(local.args, ["-y", "my pkg", "--at", "C:\\a b", ""]);
-        for bad in ["", "A=b", "http://a.example", "ftp://a.example", "npx 'a", "API_KEY=sk-1234567890abcdefghij npx x"] {
+        for bad in ["", "A=b", "http://a.example", "ftp://a.example", "npx 'a", "API_KEY=sk-1234567890abcdefghij npx x", "NOTES_KEY=abc npx x", "https://a.example/9f8a7b6c5d4e3f2a1b0c/mcp"] {
             assert!(server_from(bad, Vec::new()).is_err(), "{bad}");
         }
         assert!(server_from("npx x", vec!["A B".into()]).is_err());

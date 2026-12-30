@@ -100,13 +100,13 @@ pub fn cut(text: &str, limit: usize) -> String {
     }
 }
 
-/// Saves a prompt, and returns the ID of its turn.
 /// Who wrote a prompt when it was not the person: another bot, or an agent outside Crewdy.
 pub fn author(origin: &str, name_of: impl Fn(&str) -> String) -> Option<String> {
     let bot = origin.strip_prefix("bot:").map(name_of);
     bot.or_else(|| origin.strip_prefix(crate::outside::ORIGIN).map(|name| format!("{name} (outside Crewdy)")))
 }
 
+/// Saves a prompt, and returns the ID of its turn.
 pub fn add(db: &Db, chat: &str, bot: &str, origin: &str, prompt: &str, status: &str) -> Result<i64> {
     let conn = db.conn();
     conn.execute(
