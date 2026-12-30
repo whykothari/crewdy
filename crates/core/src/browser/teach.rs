@@ -221,7 +221,7 @@ impl Crewdy {
         self.control_computer(bot, true, "you")?;
         let browser = self.browsers.get(bot).ok_or("This browser is closed")?;
         let mut lesson = Lesson::default();
-        if let Some((address, ..)) = browser.place()? {
+        if let Ok(Some((address, ..))) = browser.place() {
             lesson.open(&address);
         }
         browser.seen().lesson = Some(lesson);
