@@ -48,6 +48,46 @@ pub struct Exchange {
     /// The tokens that the agent reports for this turn, or none.
     pub tokens: Option<Tokens>,
     pub calls: Vec<ToolCall>,
+    /// The files that the person attached to the prompt.
+    pub attached: Vec<BotFile>,
+    /// The files that the bot made or changed in this turn, the newest first.
+    pub made: Vec<BotFile>,
+}
+
+/// A file in the work folder of a bot.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BotFile {
+    /// The place in the work folder, such as "site/index.html".
+    pub path: String,
+    pub name: String,
+    /// "picture", "pdf", "text", or "other", from the bytes of the file.
+    pub kind: String,
+    pub size: u64,
+    /// When the file changed last.
+    pub time: u64,
+}
+
+/// What the preview of a file shows.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileView {
+    pub file: BotFile,
+    /// A picture as a data URL, or empty.
+    pub data: String,
+    /// The start of a text file, or empty.
+    pub text: String,
+    /// The text has more than the preview shows.
+    pub cut: bool,
+}
+
+/// A file that waits for its prompt. `send_prompt` takes the IDs.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Draft {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub size: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -111,6 +151,21 @@ pub struct Harness {
     pub version: String,
     /// What the agent itself said when it is not ready.
     pub problem: String,
+}
+
+/// A model that an agent offers, as the agent itself lists it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+    pub about: String,
+    /// The levels of thinking that the model takes, the lowest first. Empty when it has none.
+    pub efforts: Vec<String>,
+    /// The effort with no choice, or empty when the agent does not say.
+    pub effort: String,
+    /// The model with no choice.
+    pub is_default: bool,
 }
 
 /// One limit of a plan, as the provider reports it.
@@ -640,6 +695,9 @@ pub struct BotView {
     pub name: String,
     pub harness: String,
     pub harness_name: String,
+    /// The model and the effort that the person chose, or empty for the default of the agent.
+    pub model: String,
+    pub effort: String,
     pub mascot: Mascot,
     /// The time of the last avatar change, or none for the mascot.
     pub avatar: Option<u64>,

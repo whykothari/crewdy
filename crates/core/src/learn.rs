@@ -103,7 +103,7 @@ impl Crewdy {
     /// Lets an agent answer a prompt in an empty folder, with every tool refused.
     pub(crate) fn ask_quietly(&self, folder: &Path, harness: &dyn Harness, prompt: &str) -> Result<String> {
         let quiet = Quiet::default();
-        let turn = Turn { bot: "", folder, instructions: ROLE, prompt, session: None, gateway: None, walls: &Walls::default() };
+        let turn = Turn { bot: "", folder, instructions: ROLE, prompt, session: None, gateway: None, walls: &Walls::default(), files: &[], model: "", effort: "" };
         harness.run(&turn, &quiet, &self.quiet).map_err(|halt| format!("{halt:?}"))?;
         Ok(quiet.0.into_inner().unwrap())
     }

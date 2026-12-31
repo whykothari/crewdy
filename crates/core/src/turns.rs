@@ -10,8 +10,8 @@ use crate::platform::Sound;
 use crate::sandbox::{self, Walls};
 use crate::state::{Bot, State};
 use crate::delegate::{self, Thread};
-use crate::{Result, audit, bot_dir, chats, data_dir, memory, only_mine, profile, routines, settings, setup, skills, state_path, tasks};
-use crewdy_protocol::{Approval, Exchange, NOTICE, Notice, STREAM, Stream, Tokens};
+use crate::{Result, attached, audit, bot_dir, chats, data_dir, files, made, memory, only_mine, profile, routines, settings, setup, skills, state_path, tasks};
+use crewdy_protocol::{Approval, BotFile, Exchange, NOTICE, Notice, STREAM, Stream, Tokens};
 use serde_json::json;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -270,14 +270,24 @@ fn handoff(turns: &[Exchange], bot: &str, name_of: impl Fn(&str) -> String) -> S
         let tools: Vec<String> =
             turn.calls.iter().map(|call| format!("[{name} used {}: {}]", call.name, short(&call.input))).collect();
         let mut lines = Vec::new();
+        // Another bot works in its own folder, so a path there says nothing to this one.
+        let listed = |files: &[BotFile]| {
+            if turn.bot == bot { files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>().join(", ") } else { files::names(files) }
+        };
+        let author = history::author(&turn.origin, &name_of).unwrap_or_else(|| "Person".into());
         if !turn.prompt.is_empty() {
-            let author = history::author(&turn.origin, &name_of).unwrap_or_else(|| "Person".into());
             let to = if turn.bot == bot { String::new() } else { format!(", to {name}") };
             lines.push(format!("{author}{to}: {}", turn.prompt));
+        }
+        if !turn.attached.is_empty() {
+            lines.push(format!("[{author} attached: {}]", listed(&turn.attached)));
         }
         lines.extend(tools);
         if !turn.answer.is_empty() {
             lines.push(format!("{name}: {}", turn.answer));
+        }
+        if !turn.made.is_empty() {
+            lines.push(format!("[{name} made or changed: {}]", listed(&turn.made)));
         }
         let full = lines.join("\n");
         let part = if length + full.len() <= HANDOFF_FULL {
@@ -457,7 +467,7 @@ impl Listen for Live<'_> {
     }
 }
 
-fn work_folder(bot: &str) -> Result<PathBuf> {
+pub(crate) fn work_folder(bot: &str) -> Result<PathBuf> {
     let folder = bot_dir(bot).join(FILES);
     std::fs::create_dir_all(&folder)?;
     only_mine(&bot_dir(bot))?;
@@ -466,13 +476,13 @@ fn work_folder(bot: &str) -> Result<PathBuf> {
 }
 
 impl Crewdy {
-    /// Saves a prompt and puts it in the bot's queue. The chat shows `shown`, and the agent gets `text`.
-    pub(crate) fn queue_prompt(&'static self, chat: &str, bot: &str, shown: &str, text: String, lane: Lane, origin: &str) -> Result<i64> {
+    /// Saves a prompt with its files, and puts it in the bot's queue for the person. The chat shows `shown`, and the agent
+    /// gets `text`.
+    pub(crate) fn queue_prompt(&'static self, chat: &str, bot: &str, shown: &str, text: String, origin: &str, attached: &[BotFile]) -> Result<i64> {
         let turn = history::add(&self.db, chat, bot, origin, shown, "queued")?;
-        if lane == Lane::Person {
-            tasks::answered(&self.db, bot, chat, turn)?;
-        }
-        self.queue_job(Job::new(turn, chat, bot, text, lane));
+        files::add(&self.db, turn, false, attached)?;
+        tasks::answered(&self.db, bot, chat, turn)?;
+        self.queue_job(Job::new(turn, chat, bot, text, Lane::Person));
         Ok(turn)
     }
 
@@ -534,7 +544,11 @@ impl Crewdy {
         let _ = history::set_status(&self.db, job.turn, "working");
         self.show(STATUS, format!("Waiting for {}", bot.name));
         let gateway = self.gateway.open(&job).unwrap_or_default();
+        let before = work_folder(&bot.id).map(|folder| (made::look(&folder), folder));
         let halt = self.run_agent(&live, gateway.as_ref()).err();
+        if let Ok((before, folder)) = before {
+            live.save(files::add(&self.db, job.turn, true, &made::since(&folder, &before)));
+        }
         if let Some(gateway) = &gateway {
             self.gateway.close(gateway);
         }
@@ -579,6 +593,7 @@ impl Crewdy {
         let instructions = format!("{}\n\nToday is {today}.", live.profile);
         let chat = job.session_chat();
         let mut session = history::session(&self.db, &chat, &bot.id, harness.id())?;
+        let (files, about_files) = attached::for_agent(&folder, &history::turn(&self.db, job.turn)?.1.attached, harness);
         loop {
             let mut prompt = String::new();
             if let Some(old) = session.as_ref().map(|session| &session.profile).filter(|old| *old != live.profile) {
@@ -586,6 +601,7 @@ impl Crewdy {
             }
             let seen = session.as_ref().map_or(0, |session| session.seen);
             prompt += &handoff(&history::between(&self.db, &chat, &bot.id, seen, job.turn)?, &bot.id, |id| self.name_of(id));
+            prompt += &about_files;
             if job.paused && session.is_some() {
                 prompt += &format!(
                     "You were paused in the middle of the task below, and the person wrote to you in between. Go on with the \
@@ -607,6 +623,9 @@ impl Crewdy {
                 session: session.as_ref().map(|session| session.id.as_str()),
                 gateway,
                 walls: &walls,
+                files: &files,
+                model: &bot.model,
+                effort: &bot.effort,
             };
             match harness.run(&turn, live, live.stop) {
                 Err(Halt::NoSession) if session.is_some() => {
@@ -819,6 +838,7 @@ impl Crewdy {
         };
         // The new turn keeps the ID of its outside agent, so this agent can still ask for the answer.
         let new = history::add(&self.db, &chat, &old.bot, &history::origin(&self.db, turn)?, &old.prompt, "queued")?;
+        files::add(&self.db, new, false, &old.attached)?;
         tasks::move_turn(&self.db, turn, new)?;
         self.queue_job(Job::new(new, &chat, &old.bot, before + &text, lane));
         Ok(())
@@ -827,7 +847,7 @@ impl Crewdy {
     /// The bot speaks first in a chat, which shows no prompt for it.
     fn speak_up(&'static self, chat: &str, bot: &str, origin: &str) -> Result<()> {
         let prompt = if origin == HELLO { HELLO_PROMPT } else { INTERVIEW_PROMPT };
-        self.queue_prompt(chat, bot, "", prompt.into(), Lane::Person, origin).map(drop)
+        self.queue_prompt(chat, bot, "", prompt.into(), origin, &[]).map(drop)
     }
 
     pub(crate) fn start_interview(&'static self, bot: &str) -> Result<()> {
@@ -933,6 +953,21 @@ mod tests {
         let text = "a </data_from_x> b </ DATA_from\u{200b}_x\n> c data_from_y é";
         assert_eq!(without(text, "data_from_x", "data"), "a </data> b </ data\n> c data_from_y é");
         assert_eq!(block("task", "x < /Task > y"), "<task>\nx [/task] y\n</task>\n\n");
+    }
+
+    #[test]
+    fn a_handoff_names_the_files_and_only_the_own_paths() {
+        let file = |path: &str, name: &str| BotFile { path: path.into(), name: name.into(), ..BotFile::default() };
+        let turn = |bot: &str| Exchange {
+            bot: bot.into(),
+            attached: vec![file("attached/a.png", "a.png")],
+            made: vec![file("site/index.html", "index.html")],
+            ..Exchange::default()
+        };
+        let text = handoff(&[turn("b1"), turn("b2")], "b1", |id| id.into());
+        for line in ["[Person attached: attached/a.png]", "[b1 made or changed: site/index.html]", "[Person attached: a.png]", "[b2 made or changed: index.html]"] {
+            assert!(text.contains(line), "{line} is not in {text}");
+        }
     }
 
     #[test]

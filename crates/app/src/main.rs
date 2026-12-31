@@ -13,7 +13,7 @@ use crewdy_protocol::{LINES, Settings};
 use crewdy_server::{Events, Options};
 use serde_json::{Value, json};
 use std::os::unix::net::UnixListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -151,6 +151,11 @@ impl Host for TestHost {
 
     fn open(&self, url: &str) -> std::io::Result<()> {
         eprintln!("open: {url}");
+        Ok(())
+    }
+
+    fn show_in_folder(&self, path: &Path) -> std::io::Result<()> {
+        eprintln!("show in folder: {}", path.display());
         Ok(())
     }
 
@@ -390,6 +395,8 @@ fn start(app: &mut tauri::App, starts: Option<UnixListener>) -> Result<()> {
     let window = WebviewWindowBuilder::new(&handle, WINDOW, WebviewUrl::App("index.html".into()))
         .title("Crewdy")
         .initialization_script(&connect)
+        // With this handler of Tauri on, a dropped file never reaches the page.
+        .disable_drag_drop_handler()
         .inner_size(1180.0, 720.0)
         .min_inner_size(820.0, 520.0);
     // On macOS the page draws its own top bar under the window buttons.

@@ -27,6 +27,9 @@ pub struct Bot {
     pub name: String,
     /// The ID of the harness that answers for this bot.
     pub harness: String,
+    /// The model and the effort for the agent, or empty for its default. They belong to this agent only.
+    pub model: String,
+    pub effort: String,
     /// The bot's job in one line. Its longer instructions are in bots/<id>/instructions.md.
     pub role: String,
     /// The mascot color that the person chose. None is a color from the ID.
@@ -60,6 +63,10 @@ struct StoredBot {
     #[serde(default)]
     harness: Option<String>,
     #[serde(default)]
+    model: String,
+    #[serde(default)]
+    effort: String,
+    #[serde(default)]
     role: String,
     #[serde(default)]
     color: Option<String>,
@@ -90,6 +97,8 @@ impl From<StoredBot> for Bot {
                 .harness
                 .filter(|id| harness::find(id).is_some())
                 .unwrap_or_else(|| harness::DEFAULT.into()),
+            model: stored.model,
+            effort: stored.effort,
             role: stored.role,
             color: stored.color,
             avatar: stored.avatar,
@@ -110,6 +119,8 @@ impl Bot {
             id: id.into(),
             name: name.into(),
             harness: harness.into(),
+            model: String::new(),
+            effort: String::new(),
             role: String::new(),
             color: None,
             avatar: None,
@@ -247,7 +258,12 @@ impl State {
         if harness::find(harness).is_none() {
             return Err(format!("Crewdy has no harness {harness}").into());
         }
-        self.bot_mut(id)?.harness = harness.into();
+        let bot = self.bot_mut(id)?;
+        if bot.harness != harness {
+            bot.harness = harness.into();
+            // Another agent has other models.
+            (bot.model, bot.effort) = Default::default();
+        }
         Ok(())
     }
 
@@ -435,7 +451,12 @@ mod tests {
         assert!(state.add_bot("nova", harness::DEFAULT).is_err());
         let id = state.bots[0].id.clone();
         assert!(state.set_harness(&id, "nope").is_err());
-        assert!(state.set_harness(&id, harness::DEFAULT).is_ok());
+        let bot = state.bot_mut(&id).unwrap();
+        (bot.model, bot.effort) = ("m1".into(), "high".into());
+        state.set_harness(&id, harness::DEFAULT).unwrap();
+        assert_eq!(state.bot(&id).unwrap().model, "m1");
+        state.set_harness(&id, "claude").unwrap();
+        assert_eq!((state.bot(&id).unwrap().model.as_str(), state.bot(&id).unwrap().effort.as_str()), ("", ""));
     }
 
     #[test]
