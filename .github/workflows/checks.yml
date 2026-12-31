@@ -51,6 +51,7 @@ jobs:
             target
             !target/test-report
           key: ${{ matrix.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ matrix.os }}-${{ env.RUSTUP_TOOLCHAIN }}-
       # The build script of the speech library downloads it, and that download can fail for a moment.
       - run: for n in 1 2 3; do cargo check -p crewdy-core && exit; sleep 20; done; exit 1
         if: matrix.group != 'page'
