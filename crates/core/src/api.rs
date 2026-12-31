@@ -632,6 +632,11 @@ impl Crewdy {
             "view_file" => Ok(serde_json::to_value(self.view_file(&arg::<String>(args, "bot")?, &arg::<String>(args, "path")?)?)?),
             "show_file" => self.show_file(&arg::<String>(args, "bot")?, &arg::<String>(args, "path")?).and_then(|()| done()),
             "save_file" => Ok(json!(self.save_file(&arg::<String>(args, "bot")?, &arg::<String>(args, "path")?)?)),
+            "show_approval_file" => {
+                let file = self.approvals.file(&arg::<String>(args, "id")?).ok_or("This question is gone")?;
+                self.host.show_in_folder(&file)?;
+                done()
+            }
             "dictate" => self.dictate(arg(args, "bot")?, arg::<Option<bool>>(args, "task")?.unwrap_or(false)).and_then(|()| done()),
             "copy_chat" => self.host.copy(self.transcript(&arg::<String>(args, "bot")?)?).and_then(|()| done()),
             "voices" => Ok(json!(self.voices())),

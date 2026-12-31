@@ -5,7 +5,7 @@
 use crate::api::Crewdy;
 use crate::approvals::Ask;
 use crate::turns::{FILES, Job};
-use crate::{Result, bot_dir, data_dir, hash, pdf};
+use crate::{Result, attached, bot_dir, data_dir, hash, pdf};
 use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Document, IncrementalDocument, Object, ObjectId, Stream, decode_text_string, dictionary, text_string};
 use serde_json::{Map, Value, json};
@@ -553,12 +553,14 @@ fn file_name(path: &Path) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
-/// The first free name for the filled copy, next to the form.
-fn free_name(form: &Path) -> PathBuf {
+/// The first free name for the filled copy, next to the form. The copy of a form that the person attached goes in the work
+/// folder itself, because the attached files are not work of the bot, and they go with their chat.
+fn free_name(folder: &Path, form: &Path) -> PathBuf {
+    let place = form.parent().filter(|place| !place.starts_with(folder.join(attached::FOLDER))).unwrap_or(folder);
     let stem = form.file_stem().unwrap_or_default().to_string_lossy();
     let stem = stem.split(" (filled").next().unwrap_or_default();
     let names = (1..).map(|at| if at == 1 { format!("{stem} (filled).pdf") } else { format!("{stem} (filled {at}).pdf") });
-    names.map(|name| form.with_file_name(name)).find(|path| !path.exists()).unwrap_or_default()
+    names.map(|name| place.join(name)).find(|path| !path.exists()).unwrap_or_default()
 }
 
 /// Each text in the input of a tool.
@@ -609,11 +611,11 @@ impl Crewdy {
 
     /// Fills a copy of a form. The person sees the filled file and each value first.
     pub(crate) fn fill_form(&'static self, job: &Job, name: &str, values: &Value, wait: Duration) -> Result<String> {
-        let folder = bot_dir(&job.bot).join(FILES);
+        let folder = bot_dir(&job.bot).join(FILES).canonicalize()?;
         let form = own_file(&folder, name)?;
         let values = values.as_object().filter(|values| !values.is_empty()).ok_or("Give the values as an object, such as {\"Full name\": \"…\"}")?;
         let (filled, changes) = fill(&fs::read(&form)?, values)?;
-        let new = free_name(&form);
+        let new = free_name(&folder, &form);
         let (own, hash) = (bot_dir(&job.bot).join(FORMS), hash::hex(&filled));
         let waiting = own.join(WAITING).join(&hash);
         fs::create_dir_all(&waiting)?;
@@ -634,7 +636,7 @@ impl Crewdy {
         File::create_new(&new)?.write_all(&filled)?;
         let kept = own.join(&hash);
         if kept.exists() { fs::remove_dir_all(&waiting)? } else { fs::rename(&waiting, kept)? }
-        let place = new.strip_prefix(folder.canonicalize()?).unwrap_or(&new);
+        let place = new.strip_prefix(&folder).unwrap_or(&new);
         Ok(format!("The person said yes. The filled form is {}. The original did not change. Send exactly this file, because Crewdy stops a changed one.", place.display()))
     }
 }
@@ -738,9 +740,9 @@ pub mod tests {
         let files = folder.join("files");
         assert_eq!(file_name(&own_file(&files, "rent.pdf").unwrap()), "rent.pdf");
         assert!(own_file(&files, "../secret.pdf").is_err() && own_file(&files, "none.pdf").is_err() && own_file(&files, "").is_err());
-        assert_eq!(file_name(&free_name(&files.join("rent.pdf"))), "rent (filled).pdf");
+        assert_eq!(file_name(&free_name(&files, &files.join("rent.pdf"))), "rent (filled).pdf");
         fs::write(files.join("rent (filled).pdf"), "x").unwrap();
-        assert_eq!(file_name(&free_name(&files.join("rent (filled).pdf"))), "rent (filled 2).pdf");
+        assert_eq!(file_name(&free_name(&files, &files.join("rent (filled).pdf"))), "rent (filled 2).pdf");
         let kept = folder.join(FORMS).join(hash::hex(b"x"));
         fs::create_dir_all(&kept).unwrap();
         fs::write(kept.join("rent (filled).pdf"), "x").unwrap();

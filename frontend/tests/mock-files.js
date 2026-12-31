@@ -44,6 +44,7 @@ Object.assign(commands, {
     return { file, data, text, cut: text.length > 20_000 };
   },
   show_file: ({ bot, path }) => { fileOf(bot, path); },
+  show_approval_file: () => {},
   save_file: ({ bot, path }) => `/Users/me/Downloads/${fileOf(bot, path).name}`,
   list_models: async ({ harness }) => {
     await wait(20);
