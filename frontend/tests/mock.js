@@ -126,7 +126,7 @@ const commands = {
     const bots = views.bots.map(({ color, ...bot }) => {
       const first = bot.name[0].toUpperCase();
       const mascot = { letter: /[A-Z]/.test(first) ? first : "W", color, hex: COLORS.find(([name]) => name === color)[1] };
-      const turns = Object.keys(views.history).flatMap(turnsOf).filter((turn) => turn.bot === bot.id);
+      const turns = Object.keys(views.history).filter((chat) => !chat.includes("~side~")).flatMap(turnsOf).filter((turn) => turn.bot === bot.id);
       return { ...bot, mascot, needs: waits.filter((item) => item.bot === bot.id).length, state: stateOf(views.approvals.filter((item) => item.bot === bot.id), turns) };
     });
     const chats = views.chats.map((chat) => ({ ...chat, needs: waits.filter((item) => item.chat === chat.id).length,
@@ -134,7 +134,7 @@ const commands = {
     return structuredClone({ ...views, bots, chats, history, needs: waits.length, proposals: memories.filter((item) => !item.confirmed) });
   },
   check_harnesses: async () => { await wait(20); return structuredClone(views.harnesses); },
-  history_page: ({ chat, before }) => structuredClone(turnsOf(chat).filter((turn) => turn.id < before).slice(-PAGE)),
+  history_page: ({ chat, before }) => structuredClone(turnsOf(chat).filter((turn) => !before || turn.id < before).slice(-PAGE)),
   search_history: ({ text }) => {
     const find = text.toLowerCase();
     return [...views.bots, ...views.chats].flatMap(({ id }) => turnsOf(id).flatMap((turn) => {
@@ -215,11 +215,12 @@ const commands = {
   set_memory_off: ({ id, bot: from, off }) => { memory(id).off_for = [...memory(id).off_for.filter((item) => item !== from), ...(off ? [from] : [])]; },
   list_routines: ({ bot: id }) => structuredClone(routines.filter((item) => !id || item.bot === id)),
   save_routine: ({ routine }) => {
-    if (routine.schedule.split(/\s+/).length !== 5) throw "A schedule has 5 fields: minute, hour, day, month, weekday. For example: 0 8 * * mon-fri";
+    if (routine.at && routine.schedule) throw "Use a schedule or one date, and not both";
+    if (!routine.at && routine.schedule.split(/\s+/).length !== 5) throw "A schedule has 5 fields: minute, hour, day, month, weekday. For example: 0 8 * * mon-fri";
     if (routine.kind === "tracker" && !/^https?:\/\//.test(routine.url)) throw "Use an address that starts with https:// or http://";
     const old = routines.find((item) => item.id === routine.id);
     if (old) return Object.assign(old, routine).id;
-    routines.push({ next: now() + 3600, last: 0, kind: "routine", url: "", level: "notice", problem: "", ...routine, id: (lastId += 1) });
+    routines.push({ next: now() + 3600, last: 0, kind: "routine", url: "", level: "notice", problem: "", at: "", quiet: false, ...routine, ...(routine.at ? { next: Math.floor(new Date(routine.at.replace(" ", "T")) / 1000) } : {}), id: (lastId += 1) });
     return lastId;
   },
   delete_routine: ({ id }) => { routines = routines.filter((item) => item.id !== id); },
@@ -367,7 +368,7 @@ window.mockAsk = (chat, command, change = {}) => {
   mockTool(chat, { name: "Shell", input: command });
   const turn = openTurn(chat);
   turn.status = "waiting";
-  views.approvals.push({ id: `ask-${(lastId += 1)}`, warnings: [], chat, bot: turn.bot, exchange: turn.id, tool: "Shell", title: "Run a command", detail: command, sensitive: null, rule: change.sensitive ? null : `Shell: ${command}`, created: now(), expires: now() + 600, ...change });
+  views.approvals.push({ id: `ask-${(lastId += 1)}`, warnings: [], fields: [], chat, bot: turn.bot, exchange: turn.id, tool: "Shell", title: "Run a command", detail: command, sensitive: null, rule: change.sensitive ? null : `Shell: ${command}`, created: now(), expires: now() + 600, ...change });
   mockEmit("changed");
 };
 window.mockFail = (chat, error, status = "failed") => { endTurn(chat, { status, error }); mockEmit("changed"); };

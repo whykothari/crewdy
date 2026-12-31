@@ -1,0 +1,186 @@
+// Reminders, quiet runs, a message that the person changes before it goes out, and side chats, against the real core.
+import assert from "node:assert/strict";
+import { SEND, serveNotes } from "./notes-app.mjs";
+import { act, call, crew, ended, openCrew, say, shot, test, tool, turns, typed, until } from "./server-kit.mjs";
+
+const AT = "2031-01-02 09:30";
+const routine = (bot, change = {}) => ({ id: 0, bot, name: "Look", instruction: "Look at my mail", schedule: "0 8 * * *", on: true, ...change });
+const send = (card) => card.getByRole("button", { name: "Send", exact: true }).click();
+const runNow = async (server, id) => {
+  const before = (await call(server, "routine_runs", { id })).length;
+  await call(server, "run_routine", { id });
+  const [run] = await until(() => call(server, "routine_runs", { id }), ([run, ...more]) => more.length === before && ["done", "quiet", "failed"].includes(run.status));
+  return run;
+};
+
+await test("a bot sets a reminder with no question, the chat has Undo, and the reminder comes as its message", async ({ page, server }) => {
+  const [nova] = await openCrew(page, server, "Nova");
+  await typed(page, tool("create_reminder", { text: "Call Sam", at: AT }));
+  await page.waitForSelector(".call-name >> text=Set a reminder");
+  await page.waitForSelector(".reply >> text=Made reminder 1 for 2031-01-02 09:30");
+  const [saved] = await call(server, "list_routines", { bot: nova });
+  assert.deepEqual([saved.kind, saved.name, saved.at, saved.level, saved.on], ["reminder", "Call Sam", AT, "notice", true]);
+  await page.click(".call-line >> text=Undo");
+  await until(() => call(server, "list_routines"), (list) => !list.length);
+  await page.waitForFunction(() => !document.querySelector(".call-line"));
+
+  await typed(page, tool("create_reminder", { text: "Buy milk", at: AT, level: "info" }));
+  const [milk] = await until(() => call(server, "list_routines"), (list) => list.length === 1);
+  await until(() => turns(server, nova), ended);
+  await call(server, "run_routine", { id: milk.id });
+  await page.waitForSelector(".routine-line >> text=Reminder");
+  await shot(page, "reminder");
+  const last = (await turns(server, nova)).at(-1);
+  assert.deepEqual([last.prompt, last.answer, last.status, last.harness], ["", "Buy milk", "done", ""], "no agent ran");
+  for (const [input, why] of [[{ text: "x", at: "2020-01-02 09:30" }, /over already/], [{ text: "x", at: "at 5" }, /not a date/]]) {
+    const turn = await say(server, nova, tool("create_reminder", input));
+    assert.match(turn.answer + turn.calls[0].output, why);
+  }
+});
+
+await test("a reminder shows its notice in the quiet hours too", async ({ page, server }) => {
+  const [nova] = await openCrew(page, server, "Nova", "Rex");
+  await page.waitForSelector("#title >> text=Rex");
+  await call(server, "set_settings", { settings: { ...await call(server, "settings"), quiet_from: "00:00", quiet_to: "23:59" } });
+  const id = await call(server, "save_routine", { routine: routine(nova, { kind: "reminder", instruction: "Call Sam", schedule: "", at: AT, level: "notice" }) });
+  await call(server, "run_routine", { id });
+  await page.click(".notice-text >> text=Call Sam");
+  await page.waitForSelector("#title >> text=Nova");
+  await page.waitForSelector(".reply >> text=Call Sam");
+});
+
+await test("the person makes a reminder in the window, and a bot asks before it makes work for one date", async ({ page, server }) => {
+  const [nova] = await openCrew(page, server, "Nova");
+  await page.click('#profile [data-key="tab-Routines"]');
+  await page.click("text=New routine…");
+  await page.selectOption("#routine-kind select", { label: "Reminder" });
+  await page.fill("#routine-instruction", "Call Sam about Friday");
+  await page.fill("#routine-when [type=date]", "2031-01-02");
+  await page.fill("#routine-when [type=time]", "09:30");
+  await page.click("#routine >> text=Save");
+  await page.waitForSelector(".item-name >> text=Call Sam about Friday");
+  const [saved] = await call(server, "list_routines", { bot: nova });
+  assert.deepEqual([saved.kind, saved.at, saved.schedule], ["reminder", AT, ""]);
+  const once = { name: "Trip list", instruction: "Make my packing list", at: AT };
+  const refused = await act(server, nova, "create_routine", once, "refuse");
+  assert.match(refused.approval.detail, /When: Once, 2031-01-02 09:30/);
+  assert.equal((await call(server, "list_routines")).length, 1);
+  await act(server, nova, "create_routine", once, "once");
+  const made = (await call(server, "list_routines")).find((item) => item.kind === "routine");
+  assert.deepEqual([made.at, made.schedule, made.quiet, made.on], [AT, "", true, true]);
+  await assert.rejects(call(server, "save_routine", { routine: routine(nova, { at: AT }) }), /not both/);
+});
+
+await test("a quiet run leaves no message, a routine that always reports does, and so does the first taught run", async ({ page, server }) => {
+  const [nova] = await openCrew(page, server, "Nova");
+  const nothing = { instruction: "[[nothing to report]]" };
+  const quiet = await call(server, "save_routine", { routine: routine(nova, { ...nothing, quiet: true }) });
+  assert.equal((await runNow(server, quiet)).status, "quiet");
+  assert.deepEqual(await turns(server, nova), []);
+  const loud = await call(server, "save_routine", { routine: routine(nova, nothing) });
+  assert.equal((await runNow(server, loud)).status, "done");
+  const taught = await call(server, "save_routine", { routine: routine(nova, { ...nothing, steps: "Open https://a.example", quiet: true }) });
+  assert.equal((await runNow(server, taught)).status, "done");
+  assert.equal((await runNow(server, taught)).status, "quiet");
+  await page.click('#profile [data-key="tab-Routines"]');
+  await page.click(".item >> text=Runs");
+  await page.waitForSelector(".run-status >> text=Nothing to report");
+  await shot(page, "quiet-run");
+});
+
+await test("a message goes out with the text of the person, and the bot hears what changed", async ({ page, server }) => {
+  const notes = await serveNotes();
+  notes.app.tools.push(SEND);
+  try {
+    const [nova] = await openCrew(page, server, "Nova");
+    await call(server, "add_connection", { name: "Mail", place: notes.url });
+    await call(server, "set_app_bot", { app: "mail", bot: nova, on: true });
+    const draft = { to: "sam@example.com", subject: "Friday", body: "Can we meet on Friday?" };
+    await typed(page, tool("mail__send_message", draft));
+    const card = page.locator(".approval");
+    await card.getByLabel("Subject").waitFor();
+    await card.getByLabel("Body").fill("x".repeat(201));
+    await send(card);
+    await card.locator(".field-error >> text=Use 200 characters or fewer").waitFor();
+    // A private detail that the person typed gets the same warning as one of the bot.
+    await card.getByLabel("Body").fill("My card is 4111 1111 1111 1111");
+    await send(card);
+    await card.locator(".approval-warnings >> text=1111").waitFor();
+    assert.deepEqual(notes.app.sent, []);
+    await card.getByLabel("Subject").fill("");
+    await card.getByLabel("Body").fill("Can we meet on Monday?");
+    await shot(page, "message-card");
+    await send(card);
+    await page.waitForSelector(".reply >> text=Sent to sam@example.com");
+    assert.deepEqual(notes.app.sent, [{ to: "sam@example.com", body: "Can we meet on Monday?" }]);
+    const [turn] = (await turns(server, nova)).slice(-1);
+    assert.match(turn.answer, /The person changed your message on the card/);
+    assert.deepEqual(JSON.parse(turn.calls[0].input), notes.app.sent[0]);
+    await page.click(".call summary");
+    await page.waitForSelector(".call-who >> text=You changed this message, then sent it");
+    assert.equal((await page.locator(".call-body pre").allTextContents()).at(-1), "Sent to sam@example.com");
+    const log = await call(server, "audit_page", {});
+    assert.ok(log.some((line) => line.kind === "decision" && /Monday/.test(line.input) && line.who === "you"));
+
+    // Send with no change sends the words of the bot, and a tool that sends nothing has the old card.
+    const same = await act(server, nova, "mail__send_message", draft, "once");
+    assert.deepEqual([notes.app.sent[1], /changed your message/.test(same.turn.answer)], [draft, false]);
+    const { approval } = await act(server, nova, "mail__add_note", { text: "Tea" }, "refuse");
+    assert.deepEqual(approval.fields, []);
+  } finally { notes.close(); }
+});
+
+await test("a side chat answers while the bot works, and nothing of it goes in the main chat", async ({ page, server }) => {
+  const [nova] = await openCrew(page, server, "Nova");
+  await say(server, nova, "My trip is to Japan");
+  await typed(page, "slow");
+  await page.waitForSelector("#stop:not([hidden])");
+  await typed(page, "/btw What is a visa?");
+  await page.waitForSelector("#aside-messages .reply >> text=You said: What is a visa?");
+  await shot(page, "side-chat");
+  const main = await turns(server, nova);
+  assert.deepEqual(main.map((turn) => turn.prompt), ["My trip is to Japan", "slow"]);
+  assert.equal(main[1].status, "working", "the bot still works");
+  const [side] = await call(server, "list_side_chats", { chat: nova });
+  assert.deepEqual([side.title, side.turns], ["What is a visa?", 1]);
+
+  // It has tools that read, and none that starts work or changes something.
+  const ask = async (text) => {
+    const count = (await turns(server, side.id)).length;
+    await call(server, "ask_side", { chat: nova, side: side.id, text });
+    return (await until(() => turns(server, side.id), (list) => list.length > count && ended(list))).at(-1);
+  };
+  assert.equal((await ask(tool("list_pages", {}))).calls[0].status, "done");
+  for (const name of ["create_reminder", "create_routine", "create_task", "notify_user", "browser_open", "remember"]) {
+    assert.notEqual((await ask(tool(name, { text: "x", at: AT }))).calls[0].status, "done", name);
+  }
+  assert.deepEqual(await call(server, "list_routines"), []);
+
+  // An approval works in the panel.
+  await page.fill("#aside-prompt", "run echo hello");
+  await page.press("#aside-prompt", "Enter");
+  await page.click("#aside-messages .approval >> text=Allow once");
+  await page.waitForFunction(() => !document.querySelector("#aside-messages .approval"));
+  await page.click("#stop");
+  await until(() => turns(server, nova), ended);
+
+  await page.click("#aside-list");
+  await page.locator("#aside-messages .item >> text=Delete").click();
+  await page.click("#confirm-ok");
+  await page.waitForSelector("text=No side chats yet");
+  assert.deepEqual(await turns(server, side.id), []);
+  await call(server, "ask_side", { chat: nova, text: "One more" });
+  await call(server, "delete_chat", { bot: nova });
+  assert.deepEqual(await call(server, "list_side_chats", { chat: nova }), [], "it goes with its main chat");
+});
+
+await test("the lead bot of a group answers on the side, and a wrong side chat does nothing", async ({ server }) => {
+  const [nova, rex] = await crew(server, "Nova", "Rex");
+  const group = await call(server, "save_chat", { chat: { id: "", kind: "group", name: "Trip", bots: [rex, nova] } });
+  const id = await call(server, "ask_side", { chat: group, text: "Who leads?" });
+  const [turn] = await until(() => turns(server, id), ended);
+  assert.deepEqual([turn.bot, turn.origin], [rex, "side"]);
+  await assert.rejects(call(server, "ask_side", { chat: nova, side: id, text: "x" }), /another chat/);
+  await assert.rejects(call(server, "delete_side_chat", { id: nova }), /no side chat/);
+  await assert.rejects(call(server, "ask_side", { chat: nova, text: " " }), /Type a prompt first/);
+});

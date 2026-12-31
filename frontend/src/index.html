@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="setup.css">
   <link rel="stylesheet" href="share.css">
   <link rel="stylesheet" href="browser.css">
+  <link rel="stylesheet" href="side.css">
   <script src="bridge.js" defer></script>
   <script src="markdown.js" defer></script>
   <script src="work.js" defer></script>
@@ -18,6 +19,8 @@
   <script src="setup.js" defer></script>
   <script src="share.js" defer></script>
   <script src="browser.js" defer></script>
+  <script src="drafts.js" defer></script>
+  <script src="side.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -126,6 +129,23 @@
     <aside id="details" class="details">
       <div id="details-resizer" class="resizer left" role="separator" aria-orientation="vertical" aria-label="Resize the details" tabindex="0"></div>
       <div id="profile"></div>
+      <section id="aside" class="aside" aria-labelledby="aside-title" hidden>
+        <header class="aside-head">
+          <h2 id="aside-title"></h2>
+          <button id="aside-new" class="icon" type="button" aria-label="New side chat" title="New side chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+          <button id="aside-list" class="icon" type="button" aria-label="Old side chats" title="Old side chats"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7.5V12l3 2M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16"/></svg></button>
+          <button id="aside-close" class="icon" type="button" aria-label="Close the side chat" title="Close (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+        </header>
+        <div id="aside-messages" class="aside-messages" tabindex="-1"></div>
+        <div id="aside-retry" class="retry-bar" role="group" aria-label="Try again" hidden></div>
+        <form id="aside-composer" class="composer">
+          <div class="composer-row">
+            <textarea id="aside-prompt" rows="1" aria-label="Question on the side"></textarea>
+            <button id="aside-stop" class="stop" type="button" aria-label="Stop the side answer" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg></button>
+            <button id="aside-send" class="voice send" type="submit" aria-label="Ask" title="Ask (Return)"><svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m0 0-6 6m6-6 6 6"/></svg></button>
+          </div>
+        </form>
+      </section>
     </aside>
   </div>
   <dialog id="teach" class="sheet" aria-labelledby="teach-title">
@@ -159,13 +179,14 @@
     <form id="routine-form" method="dialog" novalidate>
       <h2 id="routine-title"></h2>
       <div class="field"><span>Kind</span><div id="routine-kind"></div></div>
-      <label class="field"><span>Name</span><input id="routine-name" type="text" maxlength="60" autocomplete="off"></label>
+      <label class="field" data-kind="routine brief tracker"><span>Name</span><input id="routine-name" type="text" maxlength="60" autocomplete="off"></label>
       <label class="field" data-kind="tracker"><span>Page address</span><input id="routine-url" type="text" maxlength="2000" autocomplete="off" spellcheck="false" placeholder="https://example.com/flights"></label>
       <label class="field"><span id="routine-instruction-label"></span><textarea id="routine-instruction" maxlength="5000"></textarea></label>
       <label id="routine-steps-field" class="field"><span>Steps, one on each line</span><textarea id="routine-steps" rows="6" maxlength="5000" spellcheck="false"></textarea></label>
-      <div class="field" data-kind="tracker"><span>How to tell you</span><div id="routine-level"></div></div>
+      <div class="field" data-kind="tracker reminder"><span>How to tell you</span><div id="routine-level"></div></div>
       <div class="field" role="group" aria-labelledby="routine-when-label"><span id="routine-when-label">When</span><div id="routine-when" class="when"></div></div>
       <p id="routine-text" class="when-text" role="status"></p>
+      <label class="form-line quiet-line" data-kind="routine"><span>Stay quiet when there is nothing to report</span><input id="routine-quiet" type="checkbox" role="switch" class="switch"></label>
       <p id="routine-note" class="muted"></p>
       <p id="routine-error" class="field-error" role="alert" hidden></p>
       <div class="buttons">

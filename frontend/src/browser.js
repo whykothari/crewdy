@@ -233,7 +233,7 @@ async function endLesson() {
 async function openTaught(bot, steps) {
   const name = nameOf(bot);
   const host = steps.match(/https?:\/\/([^/\s?#]+)/)?.[1];
-  const routine = { id: 0, bot, name: (host ? `Task on ${host}` : "").slice(0, 60), instruction: "", steps, schedule: FIRST_SCHEDULE.routine, on: true, kind: "routine", url: "", level: "notice" };
+  const routine = { id: 0, bot, name: (host ? `Task on ${host}` : "").slice(0, 60), instruction: "", steps, schedule: FIRST_SCHEDULE.routine, on: true, kind: "routine", url: "", level: "notice", at: "", quiet: true };
   openRoutine(routine);
   const box = routineSheet.instruction;
   const say = (text) => { box.placeholder = text; };
