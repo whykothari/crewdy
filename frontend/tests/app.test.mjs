@@ -169,8 +169,7 @@ await test("the line at the foot shows what Crewdy hears, then what needs the pe
 });
 
 await test("a toast stays in view above an open sheet", async (page) => {
-  await page.keyboard.press("ControlOrMeta+,");
-  await page.waitForSelector("#settings[open]");
+  await openPane(page, "General");
   await page.evaluate(() => toast("Copied"));
   assert.ok(await page.evaluate(() => document.getElementById("toast").matches(":popover-open")), "it is in the top layer");
   assert.ok((await page.locator("#toast").boundingBox()).y < 20);
