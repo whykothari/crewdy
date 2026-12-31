@@ -37,7 +37,7 @@ await test("a part of the screen goes to the bot as a picture", async ({ page, s
 
 await test("the island shows a waiting action, and its Refuse stops the action", async ({ page, server }) => {
   const [nova] = await openCrew(page, server, "Nova");
-  await page.setViewportSize({ width: 460, height: 440 });
+  await page.setViewportSize({ width: 460, height: 480 });
   await page.goto("about:blank");
   await page.goto(address(server, "/island.html"));
   await call(server, "send_prompt", { bot: nova, text: "run npm install left-pad" });
@@ -48,8 +48,16 @@ await test("the island shows a waiting action, and its Refuse stops the action",
   await page.click(".push:not(:disabled) >> text=Refuse");
   await page.waitForSelector(".ask", { state: "detached" });
   await until(() => turns(server, nova), ended);
-  const { approvals } = await call(server, "view");
-  assert.equal(approvals.length, 0);
+  assert.equal((await call(server, "view")).approvals.length, 0);
+  // The core checks it too, and not only the page.
+  await call(server, "send_prompt", { bot: nova, text: "run rm -r build" });
+  await page.waitForSelector("#right .count", { state: "attached" });
+  await page.hover("#island");
+  await page.waitForSelector(".push:not(:disabled) >> text=Open in Crewdy");
+  const { approvals: [{ id }] } = await call(server, "view");
+  await assert.rejects(call(server, "decide_approval", { id, decision: "once", glance: true }), /Open this action in Crewdy/);
+  await call(server, "decide_approval", { id, decision: "refuse", glance: true });
+  await until(() => turns(server, nova), ended);
 });
 
 await test("the keys and the held key keep only known values", async ({ server }) => {

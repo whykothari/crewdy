@@ -58,7 +58,8 @@ await test("a refused form leaves no file, and a wrong answer asks nobody", asyn
   give(server, nova);
   const wrong = await say(server, nova, tool("pdf_fill", { file: "rent.pdf", values: { pets: "two cats", age: 3 } }));
   assert.match(wrong.answer, /no field “age”.*“pets” takes yes or no/);
-  const { turn } = await act(server, nova, "pdf_fill", { ...answers, file: "rent.pdf" }, "refuse");
+  const { approval, turn } = await act(server, nova, "pdf_fill", { ...answers, file: "rent.pdf" }, "refuse");
+  assert.equal(approval.glance, false, "a file needs a closer look than the island gives");
   assert.ok(ended([turn]));
   assert.equal(existsSync(path.join(filesOf(server, nova), "rent (filled).pdf")), false);
   assert.deepEqual(readdirSync(path.join(server.data, "bots", nova, "forms/waiting")), []);

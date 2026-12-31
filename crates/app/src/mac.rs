@@ -36,6 +36,8 @@ type Handler = extern "C" fn(Id, Id, *mut c_void) -> i32;
 #[link(name = "objc")]
 unsafe extern "C" {
     fn objc_getClass(name: *const c_char) -> Id;
+    fn objc_autoreleasePoolPush() -> Id;
+    fn objc_autoreleasePoolPop(pool: Id);
     fn sel_registerName(name: *const c_char) -> Id;
     fn objc_msgSend();
     #[cfg(target_arch = "x86_64")]
@@ -54,7 +56,7 @@ unsafe extern "C" {
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     static kAXTrustedCheckOptionPrompt: Id;
-    fn AXIsProcessTrustedWithOptions(options: Id) -> bool;
+    fn AXIsProcessTrustedWithOptions(options: Id) -> u8;
     fn CGEventCreate(source: Id) -> Id;
     fn CGEventGetLocation(event: Id) -> CgPoint;
     fn CGEventCreateKeyboardEvent(source: Id, key: u16, down: bool) -> Id;
@@ -74,12 +76,23 @@ unsafe extern "C" {
     fn RegisterEventHotKey(key: u32, modifiers: u32, id: HotKeyId, target: Id, options: u32, made: *mut Id) -> i32;
     fn UnregisterEventHotKey(key: Id) -> i32;
     fn GetEventParameter(event: Id, name: u32, kind: u32, found: *mut u32, size: usize, read: *mut usize, data: *mut c_void) -> i32;
-    fn IsSecureEventInputEnabled() -> bool;
+    fn IsSecureEventInputEnabled() -> u8;
 }
 
 fn selector(name: &CStr) -> Id {
     // SAFETY: the name is a C text, and the call only reads it.
     unsafe { sel_registerName(name.as_ptr()) }
+}
+
+/// Frees what the system makes in `work`. The main thread does that by itself, and other threads do not.
+fn pooled<T>(work: impl FnOnce() -> T) -> T {
+    // SAFETY: the pool ends on the thread where it started, after the work, and `work` returns no object of it.
+    unsafe {
+        let pool = objc_autoreleasePoolPush();
+        let result = work();
+        objc_autoreleasePoolPop(pool);
+        result
+    }
 }
 
 /// Sends a message with no argument that returns a pointer or a number of its size.
@@ -165,18 +178,20 @@ pub fn screen() -> Option<Screen> {
 pub fn front_app() -> i32 {
     // SAFETY: NSWorkspace and NSRunningApplication work on every thread, and a message to nil returns 0. The ID is in the low
     // half of the value, and the cast keeps only that.
-    let pid = unsafe { get(get(get(objc_getClass(c"NSWorkspace".as_ptr()), c"sharedWorkspace"), c"frontmostApplication"), c"processIdentifier") } as usize as i32;
+    let pid = pooled(|| unsafe {
+        get(get(get(objc_getClass(c"NSWorkspace".as_ptr()), c"sharedWorkspace"), c"frontmostApplication"), c"processIdentifier") as usize as i32
+    });
     if pid == std::process::id() as i32 { 0 } else { pid }
 }
 
 /// Puts an app in front again. It does nothing when that app ended.
 pub fn to_front(pid: i32) {
     // SAFETY: as above. The arguments have the types that the messages take.
-    unsafe {
+    pooled(|| unsafe {
         let find: unsafe extern "C" fn(Id, Id, i32) -> Id = std::mem::transmute(objc_msgSend as *const ());
         let app = find(objc_getClass(c"NSRunningApplication".as_ptr()), selector(c"runningApplicationWithProcessIdentifier:"), pid);
         set(app, c"activateWithOptions:", 0);
-    }
+    });
 }
 
 /// Puts a window over the menu bar on every desktop, out of the way of the window keys.
@@ -210,7 +225,10 @@ pub fn mouse() -> Option<Point> {
 
 /// The state of all keys, from every keyboard.
 const ALL_KEYS: i32 = 0;
-const KEY_DOWN: u32 = 10;
+/// A key goes down, and the left, the right, and another button of the mouse.
+const PRESSES: [u32; 4] = [10, 1, 3, 25];
+/// Command, Shift, Option, and Control, left and right.
+const MODIFIERS: [u16; 8] = [55, 54, 56, 60, 58, 61, 59, 62];
 
 /// The number of a key that a person can hold to speak.
 pub fn hold_key(name: &str) -> Option<u16> {
@@ -227,10 +245,21 @@ pub fn is_down(key: u16) -> bool {
     unsafe { CGEventSourceKeyState(ALL_KEYS, key) }
 }
 
-/// How many keys were pressed so far. It tells that a key was pressed, and not which one.
+/// Whether another modifier key is down with this one.
+pub fn other_modifier(key: u16) -> bool {
+    MODIFIERS.into_iter().any(|other| other != key && is_down(other))
+}
+
+/// How many keys and mouse buttons were pressed so far. It tells that one was pressed, and not which one.
 pub fn presses() -> u32 {
     // SAFETY: the call takes two numbers and returns one.
-    unsafe { CGEventSourceCounterForEventType(ALL_KEYS, KEY_DOWN) }
+    PRESSES.into_iter().fold(0, |sum, kind| sum.wrapping_add(unsafe { CGEventSourceCounterForEventType(ALL_KEYS, kind) }))
+}
+
+/// Whether macOS hides the keys from other apps now, as it does in a password box.
+pub fn in_password_box() -> bool {
+    // SAFETY: the call takes nothing.
+    unsafe { IsSecureEventInputEnabled() != 0 }
 }
 
 /// Whether macOS lets Crewdy type in other apps. `ask` shows the window of macOS about it.
@@ -244,7 +273,7 @@ pub fn can_type(ask: bool) -> bool {
         );
         let trusted = AXIsProcessTrustedWithOptions(options);
         CFRelease(options);
-        trusted
+        trusted != 0
     }
 }
 
@@ -255,10 +284,6 @@ pub fn type_text(text: &str) -> Result<(), &'static str> {
     const SESSION: u32 = 1;
     if !can_type(false) {
         return Err("Allow Crewdy in System Settings, Privacy & Security, Accessibility.");
-    }
-    // SAFETY: the call takes nothing.
-    if unsafe { IsSecureEventInputEnabled() } {
-        return Err("This is a password box, and Crewdy types in none.");
     }
     let mut parts = vec![Vec::new()];
     for letter in text.chars() {
@@ -309,15 +334,18 @@ static PRESSED: OnceLock<Box<dyn Fn(HotKey) + Send + Sync>> = OnceLock::new();
 extern "C" fn pressed(_: Id, event: Id, _: *mut c_void) -> i32 {
     const DIRECT: u32 = u32::from_be_bytes(*b"----");
     const HOT_KEY: u32 = u32::from_be_bytes(*b"hkid");
+    /// eventNotHandledErr: the system gives the keys to the next one that waits for them.
+    const NOT_MINE: i32 = -9874;
     let mut id = HotKeyId { signature: 0, id: 0 };
     // SAFETY: the system gives a live event, and `id` has the size that the call gets.
     let status = unsafe {
         GetEventParameter(event, DIRECT, HOT_KEY, std::ptr::null_mut(), size_of::<HotKeyId>(), std::ptr::null_mut(), (&raw mut id).cast())
     };
     let key = [HotKey::Chat, HotKey::Screen].into_iter().find(|key| *key as u32 == id.id);
-    if let (0, SIGNATURE, Some(key), Some(run)) = (status, id.signature, key, PRESSED.get()) {
-        run(key);
-    }
+    let (0, SIGNATURE, Some(key), Some(run)) = (status, id.signature, key, PRESSED.get()) else {
+        return NOT_MINE;
+    };
+    run(key);
     0
 }
 

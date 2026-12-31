@@ -1339,15 +1339,18 @@ function suggestKey(event) {
 
 const plus = { button: document.getElementById("plus"), menu: document.getElementById("plus-menu") };
 
+// The quick chat hides one of them.
+const plusItems = () => [...plus.menu.querySelectorAll("button")].filter((button) => button.checkVisibility());
+
 function setPlusMenu(open) {
   plus.menu.hidden = !open;
   plus.button.ariaExpanded = String(open);
-  if (open) plus.menu.querySelector("button").focus();
+  if (open) plusItems()[0].focus();
 }
 
 plus.button.addEventListener("click", () => setPlusMenu(plus.menu.hidden));
 plus.menu.addEventListener("keydown", (event) => {
-  const items = [...plus.menu.querySelectorAll("button")];
+  const items = plusItems();
   const index = items.indexOf(document.activeElement);
   if (event.key === "Escape") { setPlusMenu(false); plus.button.focus(); }
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {

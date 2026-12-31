@@ -135,6 +135,10 @@ pub trait Host: Send + Sync {
     }
     /// Shows where the person lets Crewdy type in other apps.
     fn ask_to_type(&self) {}
+    /// Whether the system says that a password box has the keys now.
+    fn in_password_box(&self) -> bool {
+        false
+    }
     /// Types a text in the app in front.
     fn type_text(&self, _text: &str) -> Result<()> {
         Err("Crewdy cannot type in other apps on this computer.".into())
@@ -590,7 +594,7 @@ impl Crewdy {
                 done()
             }
             "decide_approval" => {
-                self.approvals.decide(&arg::<String>(args, "id")?, &arg::<String>(args, "decision")?)?;
+                self.approvals.decide(&arg::<String>(args, "id")?, &arg::<String>(args, "decision")?, arg::<Option<bool>>(args, "glance")? == Some(true))?;
                 self.changed();
                 done()
             }
@@ -1518,7 +1522,7 @@ impl Crewdy {
             Some("once") if approval.sensitive.is_some() || approval.has_file => Err("Click to allow this one".into()),
             Some("once") if !sure => Err(format!("Say {}, allow it. Or click.", self.name_of(&approval.chat)).into()),
             Some(decision) => {
-                self.approvals.decide(&approval.id, decision)?;
+                self.approvals.decide(&approval.id, decision, false)?;
                 self.host.play(Sound::Sent);
                 self.changed();
                 Ok(())
@@ -1599,8 +1603,10 @@ impl Crewdy {
                     held.add(&samples, rate);
                     continue;
                 }
-                if let Some(audio) = held.take() {
-                    self.type_held(engine, rate, &audio);
+                if held.has_sound() {
+                    held.add(&samples, rate);
+                    self.end_held(&mut held, engine, rate, &mic);
+                    continue;
                 }
                 if !self.listening() {
                     continue;
@@ -1644,10 +1650,8 @@ impl Crewdy {
                     self.handle(event, answer.as_ref());
                 }
             }
+            self.end_held(&mut held, engine, rate, &mic);
             drop(stream);
-            if let Some(audio) = held.take() {
-                self.type_held(engine, rate, &audio);
-            }
         }
     }
 

@@ -129,6 +129,11 @@ impl Host for AppHost {
     }
 
     #[cfg(target_os = "macos")]
+    fn in_password_box(&self) -> bool {
+        mac::in_password_box()
+    }
+
+    #[cfg(target_os = "macos")]
     fn type_text(&self, text: &str) -> Result<()> {
         Ok(mac::type_text(text)?)
     }
