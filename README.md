@@ -53,7 +53,9 @@ Wake words, speech-to-text, and voice match run on your computer. Crewdy keeps a
 - **Routines.** Ask for "every weekday at 8, list my meetings", and the bot does it on time while your computer is awake and Crewdy is open. Or choose Teach by doing in Routines and do the task once in the bot's browser. Crewdy writes down the steps and leaves out the passwords, codes, and card numbers that it finds. You check the steps before you save.
 - **Groups and channels.** Put several bots in one chat, and mention one with `@`. Bots can ask each other for help, and you see each request.
 - **Tasks and pages.** See what each bot works on and what needs you. Bots write pages that you can edit, and each version stays.
-- **Skills.** Save instructions once and run them with `/name`. Crewdy also reads `SKILL.md` files.
+- **Comments.** Select words on a page and press Comment. The bot answers, and the page keeps your comment with a link to the answer. In a chat, select a part of an answer to reply to that part.
+- **Skills.** Save instructions once and run them with `/name`. Crewdy also reads `SKILL.md` files. A bot can save a skill or make a new bot for you, after you see the full text and say yes.
+- **Ideas.** A bot can suggest work once a day. You see the reason and the exact prompt, and nothing starts without you. This is off until you turn it on for a bot.
 - **Briefs and trackers.** Get a morning brief of what needs you, or let a bot watch a web page and tell you when it changes.
 - **Apps.** Connect any MCP server, such as your calendar or your notes, and choose which bots use which tools. Crewdy keeps the sign-in, and a tool asks you until you mark it as safe.
 - **Your own setup.** Bots can use the skills, memory files, and MCP servers that you already have in Claude Code or Codex. This is off until you turn it on.
@@ -62,6 +64,7 @@ Wake words, speech-to-text, and voice match run on your computer. Crewdy keeps a
 - **Limits for commands.** Strict, Standard, or Open says which folders and web sites the commands of a bot can reach. Common places for keys and passwords stay closed.
 - **A browser for each bot.** A bot opens a web page, reads it, and uses it, in a browser apart from yours. You see the page live and can take the control. You type a password in a box that the bot never sees.
 - **You approve risky actions.** A bot asks before it deletes, sends, pays, reads a password file, or leaves its sandbox. Allow it once, always allow that exact command, or refuse.
+- **Stricter rules while you are away.** You can choose that bots ask for more when your screen is locked, wait up to 12 hours for your answer, and start no new scheduled work.
 - **Setup Checklist and Usage.** Crewdy tests each part of your setup and says how to fix it. One card for each provider shows what is left of your plan.
 - **Bring your bots.** Import assistants from Claude, Codex, Gemini, Grok Bot, or pasted text. You check each one before it joins the crew.
 - **Share a chat.** Save a chat as one web page with no script. Crewdy shows the private details in it first, and hides the ones that you choose.
@@ -187,6 +190,14 @@ Ask a bot: "Open example.com and tell me what it says". The bot needs Google Chr
 
 When a site needs a password, the bot asks you to sign in. Check the site in the box, then type. The password goes to that site only. You can keep it in the Keychain, or in the Secret Service on Linux, and each later use still needs your click. To use the page yourself, open Computer in the details of the bot and click Take control.
 
+### Let a bot suggest work
+
+Open the details of a bot, then Suggest work, and turn it on. Once a day, the first time that you use the computer after 9:00, the bot looks at its chat and its pages and puts up to 3 ideas in Tasks. This uses your plan. In that time it can only read. Press Start to send the prompt that you see, or Not now, and the idea does not come back.
+
+### Leave the computer
+
+Choose I am away in the Crewdy menu, or lock the screen. In Settings, then Approvals, choose Stricter to change what bots can do in that time: your "always allow" rules ask too, a question waits up to 12 hours in place of 30 minutes, and no bot starts new scheduled work. When you are back, one card shows what waits for you and what finished.
+
 ### Connect an app
 
 Open Settings, then Apps, and click Connect Apps. Paste the web address of an MCP server, or the command that starts one. Crewdy shows the command of a local app and waits for your yes before it starts. Then choose the bots, and for each tool whether it asks you each time or may read with no question. A tool that deletes, sends, or pays always asks.
@@ -215,7 +226,7 @@ Crewdy keeps all data on your computer, in one folder:
 | File | What it holds |
 | --- | --- |
 | `state.json` | Bots, wake words, voice print, primary bot, and sidebar flags |
-| `crewdy.db` | The chats, the tools that bots used, the memories, the routines, the groups, the tasks, the pages, the skills, the apps, the outside agents, the rules, and the activity log |
+| `crewdy.db` | The chats, the tools that bots used, the memories, the routines, the groups, the tasks, the pages and your comments, the ideas, the skills, the apps, the outside agents, the rules, and the activity log |
 | `bots/<id>/` | The instructions of a bot, and `files/`, the folder where it works |
 | `bots/<id>/browser/` | The browser of a bot: its cookies, history, and the accounts it is signed in to. Reset in the Computer section deletes it |
 | `skills/<name>/SKILL.md` | Skills that you put there yourself. Crewdy finds them, and they stay off until you turn them on |

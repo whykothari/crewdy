@@ -142,7 +142,7 @@ function preview(assistant) {
     return isOpen(turn) ? `${name} is working` : `${name}: ${turn.error || turn.answer}`;
   }
   if (turn.error && !isOpen(turn)) return turn.error;
-  const asked = askedText(turn);
+  const asked = withoutQuotes(askedText(turn));
   return (isOpen(turn) ? asked || turn.answer : turn.answer || asked) || "No messages yet";
 }
 
@@ -515,6 +515,8 @@ const OWN_TOOLS = {
   notify_user: (input) => ["Tell you something", input.text],
   ask_bot: (input) => ["Ask another bot", [input.bot, input.task].filter(Boolean).join(": ")],
   wait_for_bot: () => ["Wait for another bot"],
+  create_skill: (input) => ["Save a skill", input.name && `/${input.name}`],
+  create_bot: (input) => ["Make a new bot", input.name],
   ...BROWSER_TOOLS,
 };
 const TASK_STATES = { working: "Working", needs_input: "Needs you", review: "Ready for review", failed: "Failed", resolved: "Done" };
@@ -526,7 +528,8 @@ function toolWords({ name, input }) {
   try { fields = Object(JSON.parse(input)); } catch { /* The name of the tool still says enough. */ }
   // The model wrote these fields, so each one can have any type.
   const [label, text] = OWN_TOOLS[name](fields);
-  const more = [["You said", fields.evidence], ["Instruction", fields.instruction], ["Page", fields.url], ["What to look for", fields.condition], ["Text", fields.body]];
+  const more = [["You said", fields.evidence], ["Instruction", fields.instruction], ["Page", fields.url], ["What to look for", fields.condition], ["Text", fields.body],
+    ["Role", fields.role], ["Description", fields.description], ["Instructions", fields.instructions]];
   return { name: label, text: String(text ?? ""), more: more.filter(([, value]) => value).map(([part, value]) => [part, String(value)]) };
 }
 
@@ -698,9 +701,10 @@ function turnParts(assistant, turn, { label, final, approvals, again }) {
   if (isRoutine(turn)) parts.push(routineLine(turn));
   else if (askerId(turn)) parts.push(askedLine(turn, speaker));
   else if (outsideName(turn)) parts.push(outsideLine(turn, speaker));
+  else if (isIdea(turn)) parts.push(ideaLine(turn, speaker));
   else if (turn.prompt && !again) {
     parts.push(element("div", { className: "message you", dataset: { key: `m${turn.id}-you` } },
-      element("p", { className: "bubble you" }, turn.prompt),
+      element("p", { className: "bubble you" }, ...bubbleParts(turn.prompt)),
       element("div", { className: "acts" },
         actionButton("copy", "Copy", (button) => copyText(turn.prompt, button)),
         actionButton("again", "Send again", () => send(assistant, turn.prompt)))));
@@ -720,6 +724,7 @@ function turnParts(assistant, turn, { label, final, approvals, again }) {
   const body = choices ? splitQuestion(turn.answer).body : turn.answer;
   if (body) parts.push(replyNode(speaker, turn, body, final));
   if (turn.error || ENDED_BADLY.includes(turn.status)) parts.push(errorNode(speaker, turn));
+  parts.push(...madeBots(turn).map(madeBotCard));
   // Only the newest card takes a click. Older questions have their answer below them.
   if (choices && final) parts.push(choiceCard(assistant, turn, !sending));
   return parts;
@@ -772,7 +777,7 @@ function patchThread(box, assistant) {
     const speaker = speakerOf(assistant, turn);
     const again = isChat(assistant) && above !== null && samePrompt(above, turn);
     const people = isChat(assistant) && [again, speaker.name, speaker.avatar, speaker.mascot?.color, photoOf(speaker) !== null, assistant.bots[0], askerId(turn) && nameOf(askerId(turn))];
-    const context = [before, final, final && sending, today, assistant.name, final && agentFix(speaker), allCalls.has(turn.id), approvals.map((a) => a.id), isRoutine(turn) && routineLabel(turn), appNamesIn(turn), people].join("|");
+    const context = [before, final, final && sending, today, assistant.name, final && agentFix(speaker), allCalls.has(turn.id), approvals.map((a) => a.id), isRoutine(turn) && routineLabel(turn), appNamesIn(turn), madeBots(turn).map(({ id, name, role }) => [id, name, role]), people].join("|");
     let row = rows.get(turn.id);
     if (!row) rows.set(turn.id, row = { node: element("div", { className: "turn", dataset: { turn: String(turn.id) } }) });
     // An older turn is the same object at each refresh, so most rows end at this test.
@@ -1048,6 +1053,7 @@ function workOf(turn) {
   if (isRoutine(turn)) return "its routine";
   if (askerId(turn)) return `its part for ${nameOf(askerId(turn))}`;
   if (outsideName(turn)) return `its work for ${outsideName(turn)}`;
+  if (isIdea(turn)) return "its idea";
   return turn.origin === "user" ? "your last prompt" : "its first message";
 }
 
@@ -1791,6 +1797,7 @@ function moreParts(assistant) {
     accessGroup(assistant),
     group("voice", "Configure voice", true, `${assistant.voice ?? "System voice"}, ${assistant.speed.toFixed(1)}x`, voiceCard(assistant)),
     noticesGroup(assistant),
+    ideasGroup(assistant),
     wakeGroup(assistant, assistant.name_problem, "Rename the bot")];
 }
 
@@ -3003,6 +3010,7 @@ function redraw() {
   const assistant = currentChat();
   renderSidebar();
   renderNeedsBar();
+  renderAway();
   renderLogins();
   renderCrash();
   // With no bot open, the page shows the welcome, and the details panel has nothing to show.
@@ -3193,6 +3201,7 @@ const COMMANDS = {
   "toggle-details": () => setCollapsed("details", !isCollapsed("details")),
   setup: openSetup,
   usage: () => openSettings("Usage"),
+  away: () => setAway(!view.away),
   hush: () => invoke("stop_speaking").then(refresh).catch((error) => toast(String(error))),
   quit: () => invoke("quit_app"),
   "add-bot": () => openAddBot(),
@@ -3375,7 +3384,7 @@ add.name.addEventListener("input", () => addError(""));
 
 // Settings, in the sections that the Claude, Codex, and Grok desktop apps use and that apply to Crewdy.
 // Each other file adds its panes as { name: { body, load } }. load is optional, and runs when the pane opens.
-const PANES = { ...APPS_PANES, ...SETUP_PANES };
+const PANES = { ...APPS_PANES, ...SETUP_PANES, ...IDEAS_PANES };
 const SECTIONS = ["General", "Appearance", "Voice", "Listening", "Notices", "Skills", ...Object.keys(PANES), "Rules", "Activity log", "Privacy"];
 const settingsSheet = { dialog: document.getElementById("settings"), section: "General", values: null };
 
@@ -3847,7 +3856,7 @@ document.addEventListener("contextmenu", (event) => {
 // The palette: one box to open any bot or run any command, as ⌘K does in Claude, Codex, and T3 Code.
 const palette = { dialog: document.getElementById("palette"), input: document.getElementById("palette-input"), list: document.getElementById("palette-list"), items: [], hits: [], active: 0 };
 const PALETTE_COMMANDS = [
-  ["Add a bot", "add-bot"], ["Import a bot", "import"], ["New group", "new-group"], ["New channel", "new-channel"], ["Tasks", "tasks"], ["Pages", "pages"], ["Connect apps", "apps"], ["Settings", "settings"], ["Setup Checklist", "setup"], ["Usage of your plans", "usage"], ["Keyboard shortcuts", "shortcuts"],
+  ["Add a bot", "add-bot"], ["Import a bot", "import"], ["New group", "new-group"], ["New channel", "new-channel"], ["Tasks", "tasks"], ["Pages", "pages"], ["Connect apps", "apps"], ["Settings", "settings"], ["Setup Checklist", "setup"], ["Usage of your plans", "usage"], ["Say that you are away or back", "away"], ["Keyboard shortcuts", "shortcuts"],
   ["Pause or resume listening", "toggle-listening"], ["Stop speaking", "hush"], ["Copy last reply", "copy-reply"], ["Share this chat", "share"],
   ["Show or hide the sidebar", "toggle-sidebar"], ["Show or hide the details", "toggle-details"], ["Help Center", "help"], ["Report a problem", "feedback"], ["About Crewdy", "about"],
 ];

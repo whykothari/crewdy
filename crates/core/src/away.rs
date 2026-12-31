@@ -62,12 +62,13 @@ fn title(prompt: &str, answer: &str) -> String {
 fn finished(db: &Db, since: u64) -> Result<Vec<Finished>> {
     let conn = db.conn();
     let mut query = conn.prepare(
-        "SELECT id, chat, bot, prompt, answer, status FROM turns WHERE answered >= ? AND status IN ('done', 'failed')
+        "SELECT id, chat, bot, prompt, answer, status, (SELECT name FROM routines WHERE origin = 'routine:' || routines.id) FROM turns WHERE answered >= ? AND status IN ('done', 'failed')
          AND origin NOT LIKE 'bot:%' AND origin NOT LIKE 'outside:%' ORDER BY answered DESC, id DESC LIMIT ?",
     )?;
     let rows = query.query_map(params![since, FINISHED], |row| {
-        let (prompt, answer, status): (String, String, String) = (row.get(3)?, row.get(4)?, row.get(5)?);
-        Ok(Finished { turn: row.get(0)?, chat: row.get(1)?, bot: row.get(2)?, title: title(&prompt, &answer), failed: status == "failed" })
+        let (prompt, answer, status, routine): (String, String, String, Option<String>) = (row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?);
+        let title = routine.unwrap_or_else(|| title(&prompt, &answer));
+        Ok(Finished { turn: row.get(0)?, chat: row.get(1)?, bot: row.get(2)?, title, failed: status == "failed" })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
