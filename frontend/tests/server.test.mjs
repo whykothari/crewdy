@@ -293,7 +293,7 @@ await test("a brief runs once with only a title in its notification, and quiet r
   const [turn] = await until(() => turns(server, nova), ended);
   assert.deepEqual([turn.prompt, turn.origin], ["Morning brief", `routine:${id}`]);
   await assert.rejects(call(server, "save_routine", { routine: { ...routine, kind: "tracker", url: "http://127.0.0.1/", instruction: "x", schedule: "* * * * *" } }), /5 minutes/);
-  const quiet = await call(server, "save_routine", { routine: { ...routine, kind: "routine", instruction: "[[nothing to report]]" } });
+  const quiet = await call(server, "save_routine", { routine: { ...routine, kind: "routine", instruction: "[[nothing to report]]", quiet: true } });
   await call(server, "run_routine", { id: quiet });
   await until(() => call(server, "routine_runs", { id: quiet }), (runs) => runs[0]?.status === "quiet");
   assert.equal((await turns(server, nova)).length, 1);

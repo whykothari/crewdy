@@ -475,7 +475,7 @@ setInterval(() => {
 
 const CALL_STATUS = { running: "Running", done: "Done", failed: "Failed", refused: "Refused" };
 const ALLOWED_BY = { you: "Allowed by you", rule: "Allowed by a rule", sandbox: "Ran in the sandbox", "agent review": "Checked by the agent", Crewdy: "Changes only what Crewdy keeps, so it needs no approval" };
-const REFUSED_BY = { you: "Refused by you", rule: "Refused by a rule", "no answer": "Refused, because no answer came in time" };
+const REFUSED_BY = { you: "Refused by you", rule: "Refused by a rule", "no answer": "Refused, because no answer came in time", Crewdy: "Refused, because a side chat only reads" };
 // A turn with more tools than this shows the last ones, and a button for the rest.
 const CALLS_SHOWN = 5;
 const openCalls = new Set();
@@ -485,6 +485,7 @@ const firstLine = (text) => text.trim().split("\n", 1)[0];
 
 function whoText(call) {
   if (!call.who) return "";
+  if (call.output.startsWith("The person changed your message on the card.")) return "You changed this message, then sent it";
   return (call.status === "refused" ? REFUSED_BY : ALLOWED_BY)[call.who] ?? `Decided by ${call.who}`;
 }
 
@@ -493,7 +494,8 @@ const OWN_TOOLS = {
   remember: (input) => ["Remember", input.text],
   forget: () => ["Forget a memory"],
   recall: (input) => ["Search memories", input.query],
-  create_routine: (input) => ["Make a routine", [input.name, input.schedule && scheduleText(String(input.schedule))].filter(Boolean).join(", ")],
+  create_routine: (input) => ["Make a routine", [input.name, input.at ? onceText(String(input.at)) : input.schedule && scheduleText(String(input.schedule))].filter(Boolean).join(", ")],
+  create_reminder: (input) => ["Set a reminder", [input.text, input.at && atText(String(input.at))].filter(Boolean).join(", ")],
   list_routines: () => ["List routines"],
   pause_routine: (input) => [input.on ? "Resume a routine" : "Pause a routine"],
   create_tracker: (input) => ["Watch a page", [input.name, input.schedule && scheduleText(String(input.schedule))].filter(Boolean).join(", ")],
@@ -544,12 +546,29 @@ function callNode(turn, call) {
   // Saved on the click, not on the later toggle event, so a redraw between them keeps the new state.
   summary.addEventListener("click", () => { if (node.open) openCalls.delete(key); else openCalls.add(key); });
   const page = pageOfCall(call);
-  if (!page) return node;
+  const reminder = reminderOf(turn, call);
+  if (!page && !reminder) return node;
   // Beside the summary and not in it, because a button in a button does not work with a screen reader.
-  const open = element("button", { type: "button", className: "push open-page", dataset: { key: `page-${call.id}` } }, "Open page");
-  open.addEventListener("click", () => openLibrary(page));
+  const open = element("button", { type: "button", className: "push open-page", dataset: { key: `page-${call.id}` } }, page ? "Open page" : "Undo");
+  open.addEventListener("click", () => (page ? openLibrary(page) : undoReminder(reminder)));
   return element("div", { className: "call-line" }, node, open);
 }
+
+// The reminder that a bot made with this call, while it still waits. The bot asked nobody, so the chat has an Undo.
+function reminderOf(turn, { name, status, output }) {
+  const id = status === "done" && name === "create_reminder" ? Number(output.match(/^Made reminder (\d+)/)?.[1] ?? 0) : 0;
+  if (!id) return null;
+  if (!lists.has(listName("list_routines", turn.bot))) loadList("list_routines", turn.bot, { bot: turn.bot });
+  return listOf("list_routines", turn.bot)?.find((item) => item.id === id && item.on) ?? null;
+}
+
+async function undoReminder(reminder) {
+  if (!await runCommand("delete_routine", { id: reminder.id })) return;
+  await loadList("list_routines", reminder.bot, { bot: reminder.bot });
+  toast("The reminder is gone");
+}
+
+const remindersIn = (turn) => (turn.calls ?? []).map((call) => reminderOf(turn, call)?.id ?? "").join("|");
 
 // The page that a bot made or changed with this call, or 0. The gateway gives the number of a new page in its answer.
 function pageOfCall({ name, status, input, output }) {
@@ -584,11 +603,14 @@ const SENSITIVE = {
 async function decide(approval, decision, card, after) {
   for (const button of card.querySelectorAll("button")) button.disabled = true;
   try {
-    await invoke("decide_approval", { id: approval.id, decision });
+    await invoke("decide_approval", { id: approval.id, decision, ...(approval.fields.length && decision === "once" ? { changes: changesOf(approval) } : {}) });
+    forgetCard(approval);
     if (decision === "always") forgetRules();
   } catch (error) {
-    toast(String(error));
+    if (approval.fields.length) cardDraft(approval).error = String(error);
+    else toast(String(error));
     for (const button of card.querySelectorAll("button")) button.disabled = false;
+    redraw();
   }
   await refresh();
   after?.();
@@ -606,8 +628,9 @@ function approvalDetail({ tool, detail }) {
   if (!["create_routine", "pause_routine", "create_tracker"].includes(tool)) return detail;
   // The first line is the name, which the bot chose.
   return detail.replace(/^(.*\n)When: (.+)$/m, (line, name, schedule) => {
-    const words = scheduleText(schedule);
-    return words === schedule ? line : `${name}When: ${words} (${schedule})`;
+    const at = schedule.match(/^Once, (.+)$/)?.[1];
+    const words = at ? onceText(at) : scheduleText(schedule);
+    return words === schedule ? line : `${name}When: ${words} (${at ?? schedule})`;
   });
 }
 
@@ -631,16 +654,16 @@ function approvalCard(assistant, approval, after) {
   };
   card.append(
     element("div", { className: "approval-head" }, icon("alert"), element("p", { className: "approval-title" }, approval.title), expires),
-    element("pre", { className: "approval-detail", tabIndex: 0, ariaLabel: "The exact action" }, approvalDetail(approval)),
+    approval.fields.length ? draftFields(approval) : element("pre", { className: "approval-detail", tabIndex: 0, ariaLabel: "The exact action" }, approvalDetail(approval)),
     approval.has_file ? showFileButton(approval) : "",
-    ...(approval.sensitive ? [element("p", { className: "approval-why" }, SENSITIVE[approval.sensitive] ?? "Crewdy asks you each time for this.")] : []),
+    ...(approval.sensitive ? [element("p", { className: "approval-why" }, `${SENSITIVE[approval.sensitive] ?? "Crewdy asks you each time for this."}${approval.fields.length ? " You can change it first." : ""}`)] : []),
     approval.warnings.length ? element("div", { className: "approval-warnings", role: "note" }, element("p", {}, "Check this before you answer"),
       element("ul", {}, ...approval.warnings.map((text) => element("li", {}, text)))) : "",
     element("div", { className: "buttons" },
       button("refuse", "Refuse", ""),
       ...(approval.rule ? [button("always", alwaysLabel(approval), "", `Allow ${appRule(approval.rule) || approval.rule}. You can change it in Rules.`)] : []),
       // A step with a high price gets no button that stands out.
-      button("once", "Allow once", approval.sensitive ? "" : "default")),
+      button("once", approval.fields.length ? "Send" : "Allow once", approval.sensitive ? "" : "default")),
     spokenHint(approval));
   return card;
 }
@@ -656,6 +679,8 @@ const routineId = (turn) => Number(turn.origin.slice(ROUTINE.length));
 function routineLabel(turn) {
   if (!lists.has(listName("list_routines", turn.bot))) loadList("list_routines", turn.bot, { bot: turn.bot });
   const routine = listOf("list_routines", turn.bot)?.find((item) => item.id === routineId(turn));
+  // The message below has the text of a reminder.
+  if (routine?.kind === "reminder") return ROUTINE_KINDS.reminder[0];
   return routine ? `${ROUTINE_KINDS[routine.kind]?.[0] ?? "Routine"}: ${routine.name}` : "Routine";
 }
 
@@ -686,17 +711,25 @@ function metaText(turn) {
     turn.tokens ? `${count.format(turn.tokens.input)} tokens in, ${count.format(turn.tokens.output)} out` : ""].filter(Boolean).join(" · ");
 }
 
-function replyNode(assistant, turn, body, final) {
+function replyNode(assistant, turn, body, final, actions) {
   return element("div", { className: `message them${final ? " latest" : ""}`, dataset: { key: `m${turn.id}-them` } },
     element("div", { className: "reply" }, ...markdown(body, MARKDOWN_ACTIONS)),
     element("div", { className: "acts" },
       actionButton("copy", "Copy", (button) => copyText(turn.answer, button)),
       actionButton("speak", "Read aloud", () => invoke("speak_text", { bot: assistant.id, text: turn.answer }).catch((error) => toast(String(error)))),
+      actions ? toMainButton(turn, actions) : "",
       element("span", { className: "meta" }, metaText(turn))));
 }
 
-// The parts of one turn, top to bottom: the prompt, the tools, the reply, and what waits for the person.
-function turnParts(assistant, turn, { label, final, approvals, again }) {
+function toMainButton(turn, { toMain }) {
+  const button = element("button", { type: "button", className: "to-main", title: "Put this answer in the text box of the main chat" }, "Send to the main chat");
+  button.addEventListener("click", () => toMain(turn.answer));
+  return button;
+}
+
+// The parts of one turn, top to bottom: the prompt, the tools, the reply, and what waits for the person. `actions` has what
+// the buttons do in a side chat.
+function turnParts(assistant, turn, { label, final, approvals, again, actions }) {
   const speaker = speakerOf(assistant, turn);
   const parts = label ? [element("p", { className: "time" }, label)] : [];
   if (isNote(turn)) return [...parts, element("p", { className: "note-line" }, turn.answer)];
@@ -710,7 +743,7 @@ function turnParts(assistant, turn, { label, final, approvals, again }) {
       turn.attached.length ? fileRow(turn.bot, turn.attached) : "",
       element("div", { className: "acts" },
         turn.prompt ? actionButton("copy", "Copy", (button) => copyText(turn.prompt, button)) : "",
-        actionButton("again", "Send again", () => send(assistant, turn.prompt, turn.attached.length ? { again: turn.id } : {})))));
+        actionButton("again", "Send again", () => (actions ? actions.resend(turn.prompt) : send(assistant, turn.prompt, turn.attached.length ? { again: turn.id } : {}))))));
     if (isFromPhone(turn)) parts.push(element("p", { className: "from-phone" }, "From your phone"));
   }
   const open = isOpen(turn);
@@ -726,7 +759,7 @@ function turnParts(assistant, turn, { label, final, approvals, again }) {
   }
   const choices = turn.answer && turn.choices?.length ? turn.choices : null;
   const body = choices ? splitQuestion(turn.answer).body : turn.answer;
-  if (body) parts.push(replyNode(speaker, turn, body, final));
+  if (body) parts.push(replyNode(speaker, turn, body, final, actions));
   if (turn.made.length) parts.push(madeFiles(turn));
   if (turn.error || ENDED_BADLY.includes(turn.status)) parts.push(errorNode(speaker, turn));
   parts.push(...madeBots(turn).map(madeBotCard));
@@ -782,7 +815,7 @@ function patchThread(box, assistant) {
     const speaker = speakerOf(assistant, turn);
     const again = isChat(assistant) && above !== null && samePrompt(above, turn);
     const people = isChat(assistant) && [again, speaker.name, speaker.avatar, speaker.mascot?.color, photoOf(speaker) !== null, assistant.bots[0], askerId(turn) && nameOf(askerId(turn))];
-    const context = [before, final, final && sending, today, assistant.name, final && agentFix(speaker), allCalls.has(turn.id), approvals.map((a) => a.id), isRoutine(turn) && routineLabel(turn), appNamesIn(turn), madeBots(turn).map(({ id, name, role }) => [id, name, role]), people].join("|");
+    const context = [before, final, final && sending, today, assistant.name, final && agentFix(speaker), allCalls.has(turn.id), approvals.map(approvalKey), isRoutine(turn) && routineLabel(turn), remindersIn(turn), appNamesIn(turn), madeBots(turn).map(({ id, name, role }) => [id, name, role]), people].join("|");
     let row = rows.get(turn.id);
     if (!row) rows.set(turn.id, row = { node: element("div", { className: "turn", dataset: { turn: String(turn.id) } }) });
     // An older turn is the same object at each refresh, so most rows end at this test.
@@ -853,6 +886,7 @@ let liveFrame = 0;
 
 function showStream({ chat, id, text }) {
   live.set(id, text);
+  if (chat === aside.id) return streamAside();
   if (chat !== view?.page || liveFrame) return;
   liveFrame = requestAnimationFrame(() => {
     liveFrame = 0;
@@ -1011,6 +1045,7 @@ async function loadOlder() {
 
 // Opens a chat at one message, and loads older pages until the message is there.
 async function openMessage(chat, id) {
+  if (isAside(chat)) return openAsideMessage(chat, id);
   await openPage(chat);
   const assistant = currentChat();
   if (assistant?.id !== chat) return toast("This chat is not here any more");
@@ -1022,6 +1057,10 @@ async function openMessage(chat, id) {
   patchThread(document.getElementById("messages"), assistant);
   const node = rows.get(id)?.node;
   if (!node) return toast("This message is not here any more");
+  markFound(node);
+}
+
+function markFound(node) {
   node.scrollIntoView({ block: "center" });
   node.classList.add("found");
   setTimeout(() => node.classList.remove("found"), FOUND_MS);
@@ -1115,7 +1154,7 @@ function renderNeedsBar() {
   tidyNotices();
   const bar = document.getElementById("needs-bar");
   // Tasks shows each approval itself, and another screen covers the open chat.
-  const others = [...(screen === "tasks" ? [] : view.approvals), ...loginAsks()].filter((ask) => screen || ask.chat !== view.page).sort((a, b) => a.created - b.created);
+  const others = [...(screen === "tasks" ? [] : view.approvals), ...loginAsks()].filter((ask) => !showsChat(ask.chat)).sort((a, b) => a.created - b.created);
   bar.hidden = !others.length;
   if (!others.length) return;
   const names = new Set(others.map((approval) => approval.bot));
@@ -1123,13 +1162,13 @@ function renderNeedsBar() {
   bar.querySelector(".label").textContent = names.size > 1 ? `${names.size} bots wait for your approval` : `${name} waits for your approval: ${others[0].title}`;
   bar.dataset.chat = others[0].chat;
 }
-document.getElementById("needs-bar").addEventListener("click", (event) => openPage(event.currentTarget.dataset.chat));
+document.getElementById("needs-bar").addEventListener("click", (event) => openChat(event.currentTarget.dataset.chat));
 
 // An urgent line goes away when its chat opens, or when the approval that it was about has its answer.
 function tidyNotices() {
   for (const node of document.querySelectorAll(".notice.urgent")) {
     const waits = view.approvals.some((approval) => approval.chat === node.dataset.chat);
-    if ((node.dataset.chat === view.page && !screen) || (node.dataset.waits && !waits)) node.remove();
+    if (showsChat(node.dataset.chat) || (node.dataset.waits && !waits)) node.remove();
     else if (waits) node.dataset.waits = "true";
   }
 }
@@ -1140,13 +1179,13 @@ const NOTICES_SHOWN = 3;
 
 function showNotice({ chat, title, text, level }) {
   // The open chat shows the same thing itself.
-  if (chat && chat === view?.page && !screen && document.hasFocus()) return;
+  if (chat && showsChat(chat) && document.hasFocus()) return;
   const list = document.getElementById("notices");
   const node = element("div", { className: `notice ${level}`, dataset: { chat } });
   const same = [...list.children].find((old) => old.dataset.chat === chat && old.querySelector(".notice-text").textContent === title + text);
   same?.remove();
   const open = element("button", { type: "button", className: "notice-text" }, element("span", { className: "notice-title" }, title), element("span", { className: "muted" }, text));
-  open.addEventListener("click", () => { node.remove(); if (pageOf(chat)) openPage(chat); });
+  open.addEventListener("click", () => { node.remove(); openChat(chat); });
   const close = element("button", { type: "button", className: "close", ariaLabel: "Close" }, icon("close"));
   close.addEventListener("click", () => node.remove());
   node.append(open, close);
@@ -1259,7 +1298,9 @@ async function sendTyped() {
   renderAttachments();
   fitPrompt();
   drawSuggestions();
-  if (!(await send(assistant, ...withFiles(typed, files)))) {
+  if (btwOf(typed) !== null && !lists.has(listName("list_skills", ""))) await loadList("list_skills", "", {});
+  const question = hasBtwSkill(assistant) ? null : btwOf(typed);
+  if (!(await (question === null ? send(assistant, ...withFiles(typed, files)) : askBtw(assistant.id, question)))) {
     box.value = typed;
     attached.files = files;
     renderAttachments();
@@ -1277,6 +1318,9 @@ function skillsFor(assistant) {
   return (listOf("list_skills", "") ?? []).filter((skill) => skill.on && (!skill.bots.length || skill.bots.includes(bot)));
 }
 
+// A skill of the person with this name goes first.
+const hasBtwSkill = (assistant) => skillsFor(assistant).some((skill) => skill.name === BTW.name);
+
 function suggestions(assistant) {
   const box = promptBox();
   if (box.selectionStart !== box.selectionEnd) return [];
@@ -1286,8 +1330,10 @@ function suggestions(assistant) {
     if (!lists.has(listName("list_skills", ""))) loadList("list_skills", "", {});
     const fill = (name) => () => replaceTyped(before.length, `/${name} `);
     const found = skillsFor(assistant).filter((skill) => skill.name.startsWith(slash.toLowerCase()));
-    if (found.length || slash || !listOf("list_skills", "")) return found.map((skill) => ({ lead: element("span", { className: "lead" }, "/"), name: skill.name, hint: skill.description, run: fill(skill.name) }));
-    return [{ lead: element("span", { className: "lead" }, "/"), name: "No skills for this chat yet", hint: "Open Settings to make one", run: () => openSettings("Skills") }];
+    const lead = () => element("span", { className: "lead" }, "/");
+    const own = BTW.name.startsWith(slash.toLowerCase()) && !hasBtwSkill(assistant) ? [{ lead: lead(), ...BTW, run: fill(BTW.name) }] : [];
+    if (found.length || slash || !listOf("list_skills", "")) return [...found.map((skill) => ({ lead: lead(), name: skill.name, hint: skill.description, run: fill(skill.name) })), ...own];
+    return [...own, { lead: lead(), name: "No skills for this chat yet", hint: "Open Settings to make one", run: () => openSettings("Skills") }];
   }
   if (!isChat(assistant) || assistant.bots.length < 2) return [];
   const typed = before.match(/(?:^|[\s(])@([^@\n]*)$/)?.[1];
@@ -2049,7 +2095,7 @@ function cronDays(field) {
 function planOf(line) {
   const [minute, hour, date, month, weekday] = line.trim().split(/\s+/);
   const isNumber = (text) => /^\d+$/.test(text);
-  const plan = { kind: "custom", time: "08:00", days: [1], date: 1, minute: 0, line };
+  const plan = { kind: "custom", time: "08:00", days: [1], date: 1, minute: 0, line, day: "" };
   if (!isNumber(minute) || month !== "*") return plan;
   if (hour === "*" && date === "*" && weekday === "*") return { ...plan, kind: "hour", minute: Number(minute) };
   if (!isNumber(hour)) return plan;
@@ -2060,6 +2106,32 @@ function planOf(line) {
   return { ...plan, kind: days.join() === "1,2,3,4,5" ? "weekdays" : "days", days };
 }
 
+const two = (number) => String(number).padStart(2, "0");
+
+// One time, at the date and the time that a routine has as "2027-01-02 09:30". A new one starts at the next full hour.
+function oncePlan(at) {
+  const next = new Date(Date.now() + 3_600_000);
+  const [day, time] = at ? at.split(" ") : [`${next.getFullYear()}-${two(next.getMonth() + 1)}-${two(next.getDate())}`, `${two(next.getHours())}:00`];
+  return { ...planOf(""), kind: "once", day, time };
+}
+
+const timeOf = (at) => new Date(at.trim().replace(" ", "T")).getTime();
+// A bot can write a date that is none.
+const atText = (at) => (Number.isNaN(timeOf(at)) ? at : timeLabel(timeOf(at) / 1000));
+const onceText = (at) => `Once: ${atText(at)}`;
+const isOnce = (routine) => Boolean(routine.at);
+// Work with one date turns itself off when it runs.
+const isOver = (routine) => isOnce(routine) && !routine.on && routine.next * 1000 <= Date.now();
+// Why work with one date is over but not done, or an empty text. A deleted chat takes the runs with it, so then the time of
+// the last run is all that is left.
+function unfinished({ last, status }) {
+  if (!last) return "Did not run";
+  if (ENDED_BADLY.includes(status)) return "Did not finish";
+  return isOpen({ status }) ? RUN_STATUS[status] : "";
+}
+const isDone = (routine) => isOver(routine) && !unfinished(routine);
+const planFor = (routine) => (isOnce(routine) || kindOf(routine) === "reminder" ? oncePlan(routine.at) : planOf(routine.schedule));
+
 function lineOf(plan) {
   const [hour, minute] = plan.time.split(":").map(Number);
   return {
@@ -2069,10 +2141,12 @@ function lineOf(plan) {
     hour: `${plan.minute} * * * *`,
     month: `${minute} ${hour} ${plan.date} * *`,
     custom: plan.line.trim(),
+    once: "",
   }[plan.kind];
 }
 
-function planText({ kind, time, days, date, minute, line }) {
+function planText({ kind, time, days, date, minute, line, day: once }) {
+  if (kind === "once") return onceText(`${once} ${time}`);
   const [hours, minutes] = time.split(":").map(Number);
   const at = `at ${clock.format(new Date(2023, 0, 1, hours, minutes))}`;
   if (kind === "day" || (kind === "days" && days.length === 7)) return `Every day ${at}`;
@@ -2122,7 +2196,7 @@ function showRuns(id) {
 }
 
 // The label in the chat and on the card, and the text of a new one in the sheet.
-const ROUTINE_KINDS = { routine: ["Routine", "Routine"], brief: ["Brief", "Morning brief"], tracker: ["Page tracker", "Page tracker"] };
+const ROUTINE_KINDS = { routine: ["Routine", "Routine"], brief: ["Brief", "Morning brief"], tracker: ["Page tracker", "Page tracker"], reminder: ["Reminder", "Reminder"] };
 const kindOf = (routine) => (ROUTINE_KINDS[routine.kind] ? routine.kind : "routine");
 const LEVEL_NAMES = [["info", "Only mark the chat"], ["notice", "Show a notice"], ["urgent", "Say it aloud"]];
 
@@ -2139,7 +2213,8 @@ const PAGE_PROBLEMS = [
 const problemText = (problem) => PAGE_PROBLEMS.find(([pattern]) => pattern.test(problem))?.[1] ?? problem;
 
 async function deleteRoutine(routine) {
-  if (!await confirmSheet(`Delete “${routine.name}”?`, "Crewdy deletes the routine and its run history. The messages stay in the chat. You cannot undo this.", "Delete")) return;
+  const what = kindOf(routine) === "reminder" ? "Crewdy deletes the reminder." : "Crewdy deletes the routine and its run history.";
+  if (!await confirmSheet(`Delete “${routine.name}”?`, `${what} The messages stay in the chat. You cannot undo this.`, "Delete")) return;
   if (await runCommand("delete_routine", { id: routine.id })) document.querySelector('[data-key="new-routine"]')?.focus();
 }
 
@@ -2152,16 +2227,19 @@ function routineCard(routine) {
   const start = async () => { if (await runCommand("run_routine", { id: routine.id })) await showRuns(routine.id); };
   const kind = kindOf(routine);
   const level = LEVEL_NAMES.find(([value]) => value === routine.level)?.[1];
+  const over = isOver(routine);
+  const reminds = kind === "reminder";
   return element("div", { className: `card item${routine.on ? "" : " is-off"}`, role: "group", ariaLabel: routine.name, dataset: { key: `routine-${routine.id}` } },
-    element("div", { className: "item-head" }, element("p", { className: "item-text item-name" }, routine.name), on),
+    element("div", { className: "item-head" }, element("p", { className: "item-text item-name" }, reminds ? routine.instruction : routine.name), over ? "" : on),
     routine.steps ? element("p", { className: "muted" }, "You taught this") : "",
-    kind === "routine" || routine.name === ROUTINE_KINDS[kind][1] ? "" : element("p", { className: "muted" }, kind === "tracker" ? [ROUTINE_KINDS.tracker[0], level].filter(Boolean).join(" · ") : ROUTINE_KINDS.brief[1]),
-    element("p", {}, scheduleText(routine.schedule)),
-    element("p", { className: "muted" }, routine.on ? `Next ${kind === "tracker" ? "check" : "run"}: ${timeLabel(routine.next)}` : "Paused"),
+    kind === "routine" || routine.name === ROUTINE_KINDS[kind][1] ? "" : element("p", { className: "muted" }, kind === "brief" ? ROUTINE_KINDS.brief[1] : [ROUTINE_KINDS[kind][0], level].filter(Boolean).join(" · ")),
+    element("p", {}, reminds ? atText(routine.at) : isOnce(routine) ? onceText(routine.at) : scheduleText(routine.schedule)),
+    over && unfinished(routine) ? element("p", { className: ENDED_BADLY.includes(routine.status) ? "problem" : "muted" }, unfinished(routine)) : "",
+    isOnce(routine) && (over || routine.on) ? "" : element("p", { className: "muted" }, routine.on ? `Next ${kind === "tracker" ? "check" : "run"}: ${timeLabel(routine.next)}` : "Paused"),
     kind === "tracker" ? element("p", { className: "muted one-line", title: routine.url }, routine.url) : "",
-    routine.instruction ? element("p", { className: "muted clamp" }, routine.instruction) : "",
+    routine.instruction && !reminds ? element("p", { className: "muted clamp" }, routine.instruction) : "",
     routine.problem ? element("p", { className: "problem" }, icon("alert"), element("span", {}, `The last check failed. ${problemText(routine.problem)}`)) : "",
-    element("div", { className: "item-acts" }, linkButton("Run now", start, `Run ${routine.name} now`), runs,
+    element("div", { className: "item-acts" }, ...(reminds ? [] : [linkButton("Run now", start, `Run ${routine.name} now`), runs]),
       linkButton("Edit", () => openRoutine(routine), `Edit ${routine.name}`), linkButton("Delete", () => deleteRoutine(routine), `Delete ${routine.name}`)),
     shown ? runList(routine) : "");
 }
@@ -2174,10 +2252,12 @@ function routineParts(assistant) {
   const add = element("button", { type: "button", className: "push wide", dataset: { key: "new-routine" } }, "New routine…");
   const teach = element("button", { type: "button", className: "push wide", title: "Do a task once in its browser, and save it as a routine", dataset: { key: "teach-routine" } }, "Teach by doing…");
   teach.addEventListener("click", () => takeControl(assistant, { teaching: true }));
-  add.addEventListener("click", () => openRoutine({ id: 0, bot: assistant.id, name: "", instruction: "", schedule: "0 8 * * mon-fri", on: true, kind: "routine", url: "", level: "notice" }));
+  add.addEventListener("click", () => openRoutine({ id: 0, bot: assistant.id, name: "", instruction: "", schedule: "0 8 * * mon-fri", on: true, kind: "routine", url: "", level: "notice", at: "", quiet: true }));
   if (!list) return [element("p", { className: "tab-empty" }, "Loading…")];
-  if (!list.length) return [add, teach, element("p", { className: "tab-empty" }, `No routines yet. A routine is work that ${assistant.name} does on a schedule, such as a plan for your day at 8:00, a morning brief, or a look at a web page. You can also ask for one in the chat, or teach one by doing it.`)];
-  return [add, teach, ...list.map(routineCard), element("p", { className: "muted note" }, "Routines run only while this computer is awake and Crewdy is open.")];
+  if (!list.length) return [add, teach, element("p", { className: "tab-empty" }, `No routines yet. A routine is work that ${assistant.name} does on a schedule, such as a plan for your day at 8:00, a morning brief, a look at a web page, or a reminder. You can also ask for one in the chat, or teach one by doing it.`)];
+  const over = list.filter(isDone);
+  return [add, teach, ...list.filter((routine) => !isDone(routine)).map(routineCard),
+    ...(over.length ? [group("routines-done", "Done", true, String(over.length), ...over.map(routineCard))] : []), element("p", { className: "muted note" }, "Routines run only while this computer is awake and Crewdy is open.")];
 }
 
 // The sheet that makes or changes a routine.
@@ -2189,14 +2269,17 @@ const routineSheet = {
   when: document.getElementById("routine-when"),
   error: document.getElementById("routine-error"),
   url: document.getElementById("routine-url"),
+  quiet: document.getElementById("routine-quiet"),
   level: document.getElementById("routine-level"),
   kind: "routine",
   routine: null,
   plan: null,
 };
-const PLAN_KINDS = [["day", "Every day"], ["weekdays", "Weekdays"], ["days", "Days of the week"], ["hour", "Every hour"], ["month", "Every month"], ["custom", "Custom"]];
+const PLAN_KINDS = [["once", "Once"], ["day", "Every day"], ["weekdays", "Weekdays"], ["days", "Days of the week"], ["hour", "Every hour"], ["month", "Every month"], ["custom", "Custom"]];
 
-function planProblem({ kind, time, days, line }) {
+function planProblem({ kind, time, days, line, day }) {
+  if (kind === "once" && !day) return "Choose a date";
+  if (kind === "once" && time && timeOf(`${day} ${time}`) <= Date.now()) return "Choose a later time";
   if (kind === "custom") return line.trim() ? "" : "Type a schedule";
   if (kind === "days" && !days.length) return "Choose one day or more";
   return kind !== "hour" && !time ? "Choose a time" : "";
@@ -2217,9 +2300,12 @@ function planInput(key, props, read = (input) => input.value) {
 
 function drawWhen() {
   const { plan } = routineSheet;
-  const kind = popup("How often", PLAN_KINDS, plan.kind, (value) => {
+  // Only a plain routine has the choice between a schedule and one date.
+  const kinds = PLAN_KINDS.filter(([value]) => routineSheet.kind === "routine" || value !== "once");
+  const kind = routineSheet.kind === "reminder" ? "" : popup("How often", kinds, plan.kind, (value) => {
     // The custom line starts as the schedule that the person chose before.
-    if (value === "custom") plan.line = lineOf(plan);
+    if (value === "custom") plan.line = lineOf(plan) || FIRST_SCHEDULE.routine;
+    if (value === "once") Object.assign(plan, oncePlan());
     plan.kind = value;
     drawWhen();
     routineSheet.when.querySelector("select").focus();
@@ -2232,6 +2318,7 @@ function drawWhen() {
     return element("label", { className: "day" }, input, element("span", {}, dayName(day, "short")));
   }));
   routineSheet.when.replaceChildren(kind, ...{
+    once: () => [planInput("day", { type: "date", ariaLabel: "Date", required: true, min: oncePlan().day }), time()],
     day: () => [time()],
     weekdays: () => [time()],
     days: () => [time(), days()],
@@ -2253,6 +2340,7 @@ const ROUTINE_TEXTS = {
   routine: { label: "Instruction", example: "For example, Read my calendar and tell me what needs me today", note: "Routines run only while this computer is awake and Crewdy is open." },
   brief: { label: "Anything to add (optional)", example: "For example, Start with my first meeting", note: "One brief a day, when you are at the computer after this time. It says what needs you and what can wait, and Crewdy reads the start of it aloud." },
   tracker: { label: "What to look for", example: "For example, The price is under $300", note: "Crewdy reads the page, and the bot tells you only when there is something new. It can read public pages only, every 5 minutes or less often." },
+  reminder: { label: "What to remind you about", example: "For example, Call Sam about Friday", note: "When the computer is asleep at this time, the reminder comes right after." },
 };
 const TAUGHT_NOTE = "The bot follows your steps, and still asks before it sends, buys, or deletes something. After the first run it asks you to check the result.";
 const FIRST_SCHEDULE = { routine: "0 8 * * mon-fri", brief: "0 8 * * mon-fri", tracker: "0 * * * *" };
@@ -2265,7 +2353,7 @@ function drawRoutineKind() {
   routineSheet.instruction.rows = kind === "routine" ? 4 : 2;
   routineSheet.name.placeholder = kind === "tracker" ? "For example, Flight price" : "For example, Morning plan";
   document.getElementById("routine-note").textContent = routineSheet.routine.steps ? TAUGHT_NOTE : note;
-  for (const node of routineSheet.dialog.querySelectorAll("[data-kind]")) node.hidden = node.dataset.kind !== kind;
+  for (const node of routineSheet.dialog.querySelectorAll("[data-kind]")) node.hidden = !node.dataset.kind.split(" ").includes(kind);
   document.getElementById("routine-steps-field").hidden = !routineSheet.routine.steps;
 }
 
@@ -2275,7 +2363,8 @@ function drawKindChoice() {
   box.parentElement.hidden = Boolean(routineSheet.routine.id || routineSheet.routine.steps);
   box.replaceChildren(popup("Kind", Object.entries(ROUTINE_KINDS).map(([value, [, text]]) => [value, text]), routineSheet.kind, (value) => {
     // A name and a schedule that Crewdy filled in follow the kind. What the person typed stays.
-    if (lineOf(routineSheet.plan) === FIRST_SCHEDULE[routineSheet.kind]) routineSheet.plan = planOf(FIRST_SCHEDULE[value]);
+    const first = routineSheet.plan.kind === "once" || lineOf(routineSheet.plan) === FIRST_SCHEDULE[routineSheet.kind];
+    if (first || value === "reminder") routineSheet.plan = value === "reminder" ? oncePlan() : planOf(FIRST_SCHEDULE[value]);
     if (["", ROUTINE_KINDS.brief[1]].includes(routineSheet.name.value)) routineSheet.name.value = value === "brief" ? ROUTINE_KINDS.brief[1] : "";
     routineSheet.kind = value;
     drawRoutineKind();
@@ -2285,19 +2374,20 @@ function drawKindChoice() {
 
 function openRoutine(routine) {
   const kind = kindOf(routine);
-  Object.assign(routineSheet, { routine, kind, plan: planOf(routine.schedule) });
+  Object.assign(routineSheet, { routine, kind, plan: planFor(routine) });
   document.getElementById("routine-title").textContent = routine.id ? `Edit ${ROUTINE_KINDS[kind][1].toLowerCase()}` : `New routine for ${nameOf(routine.bot)}`;
   routineSheet.name.value = routine.name;
   routineSheet.instruction.value = routine.instruction;
   routineSheet.steps.value = routine.steps ?? "";
   routineSheet.url.value = routine.url ?? "";
+  routineSheet.quiet.checked = routine.quiet;
   routineSheet.level.replaceChildren(popup("How to tell you", LEVEL_NAMES, routine.level || "notice", () => {}));
   drawKindChoice();
   drawRoutineKind();
   routineError("");
   drawWhen();
   routineSheet.dialog.showModal();
-  routineSheet.name.focus();
+  (kind === "reminder" ? routineSheet.instruction : routineSheet.name).focus();
 }
 
 // People leave out the start of an address, as in a browser.
@@ -2306,15 +2396,17 @@ const webAddress = (text) => (/^[a-z]+:\/\//i.test(text.trim()) ? text.trim() : 
 document.getElementById("routine-form").addEventListener("input", () => routineError(""));
 document.getElementById("routine-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const { name, instruction, steps, url, level, kind, plan, routine } = routineSheet;
+  const { name, instruction, steps, url, level, quiet, kind, plan, routine } = routineSheet;
   const needed = { routine: [[name, "Type a name"], [instruction, "Type what the bot must do"]], brief: [[name, "Type a name"]],
-    tracker: [[name, "Type a name"], [url, "Type the address of the page"], [instruction, "Type what to look for"]] }[kind];
+    tracker: [[name, "Type a name"], [url, "Type the address of the page"], [instruction, "Type what to look for"]], reminder: [[instruction, "Type what to remind you about"]] }[kind];
   const [empty, missing] = needed.find(([box]) => !box.value.trim()) ?? [];
   const problem = missing ?? planProblem(plan);
   if (problem) { empty?.focus(); return routineError(problem); }
-  const tracker = kind === "tracker" ? { url: webAddress(url.value), level: level.querySelector("select").value } : {};
+  const more = { ...(kind === "tracker" ? { url: webAddress(url.value) } : {}), ...(["tracker", "reminder"].includes(kind) ? { level: level.querySelector("select").value } : {}) };
+  // A new date for work that is over means that it must run again.
+  const once = plan.kind === "once" ? { at: `${plan.day} ${plan.time}`, on: routine.on || isOver(routine) } : { at: "" };
   try {
-    await invoke("save_routine", { routine: { ...routine, name: name.value.trim(), instruction: instruction.value.trim(), steps: steps.value.trim(), schedule: lineOf(plan), kind, ...tracker } });
+    await invoke("save_routine", { routine: { ...routine, name: name.value.trim(), instruction: instruction.value.trim(), steps: steps.value.trim(), schedule: lineOf(plan), kind, quiet: quiet.checked, ...once, ...more } });
   } catch (error) {
     return routineError(String(error));
   }
@@ -2732,6 +2824,8 @@ async function removeAvatar(assistant) {
 
 // Right-click a bot in the sidebar for the native macOS menu, as in Finder.
 const MENU_ICONS = {
+  aside: "M5 5h14v10H11l-4 4v-4H5z",
+  asides: "M12 7.5V12l3 2M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16",
   pin: "M9 4h6l-1 5 3 3v2H7v-2l3-3zM12 14v6",
   unpin: "M9 4h6l-1 5 3 3v2H7v-2l3-3zM12 14v6M4 4l16 16",
   star: "m12 4 2.4 5 5.4.7-4 3.8 1 5.4L12 16.3 7.2 18.9l1-5.4-4-3.8 5.4-.7z",
@@ -2829,6 +2923,7 @@ function chatMenu(button, assistant) {
   const empty = !historyOf(assistant).length;
   showMenu(box.right, box.bottom + 6, [
     [["copy", "Copy as Text", () => copyChat(assistant), "", empty], ["export", "Export Chat", () => exportChat(assistant), "", empty], isChat(assistant) ? ["name", "Edit…", () => openChatSheet(assistant)] : null],
+    [["aside", "Ask on the Side", () => openAside(assistant.id)], ["asides", "Old Side Chats", () => openAside(assistant.id, { old: true })]],
     [["trash", isChat(assistant) ? "Delete Messages…" : "Delete Chat…", () => confirmDeleteChat(assistant), "danger", empty]],
   ], true);
 }
@@ -2844,7 +2939,7 @@ async function exportChat(assistant) {
 async function confirmDeleteChat(assistant) {
   const [title, ok] = isChat(assistant) ? [`Delete all messages in ${assistant.name}?`, "Delete Messages"] : [`Delete the chat with ${assistant.name}?`, "Delete Chat"];
   const yes = await confirmSheet(title,
-    `Crewdy deletes every message of this chat from this computer. ${assistant.name} and the activity log stay. You cannot undo this.`, ok);
+    `Crewdy deletes every message of this chat and its side chats from this computer. ${assistant.name} and the activity log stay. You cannot undo this.`, ok);
   if (!yes) return;
   try {
     await invoke("delete_chat", { bot: assistant.id });
@@ -2999,6 +3094,7 @@ function redraw() {
   document.body.classList.toggle("no-bot", !assistant || screen !== "");
   document.body.classList.toggle("on-screen", screen !== "");
   screenBox.hidden = !screen;
+  renderAside(assistant);
   applyWidth("details");
   // The chat has no size under a screen, so it waits until the person comes back.
   if (screen) return SCREENS[screen].render(screenBox);
@@ -3081,7 +3177,7 @@ function isCollapsed(name) {
 
 function shownWidth(name) {
   const panel = PANELS[name];
-  if (!isCollapsed(name)) return panel.width;
+  if (!isCollapsed(name) || (name === "details" && asideOpen())) return panel.width;
   return panel.rail ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--rail")) : 0;
 }
 
@@ -3097,7 +3193,7 @@ function applyWidth(name) {
   // The top bar draws the panel edges too, so each edge runs the full window height.
   const topbar = document.querySelector(".topbar").style;
   if (name === "sidebar") topbar.setProperty("--side", `${isCollapsed("sidebar") ? shownWidth("sidebar") : width}px`);
-  else topbar.setProperty("--detail", isCollapsed("details") || document.body.classList.contains("details-auto") || document.body.classList.contains("no-bot") ? "0px" : `${width}px`);
+  else topbar.setProperty("--detail", (isCollapsed("details") && !asideOpen()) || document.body.classList.contains("details-auto") || document.body.classList.contains("no-bot") ? "0px" : `${width}px`);
 }
 
 // Under this window width the details panel steps aside, so the chat keeps room to read. The saved choice stays.
@@ -3110,6 +3206,8 @@ function applyWidths() {
 }
 
 function setCollapsed(name, collapsed) {
+  // The side chat has the place of the details.
+  if (name === "details" && asideOpen()) closeAside();
   document.body.classList.toggle(PANELS[name].collapsed, collapsed);
   save(`${name}-collapsed`, collapsed);
   applyWidths();
@@ -3180,7 +3278,7 @@ const COMMANDS = {
   back: goBack,
   forward: goForward,
   "toggle-sidebar": () => setCollapsed("sidebar", !isCollapsed("sidebar")),
-  "toggle-details": () => setCollapsed("details", !isCollapsed("details")),
+  "toggle-details": () => setCollapsed("details", !asideOpen() && !isCollapsed("details")),
   setup: openSetup,
   usage: () => openSettings("Usage"),
   away: () => setAway(!view.away),
@@ -3889,8 +3987,8 @@ function searchMessages() {
 
 function messageEntry(hit) {
   const assistant = botOf(hit.bot);
-  const place = chatOf(hit.chat);
-  return { group: "Messages", label: hit.line, hint: `${nameOf(hit.bot)}${place ? ` in ${place.name}` : ""} · ${age(hit.time)}`,
+  const place = chatOf(mainOf(hit.chat));
+  return { group: "Messages", label: hit.line, hint: `${nameOf(hit.bot)}${place ? ` in ${place.name}` : ""}${isAside(hit.chat) ? " on the side" : ""} · ${age(hit.time)}`,
     lead: assistant ? avatar(assistant, "small") : null, run: () => openMessage(hit.chat, hit.id) };
 }
 
@@ -3983,6 +4081,6 @@ listen("stream", ({ payload }) => showStream(payload));
 listen("notice", ({ payload }) => showNotice(payload));
 listen("menu", (event) => { if (!QUICK) COMMANDS[event.payload]?.(); });
 if (zoom !== 1) setZoom(zoom);
-listen("changed", () => { refresh(); loadTab(); if (settingsShows("Phone")) loadPhone(); });
+listen("changed", () => { refresh(); loadTab(); loadAside(); if (settingsShows("Phone")) loadPhone(); });
 setInterval(refresh, REFRESH_MS);
 refresh();

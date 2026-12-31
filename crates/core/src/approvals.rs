@@ -7,10 +7,11 @@ use crate::db::Db;
 use crate::harness::Stop;
 use crate::redact::redact;
 use crate::sandbox::Walls;
-use crate::{browser, forms, outgoing, shell};
+use crate::{browser, drafts, forms, outgoing, shell};
 use crate::state::now;
 use crewdy_protocol::{Approval, Rule};
 use rusqlite::params;
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
@@ -53,6 +54,8 @@ pub struct Ask {
     pub own: bool,
     /// The agent reviews the action itself after Crewdy lets it through. An agent that has only a sandbox does not.
     pub reviewed: bool,
+    /// The input of an app tool that sends something. The person can change it before it goes out.
+    pub draft: Option<Value>,
     /// A file that the action makes, for the person to look at before the yes.
     pub file: Option<PathBuf>,
 }
@@ -259,6 +262,17 @@ pub enum Choice {
     NoAnswer,
 }
 
+/// The person's answer, and the input when they changed it on the card.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Answer {
+    pub choice: Choice,
+    pub changed: Option<Value>,
+}
+
+impl Answer {
+    const NONE: Self = Self { choice: Choice::NoAnswer, changed: None };
+}
+
 /// The file that an action wants the yes for, in a folder of its own. The folder goes when the action waits no more.
 struct Held(PathBuf);
 
@@ -276,6 +290,8 @@ struct Waiting {
     approval: Approval,
     /// The exact input. The approval shows it with secrets hidden.
     input: String,
+    draft: Option<Value>,
+    changed: Option<Value>,
     file: Option<Held>,
     choice: Option<Choice>,
 }
@@ -312,6 +328,7 @@ impl Approvals {
             exchange: turn,
             tool: ask.tool.clone(),
             title: title(ask),
+            fields: ask.draft.as_ref().map(|draft| drafts::fields(draft, false)).unwrap_or_default(),
             detail: if leaves { outgoing::mask(&detail) } else { detail },
             has_file: ask.file.is_some(),
             sensitive: kind.map(Into::into),
@@ -322,7 +339,7 @@ impl Approvals {
             expires: now() + WAIT_SECONDS,
         };
         approval.glance = fits_a_glance(&approval);
-        self.waiting.lock().unwrap().push(Waiting { approval: approval.clone(), input: ask.input.clone(), file: ask.file.clone().map(Held), choice: None });
+        self.waiting.lock().unwrap().push(Waiting { approval: approval.clone(), input: ask.input.clone(), file: ask.file.clone().map(Held), draft: ask.draft.clone(), changed: None, choice: None });
         approval
     }
 
@@ -346,28 +363,44 @@ impl Approvals {
 
     /// Waits for the person. A stop, a pause, or the time limit ends the wait with no answer.
     pub fn wait(&self, approval: &Approval, stop: &Stop) -> Choice {
-        self.wait_until(approval, || stop.check().is_err()).unwrap_or_else(|| {
-            self.waiting.lock().unwrap().retain(|w| w.approval.id != approval.id);
-            Choice::NoAnswer
-        })
+        self.wait_until(approval, || stop.check().is_err()).map_or_else(
+            || {
+                self.waiting.lock().unwrap().retain(|w| w.approval.id != approval.id);
+                Choice::NoAnswer
+            },
+            |answer| answer.choice,
+        )
     }
 
     /// Waits until the person answers or until `enough`, which gives none and leaves the approval on the list.
-    pub fn wait_until(&self, approval: &Approval, enough: impl Fn() -> bool) -> Option<Choice> {
+    pub fn wait_until(&self, approval: &Approval, enough: impl Fn() -> bool) -> Option<Answer> {
         let mut waiting = self.waiting.lock().unwrap();
         loop {
             let Some(at) = waiting.iter().position(|w| w.approval.id == approval.id) else {
-                return Some(Choice::NoAnswer);
+                return Some(Answer::NONE);
             };
             let late = now() >= waiting[at].approval.expires;
             if let Some(choice) = waiting[at].choice.or(late.then_some(Choice::NoAnswer)) {
-                waiting.remove(at);
-                return Some(choice);
+                return Some(Answer { choice, changed: waiting.remove(at).changed });
             }
             if enough() {
                 return None;
             }
             waiting = self.decided.wait_timeout(waiting, TICK).unwrap().0;
+        }
+    }
+
+    /// A message that waits, with its exact input.
+    pub fn draft(&self, id: &str) -> Option<(Approval, Value)> {
+        let waiting = self.waiting.lock().unwrap();
+        let found = waiting.iter().find(|w| w.approval.id == id && w.choice.is_none())?;
+        Some((found.approval.clone(), found.draft.clone()?))
+    }
+
+    /// Shows other warnings on a card, after the person changed the message.
+    pub fn warn(&self, id: &str, warnings: Vec<String>) {
+        if let Some(found) = self.waiting.lock().unwrap().iter_mut().find(|w| w.approval.id == id) {
+            found.approval.warnings = warnings;
         }
     }
 
@@ -389,7 +422,8 @@ impl Approvals {
     }
 
     /// The person's answer to one approval. It counts once. `glance` says that they saw it only in the island.
-    pub fn decide(&self, id: &str, decision: &str, glance: bool) -> Result<()> {
+    /// `changed` is the input when they changed it.
+    pub fn decide(&self, id: &str, decision: &str, glance: bool, changed: Option<Value>) -> Result<()> {
         let choice = match decision {
             "once" => Choice::Once,
             "always" => Choice::Always,
@@ -408,6 +442,7 @@ impl Approvals {
             return Err("Open this action in Crewdy to see all of it".into());
         }
         found.choice = Some(choice);
+        found.changed = changed;
         self.decided.notify_all();
         Ok(())
     }
@@ -533,24 +568,24 @@ mod tests {
             approvals.add("b1", "b1", 1, &shell("rm a"), Some("delete"), folder),
             approvals.add("b1", "b1", 1, &shell("rm b"), Some("delete"), folder),
         );
-        assert!(approvals.decide(&first.id, "always", false).is_err());
-        approvals.decide(&first.id, "once", false).unwrap();
-        assert!(approvals.decide(&first.id, "once", false).is_err());
+        assert!(approvals.decide(&first.id, "always", false, None).is_err());
+        approvals.decide(&first.id, "once", false, None).unwrap();
+        assert!(approvals.decide(&first.id, "once", false, None).is_err());
         assert_eq!(approvals.wait(&first, &Stop::default()), Choice::Once);
         assert_eq!(approvals.list().len(), 1);
         approvals.waiting.lock().unwrap()[0].approval.expires = now();
         assert_eq!(approvals.wait(&second, &Stop::default()), Choice::NoAnswer);
-        assert!(approvals.decide(&second.id, "once", false).is_err());
+        assert!(approvals.decide(&second.id, "once", false, None).is_err());
         assert!(!first.glance, "a delete");
         let shown = |input: &str| approvals.add("b1", "b1", 3, &shell(input), None, folder);
         for hidden in ["x".repeat(161), "a\nb\nc\nd".into()] {
             let long = shown(&hidden);
-            assert!(!long.glance && approvals.decide(&long.id, "once", true).is_err(), "{hidden}");
-            approvals.decide(&long.id, "refuse", true).unwrap();
+            assert!(!long.glance && approvals.decide(&long.id, "once", true, None).is_err(), "{hidden}");
+            approvals.decide(&long.id, "refuse", true, None).unwrap();
         }
         let short = shown(&"x".repeat(160));
         assert!(short.glance);
-        approvals.decide(&short.id, "once", true).unwrap();
+        approvals.decide(&short.id, "once", true, None).unwrap();
         approvals.drop_turn(3);
         let mail = approvals.add("b1", "b1", 1, &shell("mail -s 'Card 4111 1111 1111 1111' sam@example.com"), Some("message"), folder);
         assert!(mail.warnings[0].contains("1111") && !mail.detail.contains("4111"));
@@ -569,12 +604,30 @@ mod tests {
             let held = scope.spawn(|| approvals.hold(2, SHELL, &Stop::default()));
             approvals.hold(2, "Read", &Stop::default());
             assert!(!held.is_finished());
-            approvals.decide(&third.id, "refuse", false).unwrap();
+            approvals.decide(&third.id, "refuse", false, None).unwrap();
         });
         approvals.waiting.lock().unwrap().iter_mut().for_each(|w| w.approval.expires = now());
         approvals.wait_longer();
         assert!(approvals.list().iter().all(|one| one.expires <= now()));
         approvals.drop_turn(2);
-        assert_eq!(approvals.wait_until(&third, || true), Some(Choice::NoAnswer));
+        assert_eq!(approvals.wait_until(&third, || true), Some(Answer::NONE));
+    }
+
+    #[test]
+    fn a_changed_message_comes_back_with_the_answer() {
+        let approvals = Approvals::default();
+        let draft = serde_json::json!({"to": "sam@example.com", "body": "Hi"});
+        let ask = Ask { tool: "mail__send".into(), input: "body: Hi\nto: sam@example.com".into(), draft: Some(draft.clone()), ..Ask::default() };
+        let mail = approvals.add("b1", "b1", 1, &ask, Some("message"), Path::new("/tmp"));
+        assert_eq!(mail.fields.iter().map(|field| field.name.as_str()).collect::<Vec<_>>(), ["to", "body"]);
+        assert_eq!(approvals.draft(&mail.id), Some((mail.clone(), draft)));
+        approvals.warn(&mail.id, vec!["x".into()]);
+        assert_eq!(approvals.list()[0].warnings, ["x"]);
+        let new = serde_json::json!({"to": "sam@example.com", "body": "Bye"});
+        approvals.decide(&mail.id, "once", false, Some(new.clone())).unwrap();
+        assert!(approvals.draft(&mail.id).is_none());
+        assert_eq!(approvals.wait_until(&mail, || true), Some(Answer { choice: Choice::Once, changed: Some(new) }));
+        let command = approvals.add("b1", "b1", 1, &shell("mail sam@example.com"), Some("message"), Path::new("/tmp"));
+        assert!(command.fields.is_empty() && approvals.draft(&command.id).is_none());
     }
 }

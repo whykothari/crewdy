@@ -11,9 +11,12 @@ const TOOLS = [
   { name: "add_note", description: "Adds a note.", inputSchema: { type: "object", properties: { text: text() }, required: ["text"] } },
   { name: "delete_note", description: "Deletes a note.", inputSchema: { type: "object", properties: { id: text("integer") }, required: ["id"] } },
 ];
+// A test adds this one to `app.tools`.
+export const SEND = { name: "send_message", description: "Sends a message to a person.", inputSchema: { type: "object", properties: { to: text(), subject: text(), body: { type: "string", maxLength: 200 } }, required: ["to", "body"] } };
 
 class Notes {
   notes = ["Buy milk"];
+  sent = [];
   tools = [...TOOLS];
   slow = 0;
 
@@ -30,6 +33,10 @@ class Notes {
     await new Promise((resolve) => setTimeout(resolve, this.slow));
     const { name, arguments: input } = params;
     if (name === "add_note") this.notes.push(input.text);
+    if (name === "send_message") {
+      this.sent.push(input);
+      return { content: [{ type: "text", text: `Sent to ${input.to}` }] };
+    }
     if (name === "delete_note") this.notes.splice(input.id, 1);
     const env = process.env.NOTES_KEY ? ` (key ${process.env.NOTES_KEY.length}, secrets ${Object.keys(process.env).filter((key) => /TOKEN|API/.test(key)).length})` : "";
     return { content: [{ type: "text", text: this.notes.join("\n") + env }] };

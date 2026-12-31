@@ -310,6 +310,30 @@ pub struct Report {
     pub body: String,
 }
 
+/// A question beside the main chat of a bot or a group. Its turns are in `history_page`, by its ID.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SideChat {
+    /// The ID of the main chat, "~side~", and a part of its own.
+    pub id: String,
+    /// The start of the first question.
+    pub title: String,
+    pub time: u64,
+    pub turns: i64,
+}
+
+/// One text of a message that a bot wants to send through an app. The person can change it on the approval card.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Field {
+    /// The name of the field in the input of the tool.
+    pub name: String,
+    /// The text, or a list of texts with commas between them.
+    pub value: String,
+    /// The value is no text, such as a number, so the person cannot change it.
+    pub fixed: bool,
+    /// The value has a private detail or a key, which `value` hides. `approval_fields` gives the whole text.
+    pub hidden: bool,
+}
+
 /// An action that waits for the person.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Approval {
@@ -322,6 +346,8 @@ pub struct Approval {
     pub title: String,
     /// The exact input, after secrets are masked.
     pub detail: String,
+    /// The fields of an outgoing message that the person can change, or none for each other action.
+    pub fields: Vec<Field>,
     /// The person can look at the file that the action makes.
     pub has_file: bool,
     /// "delete", "message", "money", or "password". These need a click each time and cannot get a rule.
@@ -715,17 +741,24 @@ pub struct Routine {
     pub instruction: String,
     /// The steps that the person taught by doing them once in the browser of the bot, one on each line, or empty.
     pub steps: String,
-    /// A cron line with 5 fields, in local time.
+    /// A cron line with 5 fields, in local time. Empty when `at` has the time.
     pub schedule: String,
+    /// The local date and time of work that runs one time only, such as "2027-01-02 09:30", or empty.
+    pub at: String,
+    /// A run with nothing to report leaves no message in the chat.
+    pub quiet: bool,
     pub on: bool,
-    /// "routine", "brief" (once a day, when the person is there), or "tracker" (only when a web page changes).
+    /// "routine", "brief" (once a day, when the person is there), "tracker" (only when a web page changes), or
+    /// "reminder" (Crewdy tells the person the instruction itself, with no agent).
     pub kind: String,
     /// The page that a tracker watches. Its instruction says what to look for.
     pub url: String,
-    /// How a tracker tells the person: "info", "notice", or "urgent".
+    /// How a tracker or a reminder tells the person: "info", "notice", or "urgent".
     pub level: String,
     /// Why the last check of the page failed, or empty.
     pub problem: String,
+    /// How the last run ended, as in `Run::status`, or empty.
+    pub status: String,
     pub next: u64,
     /// The time of the last run, or 0.
     pub last: u64,

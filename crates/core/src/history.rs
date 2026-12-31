@@ -1,12 +1,13 @@
 //! Every turn of every chat, with its tool calls, in crewdy.db. Text goes through `redact` before it is saved, so
 //! the file holds no known key or token.
 
-use crate::{Result, files, ideas, outside};
+use crate::{Result, files, harness, ideas, outside, side};
 use crate::db::Db;
 use crate::redact::redact;
 use crate::state::now;
 use crewdy_protocol::{Exchange, Hit, PAGE_SIZE, Tokens, ToolCall};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -124,7 +125,11 @@ pub fn origin(db: &Db, turn: i64) -> Result<String> {
 
 /// Saves a prompt, and returns the ID of its turn.
 pub fn add(db: &Db, chat: &str, bot: &str, origin: &str, prompt: &str, status: &str) -> Result<i64> {
-    let conn = db.conn();
+    insert(&db.conn(), chat, bot, origin, prompt, status)
+}
+
+/// The same as `add`, for a save with more parts.
+pub fn insert(conn: &Connection, chat: &str, bot: &str, origin: &str, prompt: &str, status: &str) -> Result<i64> {
     conn.execute(
         "INSERT INTO turns (chat, bot, time, prompt, origin, status) VALUES (?, ?, ?, ?, ?, ?)",
         params![chat, bot, now(), redact(prompt), origin, status],
@@ -155,7 +160,12 @@ pub fn save_draft(db: &Db, turn: i64, answer: &str) -> Result<()> {
 }
 
 pub fn finish(db: &Db, turn: i64, ending: &Ending) -> Result<()> {
-    db.conn().execute(
+    end(&db.conn(), turn, ending)
+}
+
+/// The same as `finish`, for a save with more parts.
+pub fn end(conn: &Connection, turn: i64, ending: &Ending) -> Result<()> {
+    conn.execute(
         "UPDATE turns SET answer = ?, choices = ?, answered = ?, status = ?, error = ?, harness = ?, model = ?,
          tokens_in = ?, tokens_out = ? WHERE id = ?",
         params![
@@ -174,14 +184,34 @@ pub fn finish(db: &Db, turn: i64, ending: &Ending) -> Result<()> {
     Ok(())
 }
 
-/// Saves the start of a tool call. An agent can send the same call again with more detail.
+/// Saves the start of a tool call. An agent can send the same call again with more detail, but the text of the person stays.
 pub fn start_call(db: &Db, turn: i64, id: &str, name: &str, input: &str) -> Result<()> {
     db.conn().execute(
         "INSERT INTO calls (turn, id, name, input, status) VALUES (?, ?, ?, ?, 'running')
-         ON CONFLICT (turn, id) DO UPDATE SET name = excluded.name, input = excluded.input",
+         ON CONFLICT (turn, id) DO UPDATE SET name = excluded.name, input = CASE WHEN is_changed THEN input ELSE excluded.input END",
         params![turn, id, name, redact(input)],
     )?;
     Ok(())
+}
+
+/// Saves the input that the person changed, in the place of the `old` one of the agent. A bot can call the same tool more
+/// than once at a time, so the input says which call it is.
+pub fn change_call(db: &Db, turn: i64, name: &str, old: &Value, new: &Value) -> Result<()> {
+    // Each agent reports the input as text or as JSON.
+    let (text, data) = (redact(&harness::detail(old)), serde_json::from_str::<Value>(&redact(&old.to_string())).ok());
+    let same = |input: &str| input == text || (data.is_some() && serde_json::from_str(input).ok() == data);
+    let conn = db.conn();
+    let mut query = conn.prepare("SELECT id, input FROM calls WHERE turn = ? AND name = ? AND status = 'running' AND NOT is_changed ORDER BY rowid")?;
+    let calls: Vec<(String, String)> =
+        query.query_map(params![turn, name], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    if let Some((id, _)) = calls.iter().find(|(_, input)| same(input)) {
+        conn.execute("UPDATE calls SET input = ?, is_changed = 1 WHERE turn = ? AND id = ?", params![redact(&new.to_string()), turn, id])?;
+    }
+    Ok(())
+}
+
+pub fn call_input(db: &Db, turn: i64, id: &str) -> Result<String> {
+    Ok(db.conn().query_row("SELECT input FROM calls WHERE turn = ? AND id = ?", params![turn, id], |row| row.get(0))?)
 }
 
 pub fn set_call_who(db: &Db, turn: i64, id: &str, who: &str) -> Result<()> {
@@ -230,7 +260,9 @@ pub fn last_of_each(db: &Db) -> Result<HashMap<String, Vec<Exchange>>> {
         "SELECT {COLUMNS}, chat FROM turns WHERE id IN (SELECT max(id) FROM turns WHERE status NOT IN {SILENT} GROUP BY chat)"
     ))?;
     let rows = query.query_map([], |row| Ok((row.get(14)?, vec![exchange(row)?])))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let mut last: HashMap<String, Vec<Exchange>> = rows.collect::<rusqlite::Result<_>>()?;
+    last.retain(|chat, _| side::main_of(chat).is_none());
+    Ok(last)
 }
 
 /// The turns of a chat before `turn` that the session of `bot` does not know, with their calls, oldest first. `seen` is
@@ -291,11 +323,14 @@ pub fn interrupt_open(db: &Db) -> Result<usize> {
     )?)
 }
 
-/// Deletes one chat, and the agent sessions that know it.
+/// Deletes one chat with its side chats, and the agent sessions that know them.
 pub fn remove(db: &Db, chat: &str) -> Result<()> {
-    let conn = db.conn();
-    conn.execute("DELETE FROM turns WHERE chat = ?", [chat])?;
-    conn.execute("DELETE FROM sessions WHERE chat = ?", [chat])?;
+    let sides = side::list(db, chat)?.into_iter().map(|side| side.id);
+    for chat in std::iter::once(chat.to_string()).chain(sides) {
+        let conn = db.conn();
+        conn.execute("DELETE FROM turns WHERE chat = ?", [&chat])?;
+        conn.execute("DELETE FROM sessions WHERE chat = ?", [&chat])?;
+    }
     Ok(())
 }
 
@@ -424,6 +459,7 @@ pub fn import_json(db: &Db, path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn done(answer: &str) -> Ending<'_> {
         Ending { answer, status: "done", harness: "Codex", model: "m1", ..Ending::default() }
@@ -442,6 +478,34 @@ mod tests {
         assert_eq!(turn.tokens, Some(Tokens { input: 5, output: 2 }));
         assert_eq!((turn.calls[0].output.as_str(), turn.calls[0].who.as_str()), ("a.txt", "you"));
         assert_eq!(last_of_each(&db).unwrap()["b1"][0].id, id);
+    }
+
+    #[test]
+    fn the_words_of_the_person_stay_on_their_own_call() {
+        let db = Db::in_memory();
+        let id = add(&db, "b1", "b1", "user", "mail them", "working").unwrap();
+        let (sam, kim) = (json!({"to": "sam@x.example", "body": "Hi"}), json!({"to": "kim@x.example", "body": "Hi"}));
+        let bye = json!({"to": "sam@x.example", "body": "Bye"});
+        let (first, second) = (serde_json::to_string_pretty(&sam).unwrap(), kim.to_string());
+        start_call(&db, id, "c1", "mail__send", &first).unwrap();
+        start_call(&db, id, "c2", "mail__send", &second).unwrap();
+        start_call(&db, id, "c3", "mail__draft", &first).unwrap();
+        change_call(&db, id, "mail__send", &sam, &bye).unwrap();
+        let inputs = || ["c1", "c2", "c3"].map(|call| call_input(&db, id, call).unwrap());
+        assert_eq!(inputs(), [bye.to_string(), second.clone(), first.clone()]);
+        // Codex sends each call again when it is complete.
+        start_call(&db, id, "c1", "mail__send", &first).unwrap();
+        start_call(&db, id, "c2", "mail__send", &second).unwrap();
+        assert_eq!(inputs(), [bye.to_string(), second, first]);
+        // A tool with one main field shows as text and not as JSON.
+        let post = json!({"url": "https://x.example", "text": "Hi"});
+        start_call(&db, id, "c4", "blog__post", &harness::detail(&post)).unwrap();
+        change_call(&db, id, "blog__post", &post, &bye).unwrap();
+        assert_eq!(call_input(&db, id, "c4").unwrap(), bye.to_string());
+        let other = add(&db, "b1", "b1", "user", "again", "working").unwrap();
+        start_call(&db, other, "c1", "mail__send", &kim.to_string()).unwrap();
+        change_call(&db, other, "mail__send", &sam, &bye).unwrap();
+        assert_eq!(call_input(&db, other, "c1").unwrap(), kim.to_string());
     }
 
     #[test]

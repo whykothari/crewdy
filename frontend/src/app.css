@@ -466,7 +466,7 @@ body.sidebar-rail nav .section-head, body.sidebar-rail .section-head ~ .row { di
 .calls { align-self: center; max-width: var(--content-width); width: 100%; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--card); overflow: hidden; }
 .calls > * + *, .call-line .call + .call { border-top: 1px solid var(--line); }
 .call-line { position: relative; }
-.call-line summary { padding-right: 104px; }
+.call-line .call summary { padding-right: 104px; }
 .push.open-page { position: absolute; top: 5px; right: 6px; padding: 2px 11px; font-size: 12px; }
 .push.open-page:hover { background: var(--hover); }
 .call summary { display: flex; align-items: center; gap: 8px; padding: 7px 12px; list-style: none; font-size: 13px; }
@@ -494,6 +494,10 @@ body.sidebar-rail nav .section-head, body.sidebar-rail .section-head ~ .row { di
 .approval .expires { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; }
 .approval-file { margin-top: 8px; }
 .approval-why { margin-top: 8px; color: var(--muted); }
+/* The text of a message that goes out. The person can change it here. */
+.draft .field:first-child { margin-top: 0; }
+.draft-fixed p { overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
+.draft-fixed .link-button { padding: 0; }
 .approval-warnings { margin-top: 10px; padding: 8px 10px; border-left: 3px solid var(--wait); border-radius: var(--r-xs); background: color-mix(in srgb, var(--wait) 12%, var(--card)); }
 .approval-warnings p { font-weight: 600; }
 .approval-warnings ul { margin: 2px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
@@ -960,8 +964,10 @@ code { font: 12px ui-monospace, "SF Mono", "Ubuntu Mono", monospace; user-select
 .when { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .when p { flex-basis: 100%; font-size: 12px; }
 .when input:not([type="checkbox"]), .times input { padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg); color: var(--text); font: 13px var(--font); }
+.when .popup { flex: 1 1 100px; min-width: 0; }
 .when input[type="number"] { width: 60px; }
 .when input[type="text"] { flex: 1; min-width: 0; font-family: ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace; }
+.quiet-line { margin-bottom: 12px; }
 .when-text { margin: 10px 0 12px; font-weight: 500; }
 .days { display: flex; flex-basis: 100%; gap: 5px; }
 .day { flex: 1; position: relative; }

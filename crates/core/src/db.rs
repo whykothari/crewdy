@@ -236,6 +236,16 @@ const STEPS: &[&str] = &["
     CREATE INDEX comments_page ON comments (page);
     -- The bots that a bot made. A row stays when its bot goes, so the limit for a day holds.
     CREATE TABLE made_bots (bot TEXT NOT NULL, author TEXT NOT NULL, created INTEGER NOT NULL);
+", "
+    -- `at` is the local date and time of work that runs once, or empty. `quiet` hides a run with nothing to report: 0 is
+    -- off, 1 is on, and 2 is a routine from before this switch, which goes on as before. `made_in` is the turn in which a
+    -- bot made a reminder.
+    ALTER TABLE routines ADD COLUMN at TEXT NOT NULL DEFAULT '';
+    ALTER TABLE routines ADD COLUMN quiet INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE routines ADD COLUMN made_in INTEGER NOT NULL DEFAULT 0;
+    UPDATE routines SET quiet = 2;
+    -- The person changed the input, so the one of the agent never comes back.
+    ALTER TABLE calls ADD COLUMN is_changed INTEGER NOT NULL DEFAULT 0;
 "];
 
 pub struct Db(Mutex<Connection>);
@@ -292,5 +302,19 @@ mod tests {
         drop(db);
         assert!(Db::open(&path).is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_old_routine_keeps_its_rule_for_a_quiet_run() {
+        let conn = Connection::open_in_memory().unwrap();
+        let step = STEPS.iter().position(|sql| sql.contains("ADD COLUMN quiet")).unwrap();
+        STEPS[..step].iter().for_each(|sql| conn.execute_batch(sql).unwrap());
+        conn.pragma_update(None, "user_version", step).unwrap();
+        let sql = "INSERT INTO routines (bot, name, instruction, schedule, is_on, next, last) VALUES ('b1', 'a', 'b', '0 8 * * *', 1, 1, 0)";
+        conn.execute(sql, []).unwrap();
+        let db = Db::ready(conn).unwrap();
+        db.conn().execute(sql, []).unwrap();
+        let quiet = |id: i64| db.conn().query_row("SELECT quiet FROM routines WHERE id = ?", [id], |row| row.get::<_, i64>(0)).unwrap();
+        assert_eq!((quiet(1), quiet(2)), (2, 0));
     }
 }

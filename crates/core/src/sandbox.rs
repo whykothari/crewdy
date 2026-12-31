@@ -60,6 +60,8 @@ pub struct Walls {
     pub sites: Vec<String>,
     /// More folders, and whether the bot can write in each one.
     pub folders: Vec<(PathBuf, bool)>,
+    /// Commands can write nowhere, also not in the bot's own folder.
+    pub read_only: bool,
 }
 
 /// The settings of a bot: its own ones, or the ones for all bots.
@@ -150,7 +152,14 @@ impl Walls {
             _ => Vec::new(),
         };
         let folders = sandbox.folders.iter().map(|folder| (PathBuf::from(&folder.path), folder.write)).collect();
-        Self { home: sandbox.preset == OPEN, sites, folders }
+        Self { home: sandbox.preset == OPEN, sites, folders, read_only: false }
+    }
+
+    /// The same limits with no place to write. A side chat has these, because the bot can work in its folder at the same time.
+    pub fn read_only(mut self) -> Self {
+        self.folders.iter_mut().for_each(|(_, write)| *write = false);
+        self.read_only = true;
+        self
     }
 
     /// True when a path that an agent's own file tool names is out of reach. The sandbox of an agent holds only its
@@ -160,7 +169,7 @@ impl Walls {
         let given = self.folders.iter().any(|(place, can_write)| (*can_write || !write) && absolute(path) && shell::is_inside(path, place));
         let home = std::env::home_dir().unwrap_or_default();
         let secret = || SECRET_PLACES.iter().any(|secret| shell::can_reach(path, folder, &home.join(secret)));
-        (write && shell::is_in_git(path, folder)) || (!own && !given && (write || !self.home || secret()))
+        (write && (self.read_only || shell::is_in_git(path, folder))) || (!own && !given && (write || !self.home || secret()))
     }
 
     /// True when the limits open a site. A name with other marks, such as a port or a user, matches only "*", because
@@ -209,14 +218,18 @@ impl Walls {
             open.extend(in_home(&PROGRAM_PLACES));
         }
         let writes: Vec<&PathBuf> = self.writes().collect();
-        let traps = self.traps();
+        let mut shut = self.traps();
+        if self.read_only {
+            // Claude Code lets a command write in the folder of the turn, and a closed place wins over that.
+            shut.push(folder.into());
+        }
         json!({"sandbox": {
             "enabled": true,
             // With no working sandbox a turn fails. A command outside it asks the person each time, in the adapter.
-            "failIfUnavailable": true, "allowUnsandboxedCommands": true,
+            "failIfUnavailable": true, "allowUnsandboxedCommands": !self.read_only,
             // Claude Code still reviews each command, also inside the sandbox.
             "autoAllowBashIfSandboxed": false,
-            "filesystem": {"denyRead": closed, "allowRead": open, "allowWrite": writes, "denyWrite": traps},
+            "filesystem": {"denyRead": closed, "allowRead": open, "allowWrite": writes, "denyWrite": shut},
             "network": {"allowedDomains": self.sites}
         }})
     }
@@ -246,9 +259,11 @@ impl Walls {
             files.insert(place.display().to_string(), json!(if *write { "write" } else { "read" }));
         }
         files.extend(self.traps().into_iter().map(|trap| (trap.display().to_string(), json!("read"))));
-        files.insert(":workspace_roots".into(), json!({".": "write"}));
+        files.insert(":workspace_roots".into(), json!({".": if self.read_only { "read" } else { "write" }}));
         let sites: serde_json::Map<String, Value> = self.sites.iter().map(|site| (site.clone(), json!("allow"))).collect();
-        json!({"extends": ":workspace", "filesystem": files, "network": {"enabled": !sites.is_empty(), "domains": sites}})
+        // The first one also opens the temp folders.
+        let base = if self.read_only { ":read-only" } else { ":workspace" };
+        json!({"extends": base, "filesystem": files, "network": {"enabled": !sites.is_empty(), "domains": sites}})
     }
 }
 
@@ -549,6 +564,19 @@ mod tests {
         let files = &walls.for_codex(Path::new("/data/files"))["filesystem"];
         assert_eq!((&files["/none/work/.git/hooks"], &files["/none/work/.git/config"]), (&json!("read"), &json!("read")));
         assert_eq!((&files["/none/work"], &files["/none/read/.git/hooks"]), (&json!("write"), &Value::Null));
+    }
+
+    #[test]
+    fn a_side_chat_has_no_place_to_write() {
+        let own = Path::new("/data/bots/b1/files");
+        let walls = Walls { sites: vec!["docs.rs".into()], folders: vec![("/usr/share".into(), true)], ..Walls::default() }.read_only();
+        let claude = &walls.for_claude(own)["sandbox"];
+        assert_eq!((&claude["filesystem"]["allowWrite"], &claude["filesystem"]["denyWrite"]), (&json!([]), &json!([own])));
+        assert_eq!(claude["allowUnsandboxedCommands"], false);
+        let codex = walls.for_codex(own);
+        assert_eq!((&codex["extends"], &codex["filesystem"][":workspace_roots"]), (&json!(":read-only"), &json!({".": "read"})));
+        assert!(!codex["filesystem"].as_object().unwrap().values().any(|access| access == "write"));
+        assert!(walls.blocks("a.md", own, true) && !walls.blocks("a.md", own, false) && walls.reaches("docs.rs"));
     }
 
     #[test]

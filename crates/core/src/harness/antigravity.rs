@@ -243,6 +243,10 @@ impl Harness for Antigravity {
         "sandbox"
     }
 
+    fn has_walls(&self) -> bool {
+        false
+    }
+
     fn check(&self) -> HarnessInfo {
         let Some(program) = process::find(PROGRAM) else {
             return info(self, MISSING, "Install Antigravity from antigravity.google, then check again.", "");

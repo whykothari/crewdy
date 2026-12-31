@@ -22,15 +22,15 @@ use crate::memory::{self, New};
 use crate::outside::{self, Limits};
 use crate::phone::{self, PhoneLine};
 use crate::{
-    Result, audit, avatars_dir, bot_dir, browser, bugs, catalog, chats, comments, data_dir, forms, harness, history, ideas, mascot, models_dir, only_mine, pages, profile,
-    routines, sandbox, settings, setup, skills, state_path, tasks,
+    Result, audit, avatars_dir, bot_dir, browser, bugs, catalog, chats, comments, data_dir, drafts, forms, harness, history, ideas, mascot, models_dir, only_mine, pages, profile,
+    routines, sandbox, settings, setup, side, skills, state_path, tasks,
 };
 use crewdy_protocol::{
     About, Approval, Apps, BotView, CHANGED, Chat, Exchange, Harness, ImportBot, LINES, Memory, Model, ModelsFetch, Picture, Routine, Sandbox, Settings, Skill, TRAINING, View,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
@@ -259,6 +259,18 @@ fn avatar_path(state: &State, id: &str) -> Result<PathBuf> {
 /// The part of a text that Crewdy reads aloud.
 fn spoken_text(text: &str) -> String {
     text.chars().take(SPOKEN_TEXT_LIMIT).collect()
+}
+
+/// A text that the person typed, when it is not empty and not too long.
+fn typed(text: &str) -> Result<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("Type a prompt first".into());
+    }
+    if text.chars().count() > TYPED_LIMIT {
+        return Err(format!("Use {TYPED_LIMIT} characters or fewer").into());
+    }
+    Ok(text.into())
 }
 
 fn sentence(text: &str) -> String {
@@ -550,6 +562,18 @@ impl Crewdy {
                 self.changed();
                 done()
             }
+            "ask_side" => {
+                let (chat, id): (String, Option<String>) = (arg(args, "chat")?, arg(args, "side")?);
+                Ok(json!(self.ask_side(&chat, id, &arg::<String>(args, "text")?)?))
+            }
+            "list_side_chats" => Ok(serde_json::to_value(side::list(&self.db, &arg::<String>(args, "chat")?)?)?),
+            "delete_side_chat" => {
+                let id: String = arg(args, "id")?;
+                side::main_of(&id).ok_or("This is no side chat")?;
+                self.empty_chat(&id)?;
+                self.changed();
+                done()
+            }
             "list_skills" => Ok(serde_json::to_value(setup::all_skills(&self.db)?)?),
             "save_skill" => skills::save(&self.db, &arg::<Skill>(args, "skill")?).and_then(|()| done()),
             "delete_skill" => skills::delete(&self.db, &arg::<String>(args, "name")?).and_then(|()| done()),
@@ -594,9 +618,18 @@ impl Crewdy {
                 done()
             }
             "decide_approval" => {
-                self.approvals.decide(&arg::<String>(args, "id")?, &arg::<String>(args, "decision")?, arg::<Option<bool>>(args, "glance")? == Some(true))?;
+                let changes = arg::<Option<BTreeMap<String, String>>>(args, "changes")?.unwrap_or_default();
+                let glance = arg::<Option<bool>>(args, "glance")? == Some(true);
+                self.decide(&arg::<String>(args, "id")?, &arg::<String>(args, "decision")?, &changes, glance)?;
                 self.changed();
                 done()
+            }
+            // The whole texts of a message, with nothing hidden, when the person wants to change one.
+            "approval_fields" => {
+                let (approval, input) = self.approvals.draft(&arg::<String>(args, "id")?).ok_or("This action does not wait any more")?;
+                let result = "showed the whole text of the message";
+                audit::write(&self.db, &audit::Event { bot: &approval.bot, tool: &approval.tool, kind: "decision", input: &approval.detail, result, who: "you" })?;
+                Ok(serde_json::to_value(drafts::fields(&input, true))?)
             }
             "list_rules" => Ok(serde_json::to_value(approvals::rules(&self.db, arg::<Option<String>>(args, "bot")?.as_deref())?)?),
             "set_rule" => {
@@ -1038,9 +1071,9 @@ impl Crewdy {
 
     /// Ends the work in a chat, and deletes its turns.
     fn empty_chat(&self, chat: &str) -> Result<()> {
-        self.drop_jobs(|job| job.chat == chat, "You deleted this chat");
+        self.drop_jobs(|job| side::is_in(&job.chat, chat), "You deleted this chat");
         // A turn that ends now would write in the chat again.
-        self.wait_until(|| !self.queue.works_in(chat));
+        self.wait_until(|| !self.queue.has(|job| side::is_in(&job.chat, chat)));
         tasks::delete_in(&self.db, chat)?;
         attached::with_copies(&self.db, || history::remove(&self.db, chat))
     }
@@ -1048,7 +1081,7 @@ impl Crewdy {
     /// Ends every turn of a bot. Its agent can still write in the folder of the bot until its turn ends.
     pub(crate) fn end_work(&self, bot: &str, why: &str) {
         self.drop_jobs(|job| job.bot == bot, why);
-        self.wait_until(|| !self.queue.is_working(bot));
+        self.wait_until(|| !self.queue.is_working(bot) && !self.queue.has(|job| job.bot == bot));
     }
 
     fn wait_until(&self, done: impl Fn() -> bool) {
@@ -1104,7 +1137,9 @@ impl Crewdy {
         self.change_bot(bot, |bot| (bot.model, bot.effort) = (model.into(), effort.into()))
     }
 
+    /// A side chat opens beside its main chat, so its main chat is the page.
     fn open_page(&self, bot: String) -> Result<()> {
+        let bot = side::main_of(&bot).map_or(bot.clone(), Into::into);
         let _files = self.files.lock().unwrap();
         let path = state_path();
         let mut state = State::load(&path)?;
@@ -1357,6 +1392,24 @@ impl Crewdy {
         Ok(())
     }
 
+    /// Asks a question in a side chat of a bot or a group. No `id` starts a new one. Returns the ID. The lead bot of a group
+    /// answers, and a skill works as in the main chat.
+    fn ask_side(&'static self, chat: &str, id: Option<String>, text: &str) -> Result<String> {
+        let text = typed(text)?;
+        let id = id.map_or_else(|| side::new_id(chat), Ok)?;
+        if side::main_of(&id) != Some(chat) {
+            return Err("This side chat belongs to another chat".into());
+        }
+        let state = State::load(&state_path())?;
+        let bot = match state.bot(chat) {
+            Some(bot) => bot.id.clone(),
+            None => chats::get(&self.db, chat)?.and_then(|chat| chat.bots.first().cloned()).ok_or("This bot is not in your crew")?,
+        };
+        let prompt = skills::expand(&self.skills_for(&text)?, &bot, &text)?;
+        self.queue_prompt(&id, &bot, &text, prompt, side::ORIGIN, &[])?;
+        Ok(id)
+    }
+
     /// A prompt typed in the chat, or a choice clicked in it. It goes the same way as a spoken prompt. `drafts` are its
     /// files, and `again` is a turn that had the same prompt, so its files go too.
     fn send_prompt(&'static self, bot: String, text: &str, drafts: &[String], again: Option<i64>) -> Result<()> {
@@ -1522,7 +1575,7 @@ impl Crewdy {
             Some("once") if approval.sensitive.is_some() || approval.has_file => Err("Click to allow this one".into()),
             Some("once") if !sure => Err(format!("Say {}, allow it. Or click.", self.name_of(&approval.chat)).into()),
             Some(decision) => {
-                self.approvals.decide(&approval.id, decision, false)?;
+                self.approvals.decide(&approval.id, decision, false, None)?;
                 self.host.play(Sound::Sent);
                 self.changed();
                 Ok(())

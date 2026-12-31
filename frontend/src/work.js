@@ -20,7 +20,7 @@ function fromPopup(value, change, extra = []) {
   return popup("Show from", [["", "All bots"], ...items, ...extra], value, change);
 }
 
-const isFrom = (id, { bot, chat }) => !id || bot === id || chat === id;
+const isFrom = (id, { bot, chat = bot }) => !id || bot === id || mainOf(chat) === id;
 // A page belongs to a bot and not to a chat. So a chat shows the pages of its bots.
 const isPageFrom = (id, page) => !id || (id === DELETED ? !page.bot : page.bot === id || Boolean(chatOf(id)?.bots.includes(page.bot)));
 const DELETED = "deleted";
@@ -36,7 +36,10 @@ function openTaskList(filter = "") {
   return openPage("tasks");
 }
 
-const placeText = ({ bot, chat }) => (bot === chat ? nameOf(bot) : `${nameOf(bot)} in ${chatOf(chat)?.name ?? "a deleted chat"}`);
+const placeText = ({ bot, chat }) => {
+  const main = mainOf(chat);
+  return `${nameOf(bot)}${bot === main ? "" : ` in ${chatOf(main)?.name ?? "a deleted chat"}`}${main === chat ? "" : ", on the side"}`;
+};
 
 function whoLine(item, time) {
   return element("div", { className: "task-who" }, avatar(botOf(item.bot) ?? {}, "small"), element("span", { className: "label muted" }, placeText(item)), element("span", { className: "muted" }, age(time)));
@@ -91,7 +94,7 @@ function approvalTask(approval) {
   card.classList.add("task");
   card.dataset.key = key;
   card.prepend(whoLine(approval, approval.created));
-  card.querySelector(".buttons").prepend(linkButton("Open chat", () => openPage(approval.chat), `Open chat: ${approval.title}`));
+  card.querySelector(".buttons").prepend(linkButton("Open chat", () => openChat(approval.chat), `Open chat: ${approval.title}`));
   return card;
 }
 
@@ -115,7 +118,7 @@ function taskParts(tasks, ideas) {
 function renderTasks(box) {
   if (!pageOf(taskList.filter)) taskList.filter = "";
   const list = lists.get(listName("list_tasks", ""));
-  const signature = JSON.stringify(["tasks", taskList.filter, list?.json, lists.get(listName("list_ideas", ""))?.json, view.approvals, names()]);
+  const signature = JSON.stringify(["tasks", taskList.filter, list?.json, lists.get(listName("list_ideas", ""))?.json, view.approvals, view.approvals.map(approvalKey), names()]);
   drawChanged(box, signature, () => [element("div", { className: "screen-in" },
     screenHead("Tasks", fromPopup(taskList.filter, (id) => { taskList.filter = id; redraw(); })),
     ...(list?.list ? taskParts(list.list, listOf("list_ideas", "") ?? []) : [element("p", { className: "tab-empty" }, "Loading…")]))]);

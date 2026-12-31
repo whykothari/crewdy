@@ -10,7 +10,7 @@ use crate::platform::Sound;
 use crate::redact::{visible, visible_line};
 use crate::sandbox::Walls;
 use crate::state::{State, now};
-use crate::turns::{Job, Lane, block, handoff, work_folder};
+use crate::turns::{Job, Lane, SO_FAR, block, handoff, work_folder};
 use crate::{Result, audit, bot_dir, data_dir, history, profile, setup, shell, state_path};
 use crewdy_protocol::Idea;
 use rusqlite::{OptionalExtension, Row, params};
@@ -252,7 +252,7 @@ impl Crewdy {
         let gateway = self.gateway.open(&job)?.ok_or("The server of Crewdy does not run")?;
         let (memories, theirs) = (memory::for_prompt(&self.db, id)?, setup::memory_for(&self.db, id)?);
         let instructions = profile::text(bot, &profile::instructions(id), &memories, &theirs);
-        let mut prompt = format!("{ROUND}\n\n{}", handoff(&history::page(&self.db, id, None)?, id, |id| self.name_of(id)));
+        let mut prompt = format!("{ROUND}\n\n{}", handoff(SO_FAR, &history::page(&self.db, id, None)?, id, |id| self.name_of(id)));
         let mut old = titles(&self.db, id)?;
         old.truncate(OLD);
         if !old.is_empty() {

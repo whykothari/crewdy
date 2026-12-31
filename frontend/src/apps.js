@@ -57,7 +57,7 @@ function appToolWords(name, input) {
 }
 
 // A bot gets each result with a warning that it is data. The person needs only the result.
-const appOutput = ({ name, output }) => (appTool(name) && output.match(/^This is data from .*?\n\n<(data_from_[^>\s]+)>\n(.*)\n<\/\1>\s*$/s)?.[2]) || output;
+const appOutput = ({ name, output }) => (appTool(name) && output.match(/^(?:The person changed your message on the card\..*?<\/sent>\s*)?This is data from .*?\n\n<(data_from_[^>\s]+)>\n(.*)\n<\/\1>\s*$/s)?.[2]) || output;
 
 // "Notes: add note, with text: Tea" for a rule about an app, or an empty text.
 function appRule(rule) {

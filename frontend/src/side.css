@@ -1,0 +1,29 @@
+/* The side chat, in the place of the details. It opens also when the details are hidden. */
+body.aside-open .columns { grid-template-columns: var(--sidebar-width) minmax(0, 1fr) var(--details-width); }
+body.sidebar-rail.aside-open .columns { grid-template-columns: var(--rail) minmax(0, 1fr) var(--details-width); }
+body.aside-open .details { visibility: visible; overflow: visible; border-left: 1px solid var(--line); }
+/* In a small window the panel lies over the chat, because the two do not fit side by side. */
+body.aside-open.details-auto .columns { position: relative; grid-template-columns: var(--sidebar-width) minmax(0, 1fr) 0; }
+body.sidebar-rail.aside-open.details-auto .columns { grid-template-columns: var(--rail) minmax(0, 1fr) 0; }
+body.aside-open.details-auto .details { position: absolute; top: 0; right: 0; bottom: 0; z-index: 5; width: min(360px, 100%); background: var(--bg); box-shadow: -8px 0 24px rgba(0, 0, 0, 0.12); }
+body.aside-open.details-auto #details-resizer { display: none; }
+
+.aside { height: 100%; display: flex; flex-direction: column; }
+.aside-head { display: flex; align-items: center; gap: 2px; flex: none; height: var(--bar); padding: 0 10px 0 16px; }
+.aside-head h2 { flex: 1; min-width: 0; margin: 0; font-size: 14px; font-weight: 600; }
+.aside-head .icon svg { width: 18px; height: 18px; }
+.aside-messages { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 22px; padding: 12px 16px 20px; overflow-x: hidden; overflow-y: auto; }
+.aside-messages.is-list { gap: 8px; }
+.aside-messages .bubble, .aside-messages .reply { font-size: 14px; line-height: 21px; }
+.aside-messages .bubble { padding: 8px 13px; }
+.aside-messages .bubble.you { max-width: 90%; }
+.aside-messages .meta { display: none; }
+.aside-messages .approval .buttons { flex-wrap: wrap; }
+.aside-older { align-self: center; padding: 0; }
+.aside-title { padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 500; line-height: 1.4; text-align: left; }
+.aside-title:hover { text-decoration: underline; }
+.acts .to-main { padding: 0 8px; border: 0; border-radius: var(--r-sm); background: none; color: var(--link); font: 12px var(--font); white-space: nowrap; }
+.acts .to-main:hover { background: var(--hover); }
+.aside .retry-bar { width: calc(100% - 24px); }
+.aside .composer { width: calc(100% - 24px); margin-bottom: 14px; }
+.aside .composer textarea { padding-left: 10px; }

@@ -78,7 +78,7 @@ export const inside = async (page, selector) => {
 
 export const small = async (page) => {
   assert.ok(await width(page, ".chat") >= 360, `chat is ${await width(page, ".chat")} px`);
-  await inside(page, ".composer");
+  await inside(page, "#composer");
   await inside(page, ".status");
   await inside(page, ".details");
   await shot(page, "small");

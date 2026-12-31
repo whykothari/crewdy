@@ -54,6 +54,8 @@ Wake words, speech-to-text, and voice match run on your computer. Crewdy keeps a
 - **A mascot for each bot.** A bot is the first letter of its name, in one of 16 colors. You can use a photo instead.
 - **Bots that know you.** A new bot asks you three questions. After that it remembers what you tell it, shows you each fact with your own words, and forgets when you say so.
 - **Routines.** Ask for "every weekday at 8, list my meetings", and the bot does it on time while your computer is awake and Crewdy is open. Or choose Teach by doing in Routines and do the task once in the bot's browser. Crewdy writes down the steps and leaves out the passwords, codes, and card numbers that it finds. You check the steps before you save.
+- **Reminders.** Say "remind me at 5 to call Sam", and the bot tells you at 5. A reminder runs no agent, and Undo is in the chat.
+- **Side chats.** Type `/btw` and a question while a bot works. It answers in a panel on the right, and the main chat stays clean.
 - **Groups and channels.** Put several bots in one chat, and mention one with `@`. Bots can ask each other for help, and you see each request.
 - **Tasks and pages.** See what each bot works on and what needs you. Bots write pages that you can edit, and each version stays.
 - **Comments.** Select words on a page and press Comment. The bot answers, and the page keeps your comment with a link to the answer. In a chat, select a part of an answer to reply to that part.
@@ -67,7 +69,7 @@ Wake words, speech-to-text, and voice match run on your computer. Crewdy keeps a
 - **Quiet hours.** Bots make no sound at night, and you set how much they may say aloud before you ask.
 - **Limits for commands.** Strict, Standard, or Open says which folders and web sites the commands of a bot can reach. Common places for keys and passwords stay closed.
 - **A browser for each bot.** A bot opens a web page, reads it, and uses it, in a browser apart from yours. You see the page live and can take the control. You type a password in a box that the bot never sees.
-- **You approve risky actions.** A bot asks before it deletes, sends, pays, reads a password file, or leaves its sandbox. Allow it once, always allow that exact command, or refuse.
+- **You approve risky actions.** A bot asks before it deletes, sends, pays, reads a password file, or leaves its sandbox. Allow it once, always allow that exact command, or refuse. You can change the text of a message to other people before it goes out through an app.
 - **Stricter rules while you are away.** You can choose that bots ask for more when your screen is locked, wait up to 12 hours for your answer, and start no new scheduled work.
 - **Setup Checklist and Usage.** Crewdy tests each part of your setup and says how to fix it. One card for each provider shows what is left of your plan.
 - **Bring your bots.** Import assistants from Claude, Codex, Gemini, Grok Bot, or pasted text. You check each one before it joins the crew.
@@ -187,6 +189,14 @@ On macOS, click the menu bar icon or press ⌃⌥Space for a small chat. A right
 On macOS, a bot that works or needs you also shows at the notch, or at the top of a screen with no notch. Move the mouse there to see all bots.
 
 To type by voice in any app, open Settings, then Desktop, and choose a key to hold. Hold it, speak, and let go. macOS asks you once to allow it. Speech-to-text runs on your computer, and Crewdy keeps neither the sound nor the text.
+
+### Ask on the side
+
+Type `/btw` and a question, or open the chat menu and choose Ask on the Side. The bot knows the main chat so far, and answers also while it works. It can read your files there, but it changes none. Nothing of a side chat goes in the main chat or in the memories. Send to the main chat puts an answer in your text box. Old Side Chats in the same menu has the ones from before.
+
+### Get a reminder
+
+Ask a bot: "Remind me at 5 to call Sam". You can also make one in Routines. If your computer is asleep at that time, the reminder comes right after it wakes. A routine can also run once, at a date that you choose. A new routine with a schedule stays quiet when it finds nothing to report, and you can turn that off in its sheet.
 
 ### Give a bot a file
 

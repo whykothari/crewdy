@@ -23,6 +23,18 @@ await test("the quick chat has one chat, and its name opens the list of bots", q
   assert.deepEqual(await invoked(page, "show_app"), [{ page: "GROK" }]);
 }));
 
+await test("a side question covers the quick chat, and Close goes back", quick(async (page) => {
+  await page.fill("#prompt", "/btw what is the plan");
+  await page.press("#prompt", "Enter");
+  await page.waitForSelector("#aside >> text=what is the plan");
+  await shot(page, "quick-side");
+  const box = await page.locator("#aside").boundingBox();
+  assert.equal(box.width, 400);
+  await page.click("#aside-close");
+  await page.waitForSelector("#aside", { state: "hidden" });
+  assert.equal(await page.isVisible("#prompt"), true);
+}));
+
 await test("a picked part of the screen goes with the next prompt", quick(async (page) => {
   await page.click("#plus");
   await page.click("#pick-screen");
