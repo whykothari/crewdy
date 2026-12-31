@@ -316,6 +316,15 @@ pub fn open(url: &str) -> std::io::Result<()> {
     start(command(program).arg(url))
 }
 
+/// Shows a file in its folder. It never opens the file, because a file that a bot made can be a program.
+pub fn show_in_folder(path: &Path) -> std::io::Result<()> {
+    if cfg!(target_os = "macos") {
+        return start(command("/usr/bin/open").arg("-R").arg(path));
+    }
+    let folder = path.parent().ok_or(std::io::ErrorKind::NotFound)?;
+    start(command("xdg-open").arg(folder))
+}
+
 /// The page of the system settings where the person allows the microphone. Linux has none.
 pub const MICROPHONE_PAGE: Option<&str> =
     if cfg!(target_os = "macos") { Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") } else { None };

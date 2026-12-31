@@ -409,9 +409,14 @@ impl Crewdy {
         Ok(Some(json!({"jsonrpc": "2.0", "id": id, "result": result})))
     }
 
-    /// Only the person's words in the chat can change what stays. This stops a page that tells the bot to do it.
+    /// Only the person's words in the chat can change what stays. This stops a page that tells the bot to do it. The words of a
+    /// message from the phone count for that message alone, and what they ask for waits for a yes in Crewdy.
     fn needs_words(&self, job: &Job, input: &Value) -> Result<()> {
-        if memory::person_said(&self.db, &job.chat, text(input, "evidence"))? {
+        let evidence = text(input, "evidence");
+        let from_phone = || -> Result<bool> {
+            Ok(self.is_from_phone(job.turn) && memory::is_quote(evidence, [history::turn(&self.db, job.turn)?.1.prompt.as_str()].into_iter()))
+        };
+        if memory::person_said(&self.db, &job.chat, evidence)? || from_phone()? {
             return Ok(());
         }
         Err("The evidence is not in the person's own messages in this chat. Copy their exact words, or do not do this.".into())
@@ -425,7 +430,8 @@ impl Crewdy {
             "remember" => {
                 self.only_for_person(job)?;
                 self.needs_words(job, input)?;
-                // "Remember that…" is the person's yes. Any other fact waits for it. The bot wrote the prompt of an idea.
+                // "Remember that…" is the person's yes, when they write it at the computer. Any other fact waits for it. The bot
+                // wrote the prompt of an idea.
                 let confirmed = history::origin(&self.db, job.turn)? == USER && memory::is_order(&job.text, text(input, "text"));
                 let only_me = input["only_me"] == true;
                 let id = memory::add(&self.db, &New {

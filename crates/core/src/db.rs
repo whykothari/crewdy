@@ -198,6 +198,31 @@ const STEPS: &[&str] = &["
 ", "
     ALTER TABLE routines ADD COLUMN steps TEXT NOT NULL DEFAULT '';
 ", "
+    -- The Telegram bot that brings the messages of the person, in one row at most. Its key is a secret, so it is not here.
+    CREATE TABLE phone (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        name TEXT NOT NULL,
+        person INTEGER NOT NULL DEFAULT 0,
+        person_name TEXT NOT NULL DEFAULT '',
+        seen INTEGER NOT NULL DEFAULT 0,
+        bot TEXT NOT NULL DEFAULT '',
+        notices INTEGER NOT NULL DEFAULT 0
+    );
+", "
+    -- The files of a turn. `made` is 0 for a file that the person attached, and 1 for one that the bot made or changed.
+    -- `path` starts in the work folder of the bot.
+    CREATE TABLE files (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        turn INTEGER NOT NULL REFERENCES turns (id) ON DELETE CASCADE,
+        made INTEGER NOT NULL,
+        path TEXT NOT NULL,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        time INTEGER NOT NULL,
+        UNIQUE (turn, made, path)
+    );
+", "
     -- An idea that the person turned down stays, so the bot does not bring it again.
     CREATE TABLE ideas (
         id INTEGER PRIMARY KEY, bot TEXT NOT NULL, title TEXT NOT NULL, why TEXT NOT NULL, prompt TEXT NOT NULL,

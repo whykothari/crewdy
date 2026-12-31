@@ -11,6 +11,7 @@ crewdy-protocol.workspace = true
 base64.workspace = true
 cpal.workspace = true
 getrandom.workspace = true
+lopdf.workspace = true
 rodio.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

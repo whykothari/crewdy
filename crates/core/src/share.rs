@@ -3,8 +3,8 @@
 
 use crate::api::{Crewdy, file_name};
 use crate::redact::redact;
-use crate::{Result, history, personal};
-use crewdy_protocol::{Exchange, ShareDetail, SharePreview, SharedTurn};
+use crate::{Result, files, history, personal};
+use crewdy_protocol::{BotFile, Exchange, ShareDetail, SharePreview, SharedTurn};
 use serde_json::Value;
 
 const HEAD: &str = r#"<!doctype html>
@@ -30,22 +30,27 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+/// The files stay on this computer. The other person sees only their names.
+fn with_names(text: &str, title: &str, files: &[BotFile]) -> String {
+    if files.is_empty() { text.into() } else { format!("{text}\n\n{title}: {}", files::names(files)).trim_start().into() }
+}
+
 /// The messages as another person will see them. One that a bot still works on can change after the person saw it, so it
 /// stays out.
 fn clean(turns: Vec<Exchange>, name_of: impl Fn(&str) -> String) -> Vec<SharedTurn> {
     turns
         .into_iter()
-        .filter(|turn| !matches!(turn.status.as_str(), "note" | "queued" | "running" | "waiting") && !(turn.prompt.is_empty() && turn.answer.is_empty()))
+        .filter(|turn| !matches!(turn.status.as_str(), "note" | "queued" | "running" | "waiting") && !(turn.prompt.is_empty() && turn.answer.is_empty() && turn.attached.is_empty()))
         .map(|turn| SharedTurn {
             id: turn.id,
             author: history::sender(&turn.origin, "Person", &name_of),
-            prompt: redact(&turn.prompt),
+            prompt: redact(&with_names(&turn.prompt, "Attached", &turn.attached)),
             bot: name_of(&turn.bot),
             calls: turn.calls.iter().map(|call| {
                 let end = if call.output.is_empty() { String::new() } else { format!("\n\n{}", redact(&call.output)) };
                 format!("{}: {}{end}", call.name, redact(&call.input))
             }).collect(),
-            answer: redact(&turn.answer),
+            answer: redact(&with_names(&turn.answer, "Files", &turn.made)),
         })
         .collect()
 }
@@ -175,6 +180,16 @@ mod tests {
         let [turn] = turns;
         assert_eq!((turn.author.as_str(), turn.prompt.as_str()), ("[name] (outside Crewdy)", "Mail [email] and lee@example.com"));
         assert_eq!((turn.calls[0].as_str(), turn.answer.as_str()), ("Shell: call 416-555-0199\n\n[email]", "Saved in ~/notes, not in /Users/samleeson/notes. Bye, [name]"));
+    }
+
+    #[test]
+    fn a_file_goes_only_by_its_name() {
+        let file = |path: &str, name: &str| BotFile { path: path.into(), name: name.into(), ..BotFile::default() };
+        let turn = Exchange { status: "done".into(), attached: vec![file("attached/a.png", "a.png")], ..Exchange::default() };
+        let answered = Exchange { answer: "Done".into(), made: vec![file("site/b.html", "b.html")], ..turn.clone() };
+        let turns = clean(vec![turn, answered], |_| "Ada".into());
+        assert_eq!((turns[0].prompt.as_str(), turns[0].answer.as_str()), ("Attached: a.png", ""));
+        assert_eq!(turns[1].answer, "Done\n\nFiles: b.html");
     }
 
     #[test]

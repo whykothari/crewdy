@@ -267,6 +267,9 @@ impl Crewdy {
             session: None,
             gateway: Some(&gateway),
             walls: &Walls::default(),
+            files: &[],
+            model: &bot.model,
+            effort: &bot.effort,
             only_reads: true,
         };
         let ran = self.run_for(TIME_LIMIT, |stop| harness.run(&turn, &round, stop));
@@ -303,7 +306,7 @@ impl Crewdy {
         self.mark_message(&idea.bot, false);
         self.show(PROMPT, format!("{}: {}", self.name_of(&idea.bot), idea.title));
         self.host.play(Sound::Sent);
-        self.queue_prompt(&idea.bot, &idea.bot, &idea.prompt, request(&idea.prompt), Lane::Person, ORIGIN)
+        self.queue_prompt(&idea.bot, &idea.bot, &idea.prompt, request(&idea.prompt), ORIGIN, &[])
     }
 }
 

@@ -6,7 +6,7 @@ use crate::api::Crewdy;
 use crate::db::Db;
 use crate::redact::redact;
 use crate::state::{State, now};
-use crate::turns::{Lane, USER};
+use crate::turns::USER;
 use crate::{chats, pages, state_path};
 use crewdy_protocol::Comment;
 use rusqlite::{Row, params};
@@ -92,7 +92,7 @@ impl Crewdy {
         let asked = request(&shown);
         self.person_is_here();
         self.mark_message(&chat, false);
-        let turn = self.queue_prompt(&chat, &page.bot, &shown, asked, Lane::Person, USER)?;
+        let turn = self.queue_prompt(&chat, &page.bot, &shown, asked, USER, &[])?;
         let conn = self.db.conn();
         conn.execute(
             "INSERT INTO comments (page, quote, place, text, turn, created) VALUES (?, ?, ?, ?, ?, ?)",

@@ -13,7 +13,7 @@ use crewdy_protocol::{LINES, Settings};
 use crewdy_server::{Events, Options};
 use serde_json::{Value, json};
 use std::os::unix::net::UnixListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -154,6 +154,11 @@ impl Host for TestHost {
         Ok(())
     }
 
+    fn show_in_folder(&self, path: &Path) -> std::io::Result<()> {
+        eprintln!("show in folder: {}", path.display());
+        Ok(())
+    }
+
     fn pick_folder(&self) -> Result<Option<String>> {
         Err("Test mode has no folder window".into())
     }
@@ -165,6 +170,11 @@ impl Host for TestHost {
 
     fn opens_local_pages(&self) -> bool {
         true
+    }
+
+    /// The tests start a Telegram of their own.
+    fn telegram(&self) -> String {
+        std::env::var("CREWDY_TEST_TELEGRAM").unwrap_or_else(|_| "http://127.0.0.1:1".into())
     }
 }
 
@@ -390,6 +400,11 @@ fn start(app: &mut tauri::App, starts: Option<UnixListener>) -> Result<()> {
     let window = WebviewWindowBuilder::new(&handle, WINDOW, WebviewUrl::App("index.html".into()))
         .title("Crewdy")
         .initialization_script(&connect)
+        // With this handler of Tauri on, a dropped file never reaches the page.
+        .disable_drag_drop_handler()
+        // The script above gives the token to each page that opens here, so only the own page can open. A file that the
+        // person drops can be a page too.
+        .on_navigation(|url| url.scheme() == "tauri")
         .inner_size(1180.0, 720.0)
         .min_inner_size(820.0, 520.0);
     // On macOS the page draws its own top bar under the window buttons.

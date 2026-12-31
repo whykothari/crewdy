@@ -48,6 +48,7 @@ jobs:
           name: crewdy-${{ matrix.os }}
           path: |
             target/release/bundle/deb/*.deb
+            target/release/bundle/rpm/*.rpm
             target/release/bundle/appimage/*.AppImage
             target/linux-packages/*.png
           retention-days: 30

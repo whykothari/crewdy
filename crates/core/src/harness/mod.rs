@@ -18,9 +18,9 @@ use crate::gateway::Access;
 use crate::history::cut;
 use crate::redact::redact;
 use crate::sandbox::Walls;
-use crewdy_protocol::{Harness as HarnessInfo, Tokens, Usage};
+use crewdy_protocol::{Harness as HarnessInfo, Model, Tokens, Usage};
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The harness of a bot from an older state file, which had no agent.
 pub const DEFAULT: &str = stub::Stub::ID;
@@ -30,6 +30,17 @@ pub const MISSING: &str = "missing";
 pub const SIGNED_OUT: &str = "signed_out";
 pub const UNKNOWN: &str = "unknown";
 const PROBLEM_LIMIT: usize = 300;
+
+/// A file that goes to the agent with the prompt.
+pub struct Attachment {
+    pub path: PathBuf,
+    /// `files::PICTURE` or `files::PDF`.
+    pub kind: &'static str,
+    /// The media type, such as "image/png".
+    pub media: &'static str,
+    /// The bytes in Base64.
+    pub data: String,
+}
 
 /// What an agent needs for one turn.
 pub struct Turn<'a> {
@@ -47,6 +58,10 @@ pub struct Turn<'a> {
     pub walls: &'a Walls,
     /// The turn only reads what is on this computer. An agent whose own tools do not ask Crewdy turns them off.
     pub only_reads: bool,
+    pub files: &'a [Attachment],
+    /// The model and the effort that the person chose, or empty for the default of the agent.
+    pub model: &'a str,
+    pub effort: &'a str,
 }
 
 /// What an agent reports while it works.
@@ -121,6 +136,14 @@ pub trait Harness: Sync {
     }
     /// Whether the agent is installed and signed in. It starts the agent's own status command, so it is slow.
     fn check(&self) -> HarnessInfo;
+    /// Whether the agent takes a PDF with the prompt. Another agent gets the text of the PDF in a file.
+    fn reads_pdfs(&self) -> bool {
+        false
+    }
+    /// The models as the agent itself lists them. It starts the agent, so it is slow, and it uses nothing of the plan.
+    fn models(&self) -> Result<Vec<Model>, Halt> {
+        Ok(Vec::new())
+    }
     /// The plan and its limits, as the provider reports them. None when the agent reports nothing.
     fn usage(&self) -> Result<Option<Usage>, Halt> {
         Ok(None)
@@ -140,6 +163,9 @@ pub fn find(id: &str) -> Option<&'static dyn Harness> {
     ALL.iter().copied().find(|harness| harness.id() == id)
 }
 
+/// The letters in the name of a model.
+const NAME_LIMIT: usize = 100;
+
 /// The agents that a person can pick. The test agent is only for tests.
 fn offered() -> impl Iterator<Item = &'static dyn Harness> {
     ALL.iter().copied().filter(|harness| harness.id() != DEFAULT || stub::testing())
@@ -148,6 +174,26 @@ fn offered() -> impl Iterator<Item = &'static dyn Harness> {
 /// The agents before the first check.
 pub fn unchecked() -> Vec<HarnessInfo> {
     offered().map(|harness| info(harness, UNKNOWN, "", "")).collect()
+}
+
+/// True for a text that can be the name of a model or an effort. Both go in a command line, where a text that starts with a
+/// hyphen is an option of the program.
+pub fn is_name(text: &str) -> bool {
+    text.len() <= NAME_LIMIT && !text.starts_with('-') && text.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:/@[]".contains(c))
+}
+
+/// Stops a turn whose model or effort the agent does not offer any more. An agent can take another one with no word.
+/// With no list there is nothing to check, and the agent decides.
+fn check_choice(harness: &dyn Harness, models: &[Model], turn: &Turn) -> Result<(), Halt> {
+    let found = models.iter().find(|model| if turn.model.is_empty() { model.is_default } else { model.id == turn.model });
+    let gone = |what: String| Err(Halt::Failed(format!("{what} now. Choose another one in Details.")));
+    match found {
+        None if !turn.model.is_empty() && !models.is_empty() => gone(format!("{} does not offer the model {}", harness.name(), turn.model)),
+        Some(model) if !turn.effort.is_empty() && !model.efforts.iter().any(|effort| effort == turn.effort) => {
+            gone(format!("{} does not take the effort {}", model.name, turn.effort))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Checks each agent, all at the same time.
@@ -254,6 +300,31 @@ mod tests {
         assert_eq!(detail(&serde_json::json!({"file_path": "/a", "content": "hi"})), "/a\ncontent: hi");
         assert_eq!(detail(&serde_json::json!({"to": "sam"})), "{\n  \"to\": \"sam\"\n}");
         assert_eq!(detail(&Value::Null), "");
+    }
+
+    pub fn turn<'a>(prompt: &'a str, model: &'a str, effort: &'a str, walls: &'a Walls) -> Turn<'a> {
+        Turn { bot: "Nova", folder: Path::new("/tmp"), instructions: "", prompt, session: None, gateway: None, walls, files: &[], model, effort, only_reads: false }
+    }
+
+    #[test]
+    fn a_choice_that_the_agent_does_not_offer_stops_the_turn() {
+        let (walls, agent) = (Walls::default(), find("claude").unwrap());
+        let model = |id: &str, efforts: &[&str], is_default| Model {
+            id: id.into(),
+            name: id.to_uppercase(),
+            efforts: efforts.iter().map(|effort| effort.to_string()).collect(),
+            is_default,
+            ..Model::default()
+        };
+        let models = [model("", &["low"], true), model("big", &["low", "max"], false), model("small", &[], false)];
+        let check = |id: &str, effort: &str| check_choice(agent, &models, &turn("", id, effort, &walls)).map_err(Halt::reason);
+        for (id, effort) in [("", ""), ("", "low"), ("big", "max"), ("small", "")] {
+            assert_eq!(check(id, effort), Ok(()), "{id} {effort}");
+        }
+        assert_eq!(check("old", "").unwrap_err(), "Claude Code does not offer the model old now. Choose another one in Details.");
+        assert_eq!(check("small", "low").unwrap_err(), "SMALL does not take the effort low now. Choose another one in Details.");
+        assert!(check("", "max").is_err());
+        assert!(check_choice(agent, &[], &turn("", "old", "max", &walls)).is_ok());
     }
 
     #[test]
