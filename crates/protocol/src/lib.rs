@@ -313,6 +313,10 @@ pub struct Computer {
     pub title: String,
     /// A JPEG in Base64, or empty when the window asks for none.
     pub picture: String,
+    /// What the person did so far, while they teach a task.
+    pub steps: Option<Vec<String>>,
+    /// A routine has no room for more steps.
+    pub steps_full: bool,
     pub width: u32,
     pub height: u32,
 }
@@ -593,6 +597,8 @@ pub struct Routine {
     pub bot: String,
     pub name: String,
     pub instruction: String,
+    /// The steps that the person taught by doing them once in the browser of the bot, one on each line, or empty.
+    pub steps: String,
     /// A cron line with 5 fields, in local time.
     pub schedule: String,
     pub on: bool,

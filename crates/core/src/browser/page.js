@@ -236,6 +236,69 @@
     return true;
   }
 
+  // The deepest element that this world can reach, through the parts of the page that have a document of their own.
+  function deepest(pick) {
+    for (let node = pick(document); ;) {
+      const inner = node?.shadowRoot ?? node?.contentDocument;
+      const next = inner && pick(inner, node);
+      if (!next || next === node) return node;
+      node = next;
+    }
+  }
+
+  function under({ x, y }) {
+    return deepest((root, owner) => {
+      if (owner?.tagName === "IFRAME") {
+        const box = owner.getBoundingClientRect();
+        [x, y] = [x - box.x - owner.clientLeft, y - box.y - owner.clientTop];
+      }
+      return root.elementFromPoint(x, y);
+    });
+  }
+
+  function control(node) {
+    for (let at = node; at; at = at.parentElement ?? at.getRootNode().host) {
+      if (at.tagName === "LABEL" && at.control) return at.control;
+      if (at.matches(ACTIVE)) return at;
+    }
+    return null;
+  }
+
+  // A list shows its choices in a window of their own, which no picture has. So a click of the person only gives it the
+  // focus, and an arrow key takes the next choice.
+  function list({ by, ...point }) {
+    const node = by === undefined ? control(under(point)) : deepest((root) => root.activeElement);
+    if (node?.tagName !== "SELECT" || node.disabled || node.multiple || node.size > 1) return false;
+    if (by === undefined) node.focus();
+    if (!by) return true;
+    let at = node.selectedIndex + by;
+    while (node.options[at]?.disabled) at += by;
+    if (node.options[at]) {
+      node.selectedIndex = at;
+      changed(node);
+    }
+    return true;
+  }
+
+  // What the person uses while they teach a task. The text of a guarded field stays here.
+  function used(node) {
+    const url = location.href;
+    if (node?.tagName === "IFRAME") return { url, role: "frame", label: clean(node.src).split("/")[2] ?? "another site", guard: "frame" };
+    const at = node && control(node);
+    if (!at) {
+      const words = clean(node?.innerText);
+      return words && words.length <= LABEL ? { url, role: "text", label: words } : null;
+    }
+    const { user, password, code } = login();
+    // A page that asks for the name first has no password yet, so its own words must say that it is a sign-in.
+    const signs = () => /\b(sign|log)[ _-]?in\b|\bauth/i.test([location.href, document.title, ...[...document.querySelectorAll("h1, button")].map(labelOf)].join(" "));
+    const kind = guard(at) || (at === user && (password || code || signs()) ? "sign-in" : "")
+      // A box for one letter is a part of a code.
+      || (writable(at) && at.maxLength === 1 ? "code" : "");
+    const holds = at.tagName === "SELECT" ? at.selectedOptions[0]?.text : !writable(at) ? "" : at.isContentEditable ? at.innerText : at.value;
+    return { url, role: roleOf(at), label: cut(labelOf(at) || clean(at.name)), guard: kind, text: kind ? "" : clean(holds), field: writable(at), lines: at.tagName === "TEXTAREA" };
+  }
+
   switch (command) {
     case "read": return read();
     case "describe": return describe(input.element);
@@ -248,6 +311,9 @@
     }
     case "sign": return sign(input);
     case "guard": return guardAll(document);
+    case "list": return list(input);
+    case "under": return used(under(input));
+    case "active": return used(deepest((root) => root.activeElement));
     case "place": return { url: location.href, title: clean(document.title) };
   }
 }

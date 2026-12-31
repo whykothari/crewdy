@@ -13,6 +13,7 @@
 .computer-page:focus { outline: 3px solid var(--focus); outline-offset: 0; }
 .computer-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 12px; }
 .computer-foot .push { flex: none; }
+.computer-foot .text { min-width: 0; }
 
 .login-bar svg { width: 17px; height: 17px; flex: none; fill: none; stroke: var(--wait); stroke-width: var(--stroke); stroke-linecap: round; stroke-linejoin: round; }
 .login-site { margin: 0 0 10px; padding: 8px 10px; border-radius: var(--r-sm); background: var(--hover); font: 13px/18px ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }

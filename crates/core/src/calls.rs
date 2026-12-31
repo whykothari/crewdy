@@ -150,6 +150,7 @@ impl Crewdy {
         match (allowed, who) {
             (true, _) => Ok(()),
             (false, "rule") => Err("A rule of the person forbids this. Do not try it again.".into()),
+            (false, "no answer") => Err("The person did not answer in time, so nothing happened. Do not try it again in this turn.".into()),
             _ => Err("The person said no. Do not try it again.".into()),
         }
     }

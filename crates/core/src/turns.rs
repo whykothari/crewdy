@@ -651,6 +651,7 @@ impl Crewdy {
         if let Some(routine) = routine.as_ref().filter(|_| status == "failed") {
             let _ = routines::back_off(&self.db, routine, &error);
         }
+        let first = routine.as_ref().is_some_and(|routine| routines::is_first(&self.db, routine, job.turn).unwrap_or(false));
         self.mark_message(&job.chat, true);
         match status {
             "done" => {
@@ -664,10 +665,17 @@ impl Crewdy {
                     }
                     // The bot that asked reads the answer.
                     Lane::Bot => {}
-                    Lane::Background if routine.is_some_and(|routine| routine.kind == routines::BRIEF) => {
+                    Lane::Background if routine.as_ref().is_some_and(|routine| routine.kind == routines::BRIEF) => {
                         // Someone else can read a locked screen, so the notification has no content.
                         self.notify(&job.chat, &format!("Your brief from {} is ready", bot.name), "", "notice");
                         self.speak_first(bot, &job.chat, routines::spoken_part(&answer));
+                    }
+                    Lane::Background if first => {
+                        let title = format!("Check the first run of “{}”", routine.map(|routine| routine.name).unwrap_or_default());
+                        if let Err(error) = self.ask_for_check(job, &title) {
+                            eprintln!("tasks: {error}");
+                        }
+                        self.notify(&job.chat, &title, &answer, "notice");
                     }
                     Lane::Background if draft.told => {}
                     Lane::Background => self.notify(&job.chat, &bot.name, &answer, "info"),
@@ -682,6 +690,14 @@ impl Crewdy {
             }
             _ => self.show_idle(),
         }
+    }
+
+    /// The person did not see how a taught routine runs before its first run, so it waits in their tasks.
+    fn ask_for_check(&self, job: &Job, title: &str) -> Result<()> {
+        let task = tasks::add(&self.db, &job.bot, &job.chat, job.turn, title)?;
+        tasks::update(&self.db, &job.bot, job.turn, task, "needs_input", "Is the result right? Say in the chat what was wrong, or change the steps in Routines.")?;
+        self.changed();
+        Ok(())
     }
 
     /// Shows an approval, with a sound and the bot's voice. Background work asks without them, because the person can be

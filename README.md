@@ -50,7 +50,7 @@ Wake words, speech-to-text, and voice match run on your computer. Crewdy keeps a
 - **Bring your own agent.** Each bot runs on Claude Code, Codex, or Antigravity, with your own plan. Change the agent of a bot at any time, and the chat goes on.
 - **A mascot for each bot.** A bot is the first letter of its name, in one of 16 colors. You can use a photo instead.
 - **Bots that know you.** A new bot asks you three questions. After that it remembers what you tell it, shows you each fact with your own words, and forgets when you say so.
-- **Routines.** Ask for "every weekday at 8, list my meetings", and the bot does it on time while your computer is awake and Crewdy is open.
+- **Routines.** Ask for "every weekday at 8, list my meetings", and the bot does it on time while your computer is awake and Crewdy is open. Or choose Teach by doing in Routines and do the task once in the bot's browser. Crewdy writes down the steps and leaves out the passwords, codes, and card numbers that it finds. You check the steps before you save.
 - **Groups and channels.** Put several bots in one chat, and mention one with `@`. Bots can ask each other for help, and you see each request.
 - **Tasks and pages.** See what each bot works on and what needs you. Bots write pages that you can edit, and each version stays.
 - **Skills.** Save instructions once and run them with `/name`. Crewdy also reads `SKILL.md` files.

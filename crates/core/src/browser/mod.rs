@@ -6,9 +6,11 @@ mod login;
 mod pipe;
 mod policy;
 mod proxy;
+mod teach;
 
 pub use login::{Logins, forget_login, saved_logins};
 pub use policy::{ACT, OPEN};
+pub use teach::steps_prompt;
 
 use crate::api::Crewdy;
 use crate::approvals::{self, Ask};
@@ -24,6 +26,7 @@ use login::Hidden;
 use pipe::Pipe;
 use policy::Element;
 use proxy::Proxy;
+use teach::Lesson;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -109,6 +112,16 @@ fn options(profile: &std::path::Path, port: u16) -> Vec<String> {
     options
 }
 
+/// How far a key moves the choice of a list. A space opens a list, and the person could not see it.
+fn list_step(key: &str) -> Option<i32> {
+    match key {
+        "ArrowDown" => Some(1),
+        "ArrowUp" => Some(-1),
+        " " => Some(0),
+        _ => None,
+    }
+}
+
 /// What Crewdy knows about the page of a browser.
 struct Seen {
     /// The debugging session of the one tab. Empty before it is there.
@@ -121,6 +134,8 @@ struct Seen {
     sites: HashSet<String>,
     /// The person has the control, so the bot waits.
     control: bool,
+    /// The steps of the person, while they teach a task.
+    lesson: Option<Lesson>,
     /// An address that the page wanted and that this bot may not open.
     blocked: Option<String>,
     /// What a page said in a window of the browser.
@@ -143,6 +158,7 @@ impl Seen {
             loading: false,
             sites: HashSet::new(),
             control: false,
+            lesson: None,
             blocked: None,
             said: Vec::new(),
             popup: None,
@@ -736,7 +752,11 @@ impl Crewdy {
         let Some(browser) = self.browsers.get(bot) else {
             return Ok(computer);
         };
-        (computer.open, computer.control) = (true, browser.seen().control);
+        {
+            let seen = browser.seen();
+            (computer.open, computer.control, computer.steps) = (true, seen.control, seen.lesson.as_ref().map(Lesson::lines));
+            computer.steps_full = seen.lesson.as_ref().is_some_and(|lesson| lesson.full);
+        }
         // A page that loads has no place for a moment.
         if let Ok(Some((_, url, title))) = browser.place() {
             (computer.url, computer.title) = (cut(&browser.hide(&url), URL_LIMIT), browser.hide(&title));
@@ -753,6 +773,9 @@ impl Crewdy {
         let browser = if on { Some(self.browser(bot)?) } else { self.browsers.get(bot) };
         let Some(browser) = browser else { return Ok(()) };
         let place = if on { None } else { browser.place().ok().flatten() };
+        if !on {
+            browser.note_typed();
+        }
         // What the person typed must be out of reach before the bot goes on, also on the pages before this one.
         let hidden = || browser.ask_page("guard", &Value::Null).and_then(|_| browser.call("Page.resetNavigationHistory", &json!({})));
         if !on && browser.pipe.is_open() && hidden().is_err() {
@@ -761,6 +784,10 @@ impl Crewdy {
         {
             let mut seen = browser.seen();
             (seen.control, seen.used) = (on, Instant::now());
+            // The steps of a lesson stay until the window has them, also when Crewdy ends a control that the person forgot.
+            if on {
+                seen.lesson = None;
+            }
             if let Some((address, ..)) = place {
                 seen.sites.insert(policy::site(&address.host).into());
             }
@@ -771,17 +798,20 @@ impl Crewdy {
         Ok(())
     }
 
-    /// Ends each control that the person forgot, then closes the browsers that nobody uses.
+    /// Ends each control that the person forgot, then closes the browsers that nobody uses. A page that hangs cannot hide
+    /// what the person typed, so its browser closes, and the next round does not wait for it again.
     pub(crate) fn rest_browsers(&'static self) {
         for bot in self.browsers.left_alone() {
             if let Err(error) = self.control_computer(&bot, false, "Crewdy") {
                 eprintln!("browser: {error}");
+                self.browsers.close(&bot);
+                self.changed();
             }
         }
         self.browsers.close_idle();
     }
 
-    /// One click, key, or move of the person. Nothing of it is saved.
+    /// One click, key, or move of the person. Crewdy keeps nothing of it, but for the steps of a task that they teach.
     pub(crate) fn steer_computer(&self, bot: &str, step: &Value) -> Result<()> {
         let browser = self.browsers.get(bot).ok_or("This browser is closed")?;
         if !browser.seen().control {
@@ -792,10 +822,15 @@ impl Crewdy {
         let text = |name: &str| step[name].as_str().unwrap_or_default().to_string();
         let whole = |name: &str| step[name].as_u64().unwrap_or(0);
         let (x, y) = (number("x").clamp(0.0, WIDTH.into()), number("y").clamp(0.0, HEIGHT.into()));
+        // A page that cannot be read gets the plain click or key.
+        let on_list = |input: &Value| browser.ask_page("list", input).is_ok_and(|done| done == true);
+        browser.watch(step);
         browser.start_step();
         match step["kind"].as_str().unwrap_or_default() {
             "go" => return browser.go(&Address::parse(text("url").trim())?, LOAD),
             "back" => return browser.back(LOAD).map(drop),
+            "click" if on_list(&json!({"x": x, "y": y})) => {}
+            "key" if list_step(&text("key")).is_some_and(|by| on_list(&json!({"by": by}))) => {}
             "click" => browser.click(x, y, u32::try_from(whole("count")).unwrap_or(1).clamp(1, 3))?,
             "scroll" => browser.mouse("mouseWheel", x, y, &json!({"deltaX": number("dx"), "deltaY": number("dy")}))?,
             "text" => browser.call("Input.insertText", &json!({"text": text("text")})).map(drop)?,
@@ -814,8 +849,15 @@ impl Crewdy {
         self.end_work(bot, "You reset the browser of this bot");
         self.browsers.close(bot);
         let profile = bot_dir(bot).join(FOLDER);
-        if profile.exists() {
-            std::fs::remove_dir_all(profile)?;
+        // The last parts of the browser can still write for a moment, and then the folder is not empty.
+        let mut left = 20;
+        while profile.exists() {
+            match std::fs::remove_dir_all(&profile) {
+                Err(error) if left == 0 => return Err(error.into()),
+                Err(_) => thread::sleep(Duration::from_millis(100)),
+                Ok(()) => {}
+            }
+            left -= 1;
         }
         self.changed();
         Ok(())

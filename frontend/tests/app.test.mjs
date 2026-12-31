@@ -1490,7 +1490,7 @@ await test("a new routine saves its schedule, runs now, and shows its run here a
   await page.click("#routine >> text=Save");
   await page.waitForSelector(".item >> text=Morning plan");
   const [{ routine }] = await invoked(page, "save_routine");
-  assert.deepEqual(routine, { id: 0, bot: "NOVA", name: "Morning plan", instruction: "Read my calendar and list what needs me today", schedule: "30 7 * * mon-fri", on: true, kind: "routine", url: "", level: "notice" });
+  assert.deepEqual(routine, { id: 0, bot: "NOVA", name: "Morning plan", instruction: "Read my calendar and list what needs me today", steps: "", schedule: "30 7 * * mon-fri", on: true, kind: "routine", url: "", level: "notice" });
   assert.match(await page.textContent(".item"), /Next run: (Today|Tomorrow)/);
   await page.click("[aria-label='Run Morning plan now']");
   await page.waitForSelector(".runs >> text=You started it");

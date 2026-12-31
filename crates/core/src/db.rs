@@ -195,6 +195,8 @@ const STEPS: &[&str] = &["
         used INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE setup (key TEXT PRIMARY KEY, bots TEXT NOT NULL);
+", "
+    ALTER TABLE routines ADD COLUMN steps TEXT NOT NULL DEFAULT '';
 "];
 
 pub struct Db(Mutex<Connection>);
