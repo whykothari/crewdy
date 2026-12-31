@@ -665,6 +665,22 @@ pub struct BotView {
     pub sandbox: String,
 }
 
+/// The Telegram bot that brings the messages from the phone of the person.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Phone {
+    /// The name of the Telegram bot. Empty when none is connected.
+    pub name: String,
+    /// The first name of the account that can write. Empty before it sent the code.
+    pub person: String,
+    /// The code that the person must send now, or empty.
+    pub code: String,
+    /// Why messages do not come or go now, or empty.
+    pub problem: String,
+    /// Reminders, notices, and actions that wait also go to the phone.
+    pub notices: bool,
+}
+
 /// Everything that the window shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct View {
