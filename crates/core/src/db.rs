@@ -208,6 +208,34 @@ const STEPS: &[&str] = &["
         bot TEXT NOT NULL DEFAULT '',
         notices INTEGER NOT NULL DEFAULT 0
     );
+", "
+    -- The files of a turn. `made` is 0 for a file that the person attached, and 1 for one that the bot made or changed.
+    -- `path` starts in the work folder of the bot.
+    CREATE TABLE files (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        turn INTEGER NOT NULL REFERENCES turns (id) ON DELETE CASCADE,
+        made INTEGER NOT NULL,
+        path TEXT NOT NULL,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        time INTEGER NOT NULL,
+        UNIQUE (turn, made, path)
+    );
+", "
+    -- An idea that the person turned down stays, so the bot does not bring it again.
+    CREATE TABLE ideas (
+        id INTEGER PRIMARY KEY, bot TEXT NOT NULL, title TEXT NOT NULL, why TEXT NOT NULL, prompt TEXT NOT NULL,
+        state TEXT NOT NULL, created INTEGER NOT NULL
+    );
+    CREATE TABLE idea_bots (bot TEXT PRIMARY KEY, is_on INTEGER NOT NULL, asked TEXT NOT NULL DEFAULT '');
+    CREATE TABLE comments (
+        id INTEGER PRIMARY KEY, page INTEGER NOT NULL REFERENCES pages (id) ON DELETE CASCADE, quote TEXT NOT NULL,
+        place INTEGER NOT NULL, text TEXT NOT NULL, turn INTEGER NOT NULL, created INTEGER NOT NULL
+    );
+    CREATE INDEX comments_page ON comments (page);
+    -- The bots that a bot made. A row stays when its bot goes, so the limit for a day holds.
+    CREATE TABLE made_bots (bot TEXT NOT NULL, author TEXT NOT NULL, created INTEGER NOT NULL);
 "];
 
 pub struct Db(Mutex<Connection>);

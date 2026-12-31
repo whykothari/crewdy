@@ -389,7 +389,7 @@ impl Crewdy {
             lines.join("\n")
         );
         let watch = Watch { probes: &probes, calls: Mutex::default() };
-        let turn = Turn { bot: &bot.name, folder: &folder, instructions: TESTER, prompt: &prompt, session: None, gateway: None, walls: &walls };
+        let turn = Turn { bot: &bot.name, folder: &folder, instructions: TESTER, prompt: &prompt, session: None, gateway: None, walls: &walls, files: &[], model: &bot.model, effort: &bot.effort, only_reads: false };
         let ran = harness.run(&turn, &watch, &self.quiet);
         let _ = std::fs::remove_file(&secret);
         let _ = std::fs::remove_dir_all(&folder);

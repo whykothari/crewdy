@@ -1,0 +1,36 @@
+/* The files of a prompt and of a bot, the preview of one file, and the model of a bot. */
+.attachments { align-items: center; }
+.attached-picture { position: relative; width: 56px; height: 56px; }
+.attached-picture img { width: 100%; height: 100%; border: 1px solid var(--line); border-radius: var(--r-md); object-fit: cover; }
+.attached-picture .chip-remove { position: absolute; top: -5px; right: -5px; border: 1px solid var(--line); background: var(--card); color: var(--text); }
+.chip[aria-busy="true"] .chip-name { color: var(--muted); }
+.chat.dropping::after { content: "Drop files to attach them"; position: absolute; inset: 8px; z-index: 5; display: grid; place-items: center; border: 2px dashed var(--focus); border-radius: var(--r-xl); background: color-mix(in srgb, var(--bg) 94%, transparent); color: var(--text); font-weight: 600; pointer-events: none; }
+
+.thumbs, .file-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.file-row { display: flex; flex-direction: column; gap: 8px; }
+.message.you .thumbs, .message.you .file-chips { justify-content: flex-end; }
+.bubble.you + .file-row { margin-top: 8px; }
+.thumb { display: grid; place-items: center; width: 88px; height: 88px; padding: 0; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--hover); overflow: hidden; }
+.thumb img { width: 100%; height: 100%; object-fit: cover; }
+.thumb:hover { border-color: var(--muted); }
+.thumb svg, .file-chip svg { width: 16px; height: 16px; flex: none; fill: none; stroke: var(--muted); stroke-width: var(--stroke); stroke-linecap: round; stroke-linejoin: round; }
+.file-chip { display: inline-flex; align-items: center; gap: 7px; max-width: 260px; height: 32px; padding: 0 12px 0 9px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--card); color: inherit; font: 13px var(--font); }
+.file-chip:hover { background: var(--hover); }
+.file-chip .label { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.file-chip .muted { flex: none; font-size: 12px; }
+.made { display: flex; flex-direction: column; gap: 6px; align-self: center; max-width: var(--content-width); width: 100%; margin-bottom: 12px; }
+.made > .muted { font-size: 12px; }
+
+.sheet.flow.file-view { width: 720px; }
+.file-view > h2 { padding-bottom: 2px; overflow-wrap: anywhere; }
+.file-view > .file-about { flex: none; padding: 0 22px 12px; font-size: 12px; overflow-wrap: anywhere; }
+.file-view .flow-body { display: flex; flex-direction: column; min-height: 160px; }
+/* A picture with clear parts needs a plain ground in the dark too. */
+.file-view img { align-self: center; max-width: 100%; max-height: calc(100vh - 230px); margin: auto; border-radius: var(--r-sm); background: #ffffff; }
+.file-view pre { margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--sidebar); font: 12.5px/19px ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.file-view pre + .muted { margin-top: 8px; font-size: 12px; }
+.file-none { margin: auto; text-align: center; }
+.file-view [role="status"] { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.models .row { align-items: center; }
+.models .popup { max-width: 220px; }

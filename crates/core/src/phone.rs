@@ -406,7 +406,7 @@ impl Crewdy {
                 self.tell_phone(format!("{} stopped.", bot.name));
             }
             "" => self.tell_phone(format!("{} gets your next message.", bot.name)),
-            _ => match self.deliver_from(ORIGIN, &bot.id, rest) {
+            _ => match self.deliver_from(ORIGIN, &bot.id, rest, &[]) {
                 Ok(()) => self.to_phone(Outgoing::Taken(message.id)),
                 Err(error) => self.tell_phone(error.to_string()),
             },
