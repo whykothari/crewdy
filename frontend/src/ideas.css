@@ -3,7 +3,7 @@
 .idea-prompt { max-height: 180px; margin: 6px 0 0; padding: 8px 10px; overflow-y: auto; border-radius: var(--r-md); background: var(--hover); font: 13px/1.45 var(--font); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .idea-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .row-note { padding-bottom: 8px; font-size: 12px; line-height: 1.45; }
-.row-note + .link-button { margin-top: -6px; }
+.row-note + .link-button { margin-bottom: 8px; }
 
 /* A bot that another bot made. */
 .card.made-bot { align-self: center; display: flex; align-items: center; gap: 12px; width: 100%; max-width: var(--content-width); padding: 10px 12px; }
@@ -27,7 +27,7 @@ button.comment-quote:hover { border-left-color: var(--focus); color: var(--text)
 .sheet .comment-quote { margin: 10px 0 4px; }
 .comment .item-text { margin-top: 2px; }
 .comment-state { align-self: center; color: var(--muted); font-size: 12px; }
-.comment-state.failed { color: var(--wait); }
+.comment-state.failed { color: var(--danger); }
 
 /* Away: a bar while the person is away, and one card when they are back. */
 .away { flex: none; }
@@ -36,7 +36,7 @@ body.on-screen .away { margin-top: 8px; }
 body.on-screen .away .retry-bar { display: flex; }
 body.on-screen .away > * { width: calc(100% - 64px); }
 .away .push { flex: none; }
-.back-card { width: calc(100% - 48px); max-width: var(--content-width); margin: 0 auto 8px; padding: 6px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--card); }
+.back-card { width: calc(100% - 64px); max-width: var(--content-width); margin: 0 auto 8px; padding: 6px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--card); }
 .back-head { display: flex; align-items: center; justify-content: space-between; padding-left: 8px; }
 .back-lines { display: flex; flex-direction: column; max-height: 190px; overflow-y: auto; }
 .back-lines svg { margin: 0 2px; }

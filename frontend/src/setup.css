@@ -1,19 +1,21 @@
 /* What bots can reach, in the details and in Settings. */
 .access { display: flex; flex-direction: column; gap: 8px; padding: 6px 4px 4px; }
 .access.in-settings { padding: 12px 14px; border-bottom: 1px solid var(--line); }
+/* The box of the section is the only box here. */
+.in-settings > .card { padding: 0; border: 0; border-radius: 0; background: none; }
+.in-settings > .card.lines { margin: 0 -8px; }
+.in-settings > .access-head:not(:first-child) { margin: 6px -14px 0; padding: 12px 14px 0; border-top: 1px solid var(--line); }
 .access strong { font-weight: 600; }
 .access .muted, .access-notes { font-size: 12px; line-height: 1.45; }
 .access-note { padding: 8px 10px; border-left: 3px solid var(--wait); border-radius: var(--r-xs); background: color-mix(in srgb, var(--wait) 12%, var(--card)); font-size: 12px; line-height: 1.45; }
 .access-level { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 2px 9px; padding: 8px 0; font-weight: 500; }
 .access-level + .access-level { border-top: 1px solid var(--line); }
-.access-level input { margin: 0; accent-color: var(--accent); }
 .access-level .muted { grid-column: 2; font-weight: 400; }
 .access-head { margin-top: 6px; font-weight: 600; }
-.access-top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: -4px; }
 .access-sites { display: flex; flex-wrap: wrap; gap: 6px; }
 .access-add { display: flex; gap: 8px; }
 .access-add input { flex: 1; min-width: 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg); color: var(--text); font: 13px var(--font); user-select: text; -webkit-user-select: text; }
-.access-add input:focus { border-color: var(--focus); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 25%, transparent); }
+.access-add input:focus { border-color: var(--focus); outline: none; box-shadow: 0 0 0 1px var(--focus); }
 .access-folder { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
 .access-folder + .access-folder { border-top: 1px solid var(--line); }
 /* A long path keeps its end in view, because the end names the folder. */
@@ -25,7 +27,7 @@
 .access-result + .access-result { border-top: 1px solid var(--line); }
 .access-result .muted:last-child { grid-column: 1 / -1; }
 .access-result .ok { color: var(--ok); }
-.access-result .no { color: var(--wait); }
+.access-result .no { color: var(--danger); }
 #access-lines { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 12px; padding: 10px 12px 10px 28px; border-radius: var(--r-md); background: var(--hover); line-height: 1.45; overflow-wrap: anywhere; }
 
 /* The plan of each agent. */
@@ -38,11 +40,11 @@
 .usage-used { font-variant-numeric: tabular-nums; }
 .usage-bar { height: 6px; margin: 5px 0 4px; overflow: hidden; border-radius: 999px; background: var(--selected); }
 .usage-bar span { display: block; height: 100%; border-radius: inherit; background: var(--text); }
-.usage-limit.is-high .usage-bar span { background: var(--wait); }
-.usage-limit.is-high .usage-used { color: var(--wait); }
+.usage-limit.is-high .usage-bar span { background: var(--danger); }
+.usage-limit.is-high .usage-used { color: var(--danger); }
 .usage-bots { display: flex; align-items: center; gap: 6px; }
 
-/* The Setup Checklist. */
+/* The Setup checklist. */
 .sheet.setup { width: 560px; }
 .setup-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .check-head { display: flex; gap: 6px; margin: 14px 2px 6px; font-weight: 600; }

@@ -33,7 +33,7 @@ Object.assign(commands, {
     if (window.mockPreviewError) throw window.mockPreviewError;
     const turns = structuredClone(turnsOf(chat).filter((turn) => turn.status !== "note" && (turn.prompt || turn.answer)));
     if (!turns.length) throw "This chat has no finished message";
-    const shown = turns.map(({ id, bot, prompt, answer, calls }) => ({ id, prompt, answer, author: "Person", bot: views.bots.find((item) => item.id === bot)?.name ?? "Deleted bot",
+    const shown = turns.map(({ id, bot, prompt, answer, calls }) => ({ id, prompt, answer, author: "Me", bot: views.bots.find((item) => item.id === bot)?.name ?? "Deleted bot",
       calls: calls.map(({ name, input, output }) => `${name}: ${input}${output ? `\n\n${output}` : ""}`) }));
     const places = (text, words) => shown.filter((turn) => words(turn).some((part) => part.includes(text))).map((turn) => turn.id);
     const details = mockDetails.map(([kind, text, mark]) => ({ kind, text, mark, turns: places(text, (turn) => [turn.prompt, turn.answer]), tools: places(text, (turn) => turn.calls) }));

@@ -21,8 +21,8 @@ function ideaCard(idea) {
     const index = indexOfTask(key);
     if (await runCommand("drop_idea", { id: idea.id })) focusNear(index);
   };
-  const act = (label, run) => {
-    const button = screenButton(label, run);
+  const act = (label, run, tone) => {
+    const button = screenButton(label, run, tone);
     button.ariaLabel = `${label}: ${idea.title}`;
     return button;
   };
@@ -31,7 +31,7 @@ function ideaCard(idea) {
     element("p", { className: "item-text item-name" }, idea.title),
     element("p", { className: "item-text" }, idea.why),
     element("pre", { className: "idea-prompt", tabIndex: 0, ariaLabel: "The exact prompt" }, idea.prompt),
-    element("div", { className: "idea-acts" }, act("Not now", drop), act("Start", start)));
+    element("div", { className: "idea-acts" }, act("Not now", drop), act("Start", start, "default")));
 }
 
 function ideaLine(turn, speaker) {
@@ -55,7 +55,7 @@ function ideasGroup(assistant) {
   const looks = lookingFor.has(assistant.id);
   const now = linkButton(looks ? "Looking for ideas…" : "Ask now", () => askForIdeas(assistant), looks ? "" : `Ask ${assistant.name} for ideas now`);
   now.disabled = looks;
-  return group("ideas", "Suggest work", true, assistant.suggests ? "Once a day" : "Off",
+  return group("ideas", "Ideas", true, assistant.suggests ? "Once a day" : "Off",
     element("div", { className: "card" },
       element("label", { className: "row" }, element("span", {}, "Suggest work once a day"), on),
       element("p", { className: "row-note muted" }, `After 9:00, ${assistant.name} looks at its chat and pages, and puts up to 3 ideas in Tasks. It changes nothing. This uses your plan.`),
@@ -341,7 +341,7 @@ function awayParts() {
       screenButton("I am back", () => setAway(false)))];
   }
   const { finished } = view.back;
-  const waits = view.needs ? [lineButton("back-needs", icon("alert"), view.needs === 1 ? "1 thing waits for you" : `${view.needs} things wait for you`, "Open Tasks", () => openTaskList())] : [];
+  const waits = view.needs ? [lineButton("back-needs", icon("alert"), view.needs === 1 ? "1 thing waits for you" : `${view.needs} things wait for you`, "Open tasks", () => openTaskList())] : [];
   const done = finished.map(({ turn, chat, bot, title, failed }) =>
     lineButton(`back-${turn}`, avatar(botOf(bot) ?? {}, "small"), title, failed ? "Failed" : "Finished", () => openMessage(chat, turn)));
   const close = element("button", { type: "button", className: "act", title: "Close", ariaLabel: "Close", dataset: { key: "back-close" } }, icon("close"));

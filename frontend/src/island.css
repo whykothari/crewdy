@@ -58,7 +58,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .push.main { background: var(--text); color: #000; }
 .push.main:hover:not(:disabled) { background: #fff; }
 .push:disabled { opacity: 0.55; }
-.problem { margin-top: 8px; color: var(--wait); font-size: 12px; }
+.problem { margin-top: 8px; color: #ff8a8a; font-size: 12px; }
 
 @media (prefers-reduced-motion: no-preference) {
   #island { transition: width 0.24s cubic-bezier(0.3, 1.2, 0.5, 1), height 0.24s cubic-bezier(0.3, 1.1, 0.5, 1); }

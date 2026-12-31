@@ -5,15 +5,14 @@
 .computer .buttons { flex-wrap: wrap; margin-top: 10px; }
 .saved-logins .row .one-line { flex: 1; min-width: 0; }
 
-.computer-sheet { width: min(980px, calc(100vw - 48px), calc((100vh - 250px) * 1.6 + 44px)); padding: 16px 18px; }
+.computer-sheet { width: min(980px, calc(100vw - 48px), calc((100vh - 290px) * 1.6 + 44px)); }
 .computer-bar { display: flex; align-items: center; gap: 8px; margin: 8px 0 10px; }
 .computer-bar input { flex: 1; min-width: 0; padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg); color: var(--text); font: 13px var(--font); user-select: text; -webkit-user-select: text; }
 .computer-page { overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-sm); background: #ffffff; }
 .computer-page img { display: block; width: 100%; aspect-ratio: 16 / 10; }
-.computer-page:focus { outline: 3px solid var(--focus); outline-offset: 0; }
-.computer-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 12px; }
-.computer-foot .push { flex: none; }
-.computer-foot .text { min-width: 0; }
+.computer-page:focus { border-color: var(--focus); outline: none; }
+#computer-note { margin-top: 10px; font-size: 12px; }
+#computer-steps:not(:empty) { margin: 8px 0 6px; font-weight: 500; }
 
 .login-bar svg { width: 17px; height: 17px; flex: none; fill: none; stroke: var(--wait); stroke-width: var(--stroke); stroke-linecap: round; stroke-linejoin: round; }
 .login-site { margin: 0 0 10px; padding: 8px 10px; border-radius: var(--r-sm); background: var(--hover); font: 13px/18px ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
@@ -25,6 +24,5 @@
 .login-or { margin-top: 12px; text-align: center; font-size: 12px; }
 .login-sheet .field input { padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg); color: var(--text); font: 13px var(--font); user-select: text; -webkit-user-select: text; }
 .login-save { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
-.login-save input { margin: 0; accent-color: var(--accent); }
 .login-note { margin-top: 12px; font-size: 12px; }
 .login-hand { margin-right: auto; }

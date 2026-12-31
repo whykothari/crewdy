@@ -427,7 +427,7 @@ impl Live<'_> {
         self.crewdy.announce(self.job, self.bot, &approval);
         let choice = self.crewdy.approvals.wait(&approval, self.stop);
         self.save(history::set_status(&self.crewdy.db, self.job.turn, "working"));
-        self.crewdy.show(STATUS, format!("Waiting for {}", self.bot.name));
+        self.crewdy.show(STATUS, format!("{} is working", self.bot.name));
         if let Some(rule) = approval.rule.as_deref().filter(|_| choice == Choice::Always) {
             self.save(approvals::set_rule(&self.crewdy.db, &self.job.bot, rule, "allow"));
         }
@@ -598,7 +598,7 @@ impl Crewdy {
         };
         let _ = history::set_status(&self.db, job.turn, "working");
         // The status line speaks about the main chats.
-        if job.lane == Lane::Side { self.changed() } else { self.show(STATUS, format!("Waiting for {}", bot.name)) }
+        if job.lane == Lane::Side { self.changed() } else { self.show(STATUS, format!("{} is working", bot.name)) }
         let gateway = self.gateway.open(&job).unwrap_or_default();
         // A side chat writes no file, and the main chat can write some in the same time.
         let before = work_folder(&bot.id).ok().filter(|_| job.lane != Lane::Side).map(|folder| (made::look(&folder), folder));

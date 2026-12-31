@@ -272,7 +272,7 @@ impl Crewdy {
             for routine in &bot.routines {
                 routines::save(&self.db, &off(routine, &id, &source))?;
             }
-            let apps = if bot.apps.is_empty() { String::new() } else { format!(". Connect its apps again in Connect Apps: {}", bot.apps.join(", ")) };
+            let apps = if bot.apps.is_empty() { String::new() } else { format!(". Connect its apps again: {}", bot.apps.join(", ")) };
             history::note(&self.db, &id, &id, &format!("{source}{apps}"))?;
             ids.push(id);
         }

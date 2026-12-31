@@ -24,9 +24,9 @@ const heading = (page, text) => page.waitForFunction((want) => document.getEleme
 const names = (page) => page.$$eval("#apps .app-row .app-name", (nodes) => nodes.map((node) => node.textContent));
 const last = async (page, command) => (await invoked(page, command)).at(-1);
 
-await test("Connect Apps with no app source says how to get the first app", async (page) => {
+await test("Connect apps with no app source says how to get the first app", async (page) => {
   await openApps(page);
-  await heading(page, "Connect Apps");
+  await heading(page, "Connect apps");
   await page.waitForSelector("text=Crewdy has no list of apps yet");
   assert.equal(await page.locator("#apps input[type=search]").count(), 0);
   await shot(page, "apps-empty");
@@ -44,10 +44,10 @@ await test("Connect Apps with no app source says how to get the first app", asyn
   await page.fill("[data-key=source]", "/Users/me/my-apps");
   await page.keyboard.press("Enter");
   await status(page, "Crewdy found 9 apps.");
-  await heading(page, "Connect Apps");
+  await heading(page, "Connect apps");
 });
 
-await test("Connect Apps shows two sections, categories, a search, and View all", async (page) => {
+await test("Connect apps shows two sections, categories, a search, and View all", async (page) => {
   await page.evaluate((cards) => { mockCatalog(cards); mockConnected({ name: "Calendar", description: "Your day" }); }, CARDS);
   await openApps(page);
   await page.waitForSelector(".app-count >> text=1 connected");
@@ -76,7 +76,7 @@ await test("Connect Apps shows two sections, categories, a search, and View all"
   await heading(page, "Your apps");
   assert.deepEqual(await names(page), ["Calendar"]);
   await page.keyboard.press("Escape");
-  await heading(page, "Connect Apps");
+  await heading(page, "Connect apps");
   await page.keyboard.press("Escape");
   await page.waitForSelector("#apps", { state: "hidden" });
 });
@@ -87,7 +87,7 @@ await test("a web app shows its address before the first contact, then its bots 
   await page.click(".app-row:has-text('Linear')");
   await heading(page, "Linear");
   const text = await page.textContent("#apps-body");
-  for (const part of ["Make an issue for the login bug", "A Linear account", "It cannot delete a project", "https://linear.example.com/mcp", "From the app source /Users/me/my-apps"]) assert.ok(text.includes(part), part);
+  for (const part of ["Make an issue for the login bug", "A Linear account", "It cannot delete a project", "https://linear.example.com/mcp", "App source: /Users/me/my-apps"]) assert.ok(text.includes(part), part);
   assert.equal((await invoked(page, "connect_app")).length, 0);
   await shot(page, "apps-card");
   await page.focus("[data-key=connect]");
@@ -130,7 +130,7 @@ await test("a web app shows its address before the first contact, then its bots 
   assert.deepEqual(await last(page, "set_tool_class"), { app: "linear", tool: "list_notes", class: "read" });
   assert.equal(await focused(page), "class-list_notes");
   await page.selectOption("[data-key=class-add_note]", "read");
-  await status(page, "does not say that this tool only reads");
+  await status(page, "does not mark this tool as read-only");
   assert.match(await page.textContent(".app-tool:has-text('Delete note')"), /Always asks/);
   assert.equal(await page.locator("[data-key=class-delete_note]").count(), 0);
   assert.ok(await page.$eval("#apps-status", (node) => node.getBoundingClientRect().bottom <= node.parentNode.getBoundingClientRect().bottom), "the whole warning shows");
@@ -191,7 +191,7 @@ await test("a program on this computer shows its whole command, and a change ask
   assert.match(await page.textContent("#app-place-hint"), /This is a program/);
   // Escape goes one step back, and the typed text stays until the window closes.
   await page.keyboard.press("Escape");
-  await heading(page, "Connect Apps");
+  await heading(page, "Connect apps");
   await page.click("#apps >> text=Add an app…");
   assert.deepEqual([await page.inputValue("[data-key=name]"), await page.inputValue("[data-key=place]")], ["Notes", "npx -y mcp-remote https://x.example/sse"]);
   await page.click("#apps-close");
@@ -283,7 +283,7 @@ await test("a problem has plain words and a next step, and Remove asks first", a
   await page.click("#apps >> text=Remove…");
   await page.click("#confirm-ok");
   await status(page, "Notes is removed.");
-  await heading(page, "Connect Apps");
+  await heading(page, "Connect apps");
 });
 
 await test("the details of a bot show its apps, and Settings shows the apps and their sources", async (page) => {
@@ -300,7 +300,7 @@ await test("the details of a bot show its apps, and Settings shows the apps and 
   await page.locator("[data-group=apps]").scrollIntoViewIfNeeded();
   await shot(page, "apps-details");
   await page.click("[data-key='bot-app-notes']");
-  await page.waitForSelector("text=Each switch is for Nova.");
+  await page.waitForSelector(".app-heads >> text=For Nova");
   await page.click("#apps-close");
   await openPane(page, "Apps");
   await page.waitForSelector(".app-source");
@@ -462,7 +462,7 @@ await test("a skill of an app or of your setup has no Edit, Delete, or switch", 
   });
   await openPane(page, "Skills");
   await page.waitForFunction(() => document.querySelectorAll("#settings .skill").length === 3 && document.querySelector("#settings .skills").textContent.includes("Open Notes"));
-  assert.deepEqual(await page.$$eval("#settings .skill", (nodes) => nodes.map((node) => [...node.querySelectorAll("button, input")].map((item) => item.textContent || "switch"))), [["switch", "Edit", "Delete"], ["Open Notes"], ["Open Your setup"]]);
+  assert.deepEqual(await page.$$eval("#settings .skill", (nodes) => nodes.map((node) => [...node.querySelectorAll("button, input")].map((item) => item.textContent || "switch"))), [["switch", "Edit", "Delete…"], ["Open Notes"], ["Open Your setup"]]);
   await page.click("text=Open Notes");
   await heading(page, "Notes");
   await page.click("#apps-close");

@@ -103,7 +103,7 @@ impl Crewdy {
     pub fn start_hold(&'static self) {
         if !Engine::models_installed(&models_dir()) {
             self.host.play(Sound::Refused);
-            return self.show(STATUS, "Get the speech models in the Setup Checklist".into());
+            return self.show(STATUS, "Get the speech models in the Setup checklist".into());
         }
         if self.host.in_password_box() {
             return self.no_password();

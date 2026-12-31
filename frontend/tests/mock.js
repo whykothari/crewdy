@@ -18,7 +18,7 @@ const views = {
   sentence: null,
   sentence_read: false,
   listening: true,
-  lines: ["Waiting for Nova", "Nova: What is on my calendar today", "No reply yet", "3 prompts this week"],
+  lines: ["Say a bot’s name to talk", "Nova: What is on my calendar today", "No reply yet", "3 prompts this week"],
   history: { NOVA: [
     { harness: "Claude Code", model: "claude-opus-5-6", tokens: { input: 1200, output: 80 }, time: 1762880400, prompt: "What is the weather", answer: "Sunny and 18 degrees.", choices: [], answered: 1762880412 },
     { time: 1762884000, prompt: "What is on my calendar today", answer: "You have two meetings: design review at 10 and a call with Sam at 2.", choices: [], answered: 1762884019 } ] },
@@ -367,7 +367,7 @@ window.mockTool = (chat, call) => {
   mockEmit("changed");
 };
 window.mockAsk = (chat, command, change = {}) => {
-  mockTool(chat, { name: "Shell", input: command });
+  mockTool(chat, { name: change.tool ?? "Shell", input: change.input ?? command });
   const turn = openTurn(chat);
   turn.status = "waiting";
   views.approvals.push({ id: `ask-${(lastId += 1)}`, warnings: [], fields: [], chat, bot: turn.bot, exchange: turn.id, tool: "Shell", title: "Run a command", detail: command, sensitive: null, rule: change.sensitive ? null : `Shell: ${command}`, created: now(), expires: now() + 600, ...change });

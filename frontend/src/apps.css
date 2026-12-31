@@ -5,10 +5,11 @@
 .apps-body { display: flex; flex: 1 0 auto; flex-direction: column; gap: 10px; }
 .apps-body > *, .app-start > * { flex: none; }
 .apps > .status-line { position: sticky; bottom: -14px; flex: none; margin: 10px -32px -14px; padding: 8px 32px 10px; background: var(--card); }
-.apps > .status-line:empty { visibility: hidden; }
+.apps > .status-line::before { content: ""; position: absolute; bottom: 100%; left: 0; right: 0; height: 20px; background: linear-gradient(transparent, var(--card)); pointer-events: none; }
 .apps h2 { outline: none; }
 .apps h3, .outside h3 { margin: 0; font-size: 13px; font-weight: 600; }
 .apps-head .back-link { margin-bottom: 4px; }
+.apps-head:not(:has(.back-link)) .apps-title { padding-right: 24px; }
 .apps-title { display: flex; align-items: center; gap: 12px; min-height: 30px; }
 .apps-title h2 { flex: 1; min-width: 0; margin: 0; font-size: 20px; line-height: 26px; overflow-wrap: anywhere; }
 .apps-title .app-tile { order: -1; }
@@ -17,7 +18,7 @@
 .app-tile { flex: none; width: 40px; height: 40px; border: 1px solid var(--line); border-radius: 10px; background: #ffffff; object-fit: contain; }
 .app-tile.large { width: 48px; height: 48px; border-radius: var(--r-lg); }
 .app-tile.small { width: 20px; height: 20px; border-radius: 5px; }
-.app-tile.letter { display: grid; place-items: center; background: var(--hover); color: var(--muted); font-size: 17px; font-weight: 600; }
+.app-tile.letter { display: grid; place-items: center; border-color: transparent; background: color-mix(in srgb, var(--tint) 18%, var(--card)); color: color-mix(in srgb, var(--tint) 72%, var(--text)); font-size: 17px; font-weight: 600; }
 .app-tile.letter.large { font-size: 20px; }
 .app-tile.letter.small { font-size: 11px; }
 
@@ -39,36 +40,37 @@
 .app-results { display: flex; flex-direction: column; gap: 8px; }
 .app-section { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 30px; margin-top: 10px; }
 .app-section .link-button { align-self: center; }
-.app-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 20px; margin: 0 -8px; }
+.app-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 36px; margin: 0 -8px; }
+.app-grid.is-one { grid-template-columns: minmax(0, 1fr); }
 .app-row { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; min-height: 60px; padding: 8px; border: 0; border-radius: var(--r-lg); background: none; color: inherit; font: inherit; text-align: left; }
 .app-row:hover { background: var(--hover); }
 .app-text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 .app-name { min-width: 0; font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
 .app-row .app-name, .app-about { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .app-about { font-size: 12px; }
-.app-connect { flex: none; min-width: 84px; padding: 5px 14px; border-radius: 999px; background: var(--hover); font-weight: 500; text-align: center; }
-.app-row:hover .app-connect { background: var(--selected); }
+.app-about.needs { color: var(--wait); }
+.app-connect { flex: none; min-width: 84px; padding: 4px 13px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); font-weight: 500; text-align: center; }
 .app-state { display: inline-flex; flex: none; align-items: center; gap: 5px; font-size: 12px; white-space: nowrap; }
 .app-state.ok { color: var(--ok); }
 .app-state.no { color: var(--wait); }
+.app-state.failed { color: var(--danger); }
 .app-state svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.25; stroke-linecap: round; stroke-linejoin: round; }
 .app-none { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 60px 0; }
 .app-start { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; }
 .app-ways { margin-top: 8px; }
 .app-way { display: flex; align-items: center; gap: 16px; padding: 12px 2px; }
-.app-way + .app-way, .app-line + .app-line, .app-tool + .app-tool { border-top: 1px solid var(--line); }
+.app-way + .app-way, .app-line + .app-line, .app-tool + .app-tool, .app-heads + .app-tool { border-top: 1px solid var(--line); }
 .app-way .push { flex: none; min-width: 148px; }
 
 /* What Crewdy asks before it runs or contacts something. */
 .app-ask { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--sidebar); }
 .app-ask .buttons { align-items: center; gap: 14px; margin-top: 4px; }
-.app-ask .link-button { padding: 4px 0; }
 .app-place { max-height: 180px; margin: 0; padding: 8px 10px; overflow: auto; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg); font: 12px/18px ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .app-keys .muted, .app-form .muted { margin-top: 6px; font-size: 12px; }
 .app-form { max-width: 560px; }
 .app-form .field input, .app-keys .field input, .app-ask .field input { width: 100%; }
 .field input[type="password"] { padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg); color: var(--text); font: 13px var(--font); }
-.field input[type="password"]:focus { border-color: var(--focus); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 25%, transparent); }
+.field input[type="password"]:focus { border-color: var(--focus); outline: none; box-shadow: 0 0 0 1px var(--focus); }
 .app-facts { margin: 0; padding-left: 18px; line-height: 1.6; }
 .app-wait { display: flex; align-items: center; gap: 9px; }
 .app-spin { display: inline-block; flex: none; width: 13px; height: 13px; border: 2px solid color-mix(in srgb, currentColor 25%, transparent); border-top-color: currentColor; border-radius: 50%; }
@@ -81,12 +83,16 @@
 .app-lines { padding: 2px 14px; }
 .app-line { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 6px 0; }
 .app-line .muted { font-size: 12px; }
+.app-line .grow { align-self: center; }
 .app-tool { display: flex; align-items: center; gap: 14px; padding: 10px 0; }
 .app-tool .muted, .app-hint { font-size: 12px; }
 .app-hint { color: var(--muted); }
-.app-hint.no { color: var(--wait); }
+.app-hint.no { color: var(--danger); }
+.app-heads { display: flex; justify-content: flex-end; gap: 14px; padding: 9px 0; color: var(--muted); font-size: 12px; font-weight: 600; }
+.app-heads > :first-child { flex: none; width: 104px; }
+.app-heads > :last-child { width: 80px; overflow: hidden; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
 .app-tool .popup { flex: none; width: 152px; }
-.app-always { flex: none; width: 152px; padding-left: 6px; }
+.app-always { flex: none; width: 152px; padding-left: 11px; }
 .app-more { padding: 2px 0; }
 .app-whole { overflow-wrap: anywhere; }
 .app-real { margin-left: 8px; color: var(--muted); font-size: 11px; font-weight: 400; }
@@ -107,15 +113,14 @@ footer.app-foot { padding-top: 12px; border-top: 1px solid var(--line); }
 .app-source { display: flex; align-items: center; gap: 14px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
 .app-source:last-child { border-bottom: 0; }
 .app-source .app-name { font-size: 13px; }
-.app-source .muted { font-size: 12px; }
-.setup-item { display: flex; flex-direction: column; gap: 6px; padding: 9px 14px 9px 26px; border-bottom: 1px solid var(--line); }
+.app-source .muted, .app-source .problem { font-size: 12px; }
+.setup-item { display: flex; flex-direction: column; gap: 6px; padding: 9px 14px 9px 34px; border-bottom: 1px solid var(--line); }
 .setup-item:last-child { border-bottom: 0; }
 .setup-item .item-head { align-items: center; }
 .setup-item .app-name { font-size: 13px; }
 .setup-item .muted { font-size: 12px; }
 .setup-pick { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding-bottom: 4px; }
 .setup-pick .picks, .setup-pick .app-place { align-self: stretch; }
-.setup-pick .link-button { padding: 2px 0; }
 
 .sheet.outside { width: 460px; }
 .sheet.outside:has([data-key="outside-done"]) { width: 560px; }

@@ -80,7 +80,7 @@ await test("an action from the phone waits for a yes in Crewdy, and Telegram doe
   await linked(core);
   write("run npm install left-pad");
   const { approvals: [approval] } = await until(() => call(core, "view"), (view) => view.approvals.length === 1);
-  await told("Nova needs your yes in Crewdy for its next step.");
+  await told("Nova needs your approval in Crewdy for its next step.");
   assert.equal(texts().some((text) => text.includes("left-pad")), false);
   write("yes");
   write("allow it");

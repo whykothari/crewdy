@@ -73,13 +73,14 @@ function taskCard(task) {
     await retryTurn(task.title, task.chat, task.turn);
     focusNear(index);
   };
+  const strong = (button) => { button.classList.add("default"); return button; };
   return element("div", { className: "card item task", role: "group", ariaLabel: task.title, dataset: { key } },
     whoLine(task, task.updated),
     element("p", { className: "item-text item-name" }, task.title),
     task.message ? element("p", { className: task.state === "failed" ? "problem" : "item-text" }, task.state === "failed" ? icon("alert") : "", element("span", {}, task.message)) : "",
     element("div", { className: "item-acts" },
-      task.can_retry ? linkButton("Try again", again, `Try again: ${task.title}`) : "",
-      !pageOf(task.chat) ? "" : task.state === "needs_input" ? linkButton("Answer in chat", () => answerTask(task), `Answer in chat: ${task.title}`)
+      task.can_retry ? strong(linkButton("Try again", again, `Try again: ${task.title}`)) : "",
+      !pageOf(task.chat) ? "" : task.state === "needs_input" ? strong(linkButton("Answer in chat", () => answerTask(task), `Answer in chat: ${task.title}`))
         : linkButton("Open chat", () => openPage(task.chat), `Open chat: ${task.title}`),
       resolved ? linkButton("Reopen", change("resolve_task", { id: task.id, resolved: false }), `Reopen: ${task.title}`)
         : linkButton("Mark done", change("resolve_task", { id: task.id, resolved: true }), `Mark done: ${task.title}`)));
@@ -111,8 +112,16 @@ function taskParts(tasks, ideas) {
     ...part("Ready for review", inState("review")),
     ...part("Ideas", ideas.filter((idea) => isFrom(filter, idea)).map(ideaCard))];
   return [
-    ...(parts.length ? parts : [element("p", { className: "tab-empty" }, filter ? "Nothing is open here" : "Nothing is open. A bot adds a task here when its work takes more than a few steps.")]),
+    ...(parts.length ? parts : [noTasks(filter)]),
     ...(done.length ? [group("tasks-done", "Done", true, String(done.length), element("div", { className: "task-list" }, ...done))] : [])];
+}
+
+// With no task, the next step is a prompt to a bot.
+function noTasks(filter) {
+  const ask = element("button", { type: "button", className: "push", dataset: { key: "ask-a-bot" } }, filter ? `Ask ${nameOf(filter)}` : "Ask a bot");
+  ask.addEventListener("click", async () => { await openPage(filter || view.bots.find((bot) => bot.primary)?.id || view.bots[0].id); promptBox().focus(); });
+  return element("div", { className: "tab-empty empty-screen" }, element("p", { className: "empty-name" }, filter ? "Nothing is open here" : "Nothing is open"),
+    element("p", {}, "A bot adds a task here when its work takes more than a few steps."), view.bots.length ? ask : "");
 }
 
 function renderTasks(box) {
@@ -166,7 +175,8 @@ async function loadPage(id) {
 
 // The start of a page with no Markdown signs. The items of a list and the head of a code block need words of their own.
 const partText = (node) => (node.matches("ul, ol") ? [...node.children].map((item) => item.textContent).join(", ") : (node.querySelector("pre") ?? node).textContent);
-const plainText = (body) => markdown(body, MARKDOWN_ACTIONS).map(partText).join(" ");
+// The start of a page with no headings, because the title of the page is above it.
+const plainText = (body) => markdown(body, MARKDOWN_ACTIONS).filter((node) => !node.matches("h3, h4")).map(partText).join(" · ") || "Nothing on this page yet";
 
 function pageCard(page) {
   const card = element("button", { type: "button", className: "card page-card", dataset: { key: `page-${page.id}` } },
@@ -297,7 +307,7 @@ function readerParts(page) {
       screenButton("Delete…", () => deletePage(page), "danger-text"))),
     element("p", { className: "muted" }, pageMeta(shown)),
     versions ? versionList(page, versions, shown) : "",
-    old ? element("div", { className: "banner" }, icon("clock"), element("p", {}, `This is version ${old.revision}. The page has a newer one.`),
+    old ? element("div", { className: "banner info" }, icon("clock"), element("p", {}, `This is version ${old.revision}. The page has a newer one.`),
       screenButton("Restore", () => restoreVersion(page, old))) : "",
     body, ...(old ? [] : commentParts(page, body))];
 }

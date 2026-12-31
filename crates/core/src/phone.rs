@@ -442,7 +442,7 @@ impl Crewdy {
         self.db.conn().execute("UPDATE phone SET person = ?, person_name = ?", params![message.person, message.name])?;
         self.log_phone("Link a phone", &message.name)?;
         self.changed();
-        self.tell_phone("This phone can now write to your bots. They answer while your computer is awake and Crewdy is open. A step that needs your yes waits in Crewdy. Send /bots to see your bots.".into());
+        self.tell_phone("This phone can now write to your bots. They answer while your computer is awake and Crewdy is open. A step that needs your approval waits in Crewdy. Send /bots to see your bots.".into());
         Ok(())
     }
 
@@ -530,7 +530,7 @@ impl Crewdy {
                 Some("password") => "for something with a password",
                 _ => "for its next step",
             };
-            self.tell_phone(format!("{bot} needs your yes in Crewdy {what}."));
+            self.tell_phone(format!("{bot} needs your approval in Crewdy {what}."));
         }
     }
 

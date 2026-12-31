@@ -16,7 +16,7 @@ export const mock = ["mock.js", ...readdirSync(here).filter((name) => /^mock-.+\
   .map((name) => readFileSync(path.join(here, name), "utf8")).join("\n");
 const shots = process.env.SHOTS;
 export const engine = process.argv[3];
-export const shot = (page, name) => shots && page.screenshot({ path: path.join(shots, `${engine}-${name}.png`) });
+export const shot = (page, name) => shots && page.screenshot({ path: path.join(shots, `${engine}-${name}.png`), animations: "disabled" });
 
 export const browser = await playwright[engine].launch();
 // The page picks its keys from the name of the browser. WebKit calls itself a Mac on Linux too.

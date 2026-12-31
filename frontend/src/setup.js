@@ -100,7 +100,7 @@ function accessProblem(id, from) {
 }
 
 // A box with an Add button. Return adds too, and must not close the Settings.
-function addLine(id, name, label, placeholder, add) {
+function addLine(id, name, label, placeholder, add, more = "") {
   const draft = draftOf(id);
   const box = element("input", { type: "text", value: draft[name], placeholder, ariaLabel: label, maxLength: 1000, autocomplete: "off", spellcheck: false, dataset: { key: `access-${name}` } });
   const save = () => (draft[name].trim() ? add(draft[name].trim()) : document.querySelector(`[data-access="${id}"] [data-key="access-${name}"]`)?.focus());
@@ -112,7 +112,7 @@ function addLine(id, name, label, placeholder, add) {
   });
   const button = element("button", { type: "button", className: "push", ariaLabel: label, dataset: { key: `access-${name}-add` } }, "Add");
   button.addEventListener("click", save);
-  return element("div", {}, element("div", { className: "access-add" }, box, button), accessProblem(id, name));
+  return element("div", {}, element("div", { className: "access-add" }, box, button, more), accessProblem(id, name));
 }
 
 function removeButton(label, run) {
@@ -138,7 +138,7 @@ function folderList(id, sandbox) {
     popup(`What the bot can do in ${folder.path}`, FOLDER_CHOICES, folder.write ? "write" : "read",
       (value) => save((folders) => folders.map((other) => (other.path === folder.path ? { ...other, write: value === "write" } : other)))),
     removeButton(folder.path, () => save((folders) => folders.filter((other) => other.path !== folder.path))));
-  const choose = linkButton("Choose a folder…", async () => {
+  const choose = action("Choose…", async () => {
     try {
       const path = await invoke("pick_folder", {});
       if (path) save((folders) => [...folders, { path, write: false }], "folder");
@@ -148,9 +148,9 @@ function folderList(id, sandbox) {
     }
   });
   return [
-    element("div", { className: "access-top" }, element("p", { className: "access-head" }, "Your folders"), choose),
+    element("p", { className: "access-head" }, "Your folders"),
     sandbox.folders.length ? element("div", { className: "access-folders" }, ...sandbox.folders.map(line)) : element("p", { className: "muted" }, "None. A bot works in its own folder."),
-    addLine(id, "folder", "Add a folder", "~/Documents/Notes", (path) => save((folders) => [...folders, { path, write: false }], "folder"))];
+    addLine(id, "folder", "Add a folder", "~/Documents/Notes", (path) => save((folders) => [...folders, { path, write: false }], "folder"), choose)];
 }
 
 // The levels as radio buttons, then the lists that belong to the chosen level.
@@ -225,7 +225,7 @@ function accessGroup(assistant) {
     fixed ? "" : element("p", { className: "muted" }, element("strong", {}, "On every level: "), `${outside}.`),
     ...testParts(assistant),
     element("div", { className: "access-act" }, element("p", { className: "muted" }, `Deletes what ${name} made in its own folder.`), reset));
-  return group("access", "Configure access", true, fixed ? "Limits of Antigravity" : levelName(assistant.sandbox), box);
+  return group("access", "Access", true, fixed ? "Limits of Antigravity" : levelName(assistant.sandbox), box);
 }
 
 // Opens the details of a bot at this group.
@@ -244,7 +244,7 @@ function accessSection() {
   const bots = view.bots.map((bot) => lineButton(`access-bot-${bot.id}`, avatar(bot, "small"), bot.name, hasOwnLimits(bot) ? "Limits of Antigravity" : levelName(bot.sandbox), () => openAccess(bot.id)));
   return [
     element("div", { className: "access in-settings", dataset: { access: "" } },
-      element("p", { className: "muted" }, "What commands can reach when a bot has no choice of its own. When a command needs more, the bot asks you first. A change counts from the next prompt."),
+      element("p", { className: "muted" }, "What the commands of a bot can reach. A bot can have its own setting below. When a command needs more, the bot asks you first. A change counts from the next prompt."),
       ...accessEditor("")),
     bots.length ? element("div", { className: "access in-settings" }, element("p", { className: "access-head" }, "Each bot"), element("div", { className: "card lines" }, ...bots)) : "",
     element("p", { className: "setting muted access-notes" }, "These levels are for commands and files. On every level, Claude Code can open web pages and Codex can search the web with their own tools. Connected apps have their own access, and Antigravity has its own limits."),
@@ -275,7 +275,7 @@ function limitLine(agent, { name, used, resets }) {
   const words = part >= 100 ? "Used up" : `${Math.round(part)}% used`;
   return element("div", { className: `usage-limit${part >= NEARLY_USED ? " is-high" : ""}` },
     element("p", {}, element("span", {}, name), element("span", { className: "usage-used" }, words)), partBar("meter", `${agent}, ${name}`, part, words),
-    resets ? element("p", { className: "muted" }, `Starts again ${timeLabel(resets)}`) : "");
+    resets ? element("p", { className: "muted" }, `Resets ${timeLabel(resets)}`) : "");
 }
 
 function usageCard(harness) {
@@ -284,7 +284,7 @@ function usageCard(harness) {
   const bots = view.bots.filter((bot) => bot.harness === id);
   const body = () => {
     if (["signed_out", "missing"].includes(status)) {
-      return [element("p", { className: "problem" }, icon("alert"), element("span", {}, `${AGENT_STATUS[status][0]}, so there are no numbers.${problem ? ` ${problem}` : ""}`)), element("p", { className: "muted" }, fix)];
+      return [element("p", { className: `problem ${bots.length ? "is-wait" : "is-quiet"}` }, icon("alert"), element("span", {}, `${AGENT_STATUS[status][0]}, so there are no numbers.${problem ? ` ${problem}` : ""}`)), element("p", { className: "muted" }, fix)];
     }
     if (!found) return [element("p", { className: "muted" }, usage.running || status === "unknown" ? "Checking…" : "Not checked")];
     if (found.problem) return [element("p", { className: "problem" }, icon("alert"), element("span", {}, found.problem))];
@@ -307,11 +307,11 @@ function usageSection() {
   return [
     setting("Your plans", again, "The numbers come from each agent and count your whole plan, not only your bots."),
     usage.error ? element("p", { className: "setting problem" }, icon("alert"), usage.error) : "",
-    ...(agents.length ? agents.map(usageCard) : [element("p", { className: "setting muted" }, "No agent is ready. The Setup Checklist shows what to do.")]),
+    ...(agents.length ? agents.map(usageCard) : [element("p", { className: "setting muted" }, "No agent is ready. The Setup checklist shows what to do.")]),
   ];
 }
 
-// Setup Checklist: each line comes from a real check of the core.
+// Setup checklist: each line comes from a real check of the core.
 const checks = { list: null, running: false, error: "", fetch: "null" };
 const CHECK_GROUPS = [["needs", "Needs setup", "alert"], ["unchecked", "Not checked", "clock"], ["optional", "Optional", "clock"], ["ready", "Ready", "check"]];
 
@@ -338,8 +338,8 @@ function fixFor({ id, status, fix }) {
   }
   const [apps] = Object.keys(APPS_PANES);
   if (kind === "app" && apps) return ["Open the app", leave(() => openSettings(apps))];
-  const command = fix.match(/^Run (.+?) in (?:a terminal|the Crewdy folder)/)?.[1];
-  if (command) return ["Copy the command", () => copyText(command).then((copied) => copied && toast(`Copied: ${command}`))];
+  const command = commandIn(fix);
+  if (command) return ["Copy the command", () => copyCommand(command)];
   if (id === "models") return [view.models_fetch?.problem ? "Try again" : "Get the speech models", () => invoke("fetch_models", {}).then(refresh).catch((error) => toast(String(error)))];
   if (id === "voice-model") return ["Get the new model…", replaceVoiceModel];
   if (id === "sentence") return ["Record one sentence…", () => openSentence()];

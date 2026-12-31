@@ -34,7 +34,7 @@
 </head>
 <body>
   <header class="topbar" data-tauri-drag-region>
-    <button id="sidebar-toggle" class="icon" type="button" aria-label="Collapse or expand the sidebar" title="Toggle Sidebar">
+    <button id="sidebar-toggle" class="icon" type="button" aria-label="Collapse or expand the sidebar" title="Toggle sidebar">
       <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2.5"/><path d="M8 4v12"/></svg>
     </button>
     <button id="back" class="icon" type="button" aria-label="Back" title="Back" disabled>
@@ -58,7 +58,7 @@
     <button id="listen-toggle" class="listen-pill" type="button" aria-pressed="true">
       <span class="dot" aria-hidden="true"></span><span class="label">Listening</span>
     </button>
-    <button id="details-toggle" class="icon" type="button" aria-label="Show or hide the details" title="Toggle Details">
+    <button id="details-toggle" class="icon" type="button" aria-label="Show or hide the details" title="Toggle details">
       <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2.5"/><path d="M12 4v12"/></svg>
     </button>
   </header>
@@ -107,7 +107,6 @@
       <button id="jump" class="jump" type="button" hidden aria-label="Jump to the latest message" title="Jump to the latest message">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14m0 0-6-6m6 6 6-6"/></svg>
       </button>
-      <div id="retry" class="retry-bar" role="group" aria-label="Last prompt" hidden></div>
       <div id="interview" class="retry-bar" role="group" aria-label="First questions" hidden></div>
       <form id="composer" class="composer">
         <ul id="suggest" class="popover suggest" role="listbox" aria-label="Suggestions" hidden></ul>
@@ -141,6 +140,7 @@
         </div>
         <input id="attach-file" type="file" multiple hidden accept="image/png,image/jpeg,image/gif,image/webp,.pdf,.txt,.md,.markdown,.csv,.tsv,.json,.yaml,.yml,.toml,.xml,.html,.css,.js,.ts,.tsx,.jsx,.py,.rs,.go,.java,.rb,.sh,.sql,.log,text/*">
       </form>
+      <p id="toast" class="toast" role="status" hidden></p>
     </main>
     <aside id="details" class="details">
       <div id="details-resizer" class="resizer left" role="separator" aria-orientation="vertical" aria-label="Resize the details" tabindex="0"></div>
@@ -149,11 +149,10 @@
         <header class="aside-head">
           <h2 id="aside-title"></h2>
           <button id="aside-new" class="icon" type="button" aria-label="New side chat" title="New side chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
-          <button id="aside-list" class="icon" type="button" aria-label="Old side chats" title="Old side chats"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7.5V12l3 2M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16"/></svg></button>
+          <button id="aside-list" class="icon" type="button" aria-label="Past side chats" title="Past side chats"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7.5V12l3 2M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16"/></svg></button>
           <button id="aside-close" class="icon" type="button" aria-label="Close the side chat" title="Close (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
         </header>
         <div id="aside-messages" class="aside-messages" tabindex="-1"></div>
-        <div id="aside-retry" class="retry-bar" role="group" aria-label="Try again" hidden></div>
         <form id="aside-composer" class="composer">
           <div class="composer-row">
             <textarea id="aside-prompt" rows="1" aria-label="Question on the side"></textarea>
@@ -222,7 +221,7 @@
       <div id="chat-icons" class="name-ideas start" role="group" aria-label="Icon ideas"></div>
       <label class="field"><span>Purpose</span><textarea id="chat-purpose" rows="2" maxlength="500"></textarea></label>
       <div class="field"><span id="chat-bots-label">Bots</span><div id="chat-bots" class="picks" role="group" aria-labelledby="chat-bots-label"></div></div>
-      <div class="field"><span>Lead bot, which answers a message with no @name</span><div id="chat-lead"></div></div>
+      <div class="field"><span>Lead bot</span><div id="chat-lead"></div><small class="muted">It answers each message that has no @name.</small></div>
       <p id="chat-error" class="field-error" role="alert" hidden></p>
       <div class="buttons">
         <button id="chat-cancel" type="button" class="push">Cancel</button>
@@ -247,7 +246,7 @@
   </dialog>
   <dialog id="setup" class="sheet setup" aria-labelledby="setup-title">
     <form method="dialog">
-      <h2 id="setup-title">Setup Checklist</h2>
+      <h2 id="setup-title">Setup checklist</h2>
       <div class="setup-top"><p id="setup-count" class="muted" role="status"></p><button id="setup-again" type="button" class="push">Check again</button></div>
       <div id="setup-list"></div>
       <div class="buttons"><button type="submit" class="push default">Done</button></div>
@@ -260,7 +259,7 @@
       <p id="access-who" class="muted"></p>
       <div class="buttons">
         <button type="submit" value="cancel" class="push">Cancel</button>
-        <button type="submit" value="ok" class="push">Allow</button>
+        <button type="submit" value="ok" class="push default">Allow</button>
       </div>
     </form>
   </dialog>
@@ -269,7 +268,7 @@
       <nav id="settings-nav" class="settings-nav" role="tablist" aria-label="Settings"></nav>
       <section class="settings-pane">
         <h2 id="settings-title"></h2>
-        <div id="settings-body"></div>
+        <div id="settings-scroll" class="settings-scroll"><div id="settings-body"></div></div>
         <p id="settings-status" class="status-line left" role="status"></p>
         <div class="buttons"><button id="settings-done" type="submit" class="push default">Done</button></div>
       </section>
@@ -334,13 +333,13 @@
       <p id="about-version" class="muted"></p>
       <p class="muted small">Prompts go to the agent of your bot. Chats and wake names stay on this computer.</p>
       <div class="buttons center">
-        <button type="button" class="push" data-command="help">Help Center</button>
+        <button type="button" class="push" data-command="help">Help center</button>
         <button type="submit" class="push default">Done</button>
       </div>
     </form>
   </dialog>
   <div id="corner-menu" class="popover" role="menu" aria-label="Crewdy" hidden>
-    <button type="button" role="menuitem" data-command="add-bot"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>Add Bot…</button>
+    <button type="button" role="menuitem" data-command="add-bot"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>Add bot…</button>
     <hr>
     <button type="button" role="menuitem" id="support-item" aria-haspopup="menu" aria-expanded="false" aria-controls="support-menu" data-submenu="support-menu"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 4.5A1.5 1.5 0 0 1 6 3h9.5v12H6a1.5 1.5 0 0 0-1.5 1.5zm0 12A1.5 1.5 0 0 0 6 18h9.5"/></svg>Support<span class="chevron" aria-hidden="true">›</span></button>
     <button type="button" role="menuitem" data-command="usage"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 16V9m4 7V4m4 12v-5m4 5V7"/></svg>Usage</button>
@@ -350,10 +349,10 @@
     <button type="button" role="menuitem" data-command="quit"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v6m4.2-3.5a6 6 0 1 1-8.4 0"/></svg>Quit Crewdy<kbd data-mac="⌘Q"></kbd></button>
   </div>
   <div id="support-menu" class="popover submenu" role="menu" aria-label="Support" hidden>
-    <button type="button" role="menuitem" data-command="help"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M8 8a2 2 0 1 1 2.8 1.8c-.5.3-.8.7-.8 1.2v.5M10 14v.1"/></svg>Help Center</button>
-    <button type="button" role="menuitem" data-command="shortcuts"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="5" width="15" height="10" rx="2"/><path d="M6 8.5h.1M9 8.5h.1M12 8.5h.1M15 8.5h-.9M7 11.5h6"/></svg>Keyboard Shortcuts<kbd data-mac="⌘/"></kbd></button>
-    <button type="button" role="menuitem" data-command="setup"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 6 1.5 1.5L8 5m-4 7 1.5 1.5L8 11m3-4.5h5m-5 6h5"/></svg>Setup Checklist</button>
-    <button type="button" role="menuitem" data-command="feedback"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4.5" width="15" height="11" rx="2"/><path d="m3 5.5 7 5 7-5"/></svg>Report a Problem…</button>
+    <button type="button" role="menuitem" data-command="help"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M8 8a2 2 0 1 1 2.8 1.8c-.5.3-.8.7-.8 1.2v.5M10 14v.1"/></svg>Help center</button>
+    <button type="button" role="menuitem" data-command="shortcuts"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="5" width="15" height="10" rx="2"/><path d="M6 8.5h.1M9 8.5h.1M12 8.5h.1M15 8.5h-.9M7 11.5h6"/></svg>Keyboard shortcuts<kbd data-mac="⌘/"></kbd></button>
+    <button type="button" role="menuitem" data-command="setup"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 6 1.5 1.5L8 5m-4 7 1.5 1.5L8 11m3-4.5h5m-5 6h5"/></svg>Setup checklist</button>
+    <button type="button" role="menuitem" data-command="feedback"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4.5" width="15" height="11" rx="2"/><path d="m3 5.5 7 5 7-5"/></svg>Report a problem…</button>
     <button type="button" role="menuitem" data-command="about"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 9v5M10 6.3v.1"/></svg>About Crewdy</button>
   </div>
   <input id="image-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
@@ -361,6 +360,5 @@
   <button id="pick" type="button" class="push quote-pick" hidden></button>
   <div id="notices" class="notices" role="status"></div>
   <p id="announcer" class="visually-hidden" role="status"></p>
-  <p id="toast" class="toast" role="status" hidden></p>
 </body>
 </html>

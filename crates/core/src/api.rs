@@ -223,7 +223,7 @@ pub fn listen_label(listening: bool) -> &'static str {
 /// The status line when no prompt waits. It says whether Crewdy hears wake names.
 fn idle_status(listening: bool) -> String {
     (if listening {
-        "Listening for wake names"
+        "Say a bot’s name to talk"
     } else {
         "Wake names paused"
     })
@@ -1616,7 +1616,7 @@ impl Crewdy {
     /// Listens with the speech models of the desktop app. It waits for them, and returns only on an error.
     pub fn listen(&'static self) -> Result<()> {
         if !Engine::models_installed(&models_dir()) {
-            self.show(STATUS, "Get the speech models in the Setup Checklist".into());
+            self.show(STATUS, "Get the speech models in the Setup checklist".into());
             while !Engine::models_installed(&models_dir()) {
                 thread::sleep(MODELS_CHECK);
             }

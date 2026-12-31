@@ -13,7 +13,7 @@ const openPane = async (page, name) => {
 };
 const addApp = async (page, place, keys = "") => {
   await openPane(page, "Apps");
-  await page.click("#settings >> text=Connect Apps");
+  await page.click("#settings >> text=Connect apps");
   await page.click("#apps >> text=Add an app…");
   await page.fill("[data-key=name]", "Notes");
   await page.fill("[data-key=place]", place);

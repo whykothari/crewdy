@@ -7,7 +7,7 @@ for (const scheme of ["light", "dark"]) {
     await ask(page, "Fill in the rental form");
     await page.evaluate(() => {
       const detail = "rental application (filled).pdf\n\nFull name: Sam Smith\nMove-in date: 1 February 2027\nPeople: 2 (before: 1)\nPets: no\nWhy this flat: Close to my work.\n    Quiet street.";
-      mockAsk("NOVA", detail, { tool: "pdf_fill", title: "Fill in a form", has_file: true, rule: null });
+      mockAsk("NOVA", detail, { tool: "pdf_fill", title: "Fill in a form", has_file: true, rule: null, input: '{"file":"rental application.pdf"}' });
     });
     await page.waitForSelector(".approval");
     assert.deepEqual(await page.$$eval(".approval button", (nodes) => nodes.map((node) => node.textContent)), ["Show the filled form", "Refuse", "Allow once"]);

@@ -71,7 +71,7 @@ Wake words, speech-to-text, and voice match run on your computer. Crewdy keeps a
 - **A browser for each bot.** A bot opens a web page, reads it, and uses it, in a browser apart from yours. You see the page live and can take the control. You type a password in a box that the bot never sees.
 - **You approve risky actions.** A bot asks before it deletes, sends, pays, reads a password file, or leaves its sandbox. Allow it once, always allow that exact command, or refuse. You can change the text of a message to other people before it goes out through an app.
 - **Stricter rules while you are away.** You can choose that bots ask for more when your screen is locked, wait up to 12 hours for your answer, and start no new scheduled work.
-- **Setup Checklist and Usage.** Crewdy tests each part of your setup and says how to fix it. One card for each provider shows what is left of your plan.
+- **Setup checklist and Usage.** Crewdy tests each part of your setup and says how to fix it. One card for each provider shows what is left of your plan.
 - **Bring your bots.** Import assistants from Claude, Codex, Gemini, Grok Bot, or pasted text. You check each one before it joins the crew.
 - **Share a chat.** Save a chat as one web page with no script. Crewdy shows the private details in it first, and hides the ones that you choose.
 - **A full history.** Search each chat, see each tool that a bot used, and read the activity log.
@@ -156,7 +156,7 @@ To make a `.deb`, an `.rpm`, and an AppImage in `target/release/bundle`:
 ./scripts/build-linux.sh
 ```
 
-The packages do not have the speech models. Get them in the Setup Checklist, or run `crewdy fetch-models`.
+The packages do not have the speech models. Get them in the Setup checklist, or run `crewdy fetch-models`.
 
 ## Use Crewdy
 
@@ -166,7 +166,7 @@ Install and sign in to at least one agent first: [Claude Code](https://claude.co
 
 Click Add Bot, then give a name and choose the agent. A name has 2 to 20 English letters or spaces, and two bots cannot have the same name.
 
-Crewdy then asks you to teach the wake name. Say the name after each tone, 5 times. These takes also update your voice print. The first time, Crewdy also asks you to read one sentence aloud, which makes voice match much better. You can skip it, and do it later from the Setup Checklist. Crewdy saves the name only when it hears it in at least 4 of the 5 takes.
+Crewdy then asks you to teach the wake name. Say the name after each tone, 5 times. These takes also update your voice print. The first time, Crewdy also asks you to read one sentence aloud, which makes voice match much better. You can skip it, and do it later from the Setup checklist. Crewdy saves the name only when it hears it in at least 4 of the 5 takes.
 
 To teach a wake word from the command line:
 
@@ -174,7 +174,7 @@ To teach a wake word from the command line:
 cargo run -p crewdy -- add Nova
 ```
 
-If the Setup Checklist says that the voice model is old, click Get the new model. Crewdy then forgets your voice and the wake names, so record them again.
+If the Setup checklist says that the voice model is old, click Get the new model. Crewdy then forgets your voice and the wake names, so record them again.
 
 ### Talk to a bot
 
@@ -224,7 +224,7 @@ When a site needs a password, the bot asks you to sign in. Check the site in the
 
 ### Let a bot suggest work
 
-Open the details of a bot, then Suggest work, and turn it on. Once a day, the first time that you use the computer after 9:00, the bot looks at its chat and its pages and puts up to 3 ideas in Tasks. This uses your plan. In that time it can only read. Press Start to send the prompt that you see, or Not now, and the idea does not come back.
+Open the details of a bot, then Ideas, and turn it on. Once a day, the first time that you use the computer after 9:00, the bot looks at its chat and its pages and puts up to 3 ideas in Tasks. This uses your plan. In that time it can only read. Press Start to send the prompt that you see, or Not now, and the idea does not come back.
 
 ### Leave the computer
 
@@ -232,7 +232,7 @@ Choose I am away in the Crewdy menu, or lock the screen. Some Linux desktops do 
 
 ### Connect an app
 
-Open Settings, then Apps, and click Connect Apps. Paste the web address of an MCP server, or the command that starts one. Crewdy shows the command of a local app and waits for your yes before it starts. Then choose the bots, and for each tool whether it asks you each time or may read with no question. A tool that deletes, sends, or pays always asks.
+Open Settings, then Apps, and click Connect apps. Paste the web address of an MCP server, or the command that starts one. Crewdy shows the command of a local app and waits for your yes before it starts. Then choose the bots, and for each tool whether it asks you each time or may read with no question. A tool that deletes, sends, or pays always asks.
 
 An app source is a folder or a Git repository with apps in the open [Agent Plugins](https://agent-plugins.org/specification) format. Add one to see its apps in the same window. Crewdy has no app source of its own yet.
 
@@ -244,7 +244,7 @@ Open Settings, then Outside agents. Add an agent, choose what it can do and its 
 
 Open Settings, then Phone. In Telegram, @BotFather makes a bot for you and gives you its key. Paste the key in Crewdy, then send the code that Crewdy shows to your new bot. From then on, your messages go to your bots, and the answers come back. Start a message with a name to choose the bot.
 
-Your computer must be awake, and Crewdy must be open. Only your Telegram account can write. A step that needs your yes waits in Crewdy. Telegram can read these messages, so do not send passwords.
+Your computer must be awake, and Crewdy must be open. Only your Telegram account can write. A step that needs your approval waits in Crewdy. Telegram can read these messages, so do not send passwords.
 
 ### Bring bots from another app
 

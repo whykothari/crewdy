@@ -1,4 +1,4 @@
-// What bots can reach, the usage, the Setup Checklist, and the voice extras, with the fake bridge.
+// What bots can reach, the usage, the Setup checklist, and the voice extras, with the fake bridge.
 import assert from "node:assert/strict";
 import { test, shot, invoked, focused, openPane, mod } from "./page-kit.mjs";
 
@@ -8,7 +8,7 @@ const lines = (page) => page.$$eval("#access-lines li", (nodes) => nodes.map((no
 const saved = async (page) => (await invoked(page, "set_sandbox")).filter(({ yes }) => yes).length;
 
 await test("a bot gets its own access, and each thing that opens needs a yes", async (page) => {
-  assert.equal(await page.textContent('[data-group="access"] summary'), "Configure accessStrict");
+  assert.equal(await page.textContent('[data-group="access"] summary'), "AccessStrict");
   await openGroup(page);
   assert.equal(await chosen(page, "#profile"), "same");
   assert.equal(await page.isVisible("#profile .access-folder, #profile .access-add"), false);
@@ -29,7 +29,7 @@ await test("a bot gets its own access, and each thing that opens needs a yes", a
   await page.click("#access-sheet >> text=Allow");
   await page.waitForSelector("#profile .access-sites");
   assert.equal(await saved(page), 1);
-  assert.equal(await page.textContent('[data-group="access"] summary'), "Configure accessStandard");
+  assert.equal(await page.textContent('[data-group="access"] summary'), "AccessStandard");
   assert.equal(await page.evaluate(() => mockState().bots[1].sandbox), "strict", "Grok keeps the choice for all");
   await shot(page, "access-bot");
 });
@@ -86,7 +86,7 @@ await test("web sites and folders save, show the error of the core, and keep typ
   await page.click("#access-sheet >> text=Cancel");
   await page.waitForFunction(() => document.querySelector("#profile .access-folder select")?.value === "read");
   await page.evaluate(() => { window.mockFolder = "/Users/me/Work"; });
-  await page.click("#profile >> text=Choose a folder…");
+  await page.click("#profile >> text=Choose…");
   await page.waitForSelector("#access-lines >> text=The bot can read /Users/me/Work.");
   await page.click("#access-sheet >> text=Allow");
   await page.waitForSelector(".access-path >> text=me/Work");
@@ -131,7 +131,7 @@ await test("the window claims no limits that an agent does not have", async (pag
   await page.waitForFunction(() => document.querySelector("#profile .access").textContent.includes("Codex can search the web"));
   await page.evaluate(() => { Object.assign(mockState().bots[0], { harness: "antigravity", harness_name: "Antigravity" }); mockEmit("changed"); });
   await page.waitForSelector("#profile .access-note >> text=these levels do not change them");
-  assert.equal(await page.textContent('[data-group="access"] summary'), "Configure accessLimits of Antigravity");
+  assert.equal(await page.textContent('[data-group="access"] summary'), "AccessLimits of Antigravity");
   await shot(page, "access-antigravity");
 });
 
@@ -164,7 +164,7 @@ await test("Usage shows the numbers of each plan, and says when there are none",
   await page.click("#corner-menu >> text=Usage");
   await page.waitForSelector(".usage-limit");
   const cards = await page.$$eval(".usage-card", (nodes) => nodes.map((node) => node.textContent));
-  assert.match(cards[0], /^Claude CodeMax planFrom Claude Code, .*5 hours12% usedStarts again .*Week62% used.*Week, Opus93% used.*Nova, Grok$/);
+  assert.match(cards[0], /^Claude CodeMax planFrom Claude Code, .*5 hours12% usedResets .*Week62% used.*Week, Opus93% used.*Nova, Grok$/);
   assert.match(cards[1], /^CodexSigned out, so there are no numbers\.Run codex login in a terminal.*No bot uses it$/);
   assert.match(cards[2], /Not reportedAntigravity gives no numbers for this plan\./);
   const bar = page.getByRole("meter", { name: "Claude Code, Week", exact: true });
@@ -176,7 +176,7 @@ await test("Usage shows the numbers of each plan, and says when there are none",
   await page.waitForSelector(".usage-card .problem >> text=Run claude in a terminal");
 });
 
-await test("the Setup Checklist counts what is left, and each fix button does its work", async (page) => {
+await test("the Setup checklist counts what is left, and each fix button does its work", async (page) => {
   await page.keyboard.press(`${mod}+k`);
   await page.fill("#palette-input", "setup");
   await page.keyboard.press("Enter");
@@ -202,7 +202,7 @@ await test("the checklist gets the speech models and shows how far it is", async
   await page.evaluate(() => { Object.assign(mockChecks[4], { status: "needs", detail: "Crewdy cannot hear wake names without them" }); });
   await page.click("#corner");
   await page.hover("#support-item");
-  await page.click("#support-menu >> text=Setup Checklist");
+  await page.click("#support-menu >> text=Setup checklist");
   await page.click("[aria-label='Get the speech models: Speech models']");
   await page.waitForSelector(".check >> text=Starting…");
   const come = (fetch) => page.evaluate((next) => { mockState().models_fetch = next; mockEmit("changed"); }, fetch);
@@ -223,7 +223,7 @@ await test("an old voice model goes only after a second click, and then each nam
   await page.evaluate(() => { mockChecks.splice(5, 0, { id: "voice-model", name: "Voice match", status: "needs", detail: "The voice model on this computer is old. With it, voice match is weak: other people can talk to your bots.", fix: "" }); });
   await page.click("#corner");
   await page.hover("#support-item");
-  await page.click("#support-menu >> text=Setup Checklist");
+  await page.click("#support-menu >> text=Setup checklist");
   const replace = "[aria-label='Get the new model…: Voice match']";
   await page.click(replace);
   assert.match(await page.textContent("#confirm-text"), /forgets your voice and all wake names.*Record each wake name again.*bots, chats, and avatars stay/);
@@ -250,7 +250,7 @@ await test("the checklist offers one sentence, and then a second reading of it",
   });
   await page.click("#corner");
   await page.hover("#support-item");
-  await page.click("#support-menu >> text=Setup Checklist");
+  await page.click("#support-menu >> text=Setup checklist");
   await page.click("[aria-label='Record one sentence…: Voice match']");
   assert.equal(await page.textContent("#teach-sentence"), "The quick brown fox jumps over the lazy dog.");
   assert.equal(await page.textContent("#teach-cancel"), "Cancel");
@@ -266,7 +266,7 @@ await test("the checklist offers one sentence, and then a second reading of it",
 
 await test("the welcome page leads to the checklist, which starts with the first bot", async (page) => {
   await page.evaluate(() => { const state = mockState(); state.bots = []; state.page = ""; mockChecks.splice(5); mockEmit("changed"); });
-  await page.click("text=Check Your Setup");
+  await page.click("text=Check your setup");
   await page.waitForSelector(".check >> text=Your first bot");
   assert.equal(await page.textContent("#setup-count"), "3 things need setup");
   await page.click("[aria-label='Add a bot: Your first bot']");
@@ -343,7 +343,7 @@ const tour = (name) => async (page) => {
   assert.ok(await page.$eval(".topbar", (node) => node.scrollWidth <= node.clientWidth), "the top bar fits");
   await page.click("#corner");
   await page.hover("#support-item");
-  await page.click("#support-menu >> text=Setup Checklist");
+  await page.click("#support-menu >> text=Setup checklist");
   await page.waitForSelector(".check");
   await shot(page, `${name}-setup`);
 };

@@ -9,7 +9,7 @@ const failure = (page, id) => page.waitForSelector(`#${id} .field-error:not([hid
 
 async function startImport(page, source = "Gemini", text = "Gem: Trip planner") {
   await page.click("#side-add");
-  await page.click("#bot-menu >> text=Import a Bot…");
+  await page.click("#bot-menu >> text=Import a bot…");
   await sheet(page, "import");
   if (source) await page.click(`.import-sources label:has-text("${source}")`);
   if (text) await page.fill("#import textarea", text);
@@ -48,7 +48,7 @@ await test("an agent that is not ready shows what to do", async (page) => {
 
 await test("Crewdy asks before an agent reads a text that Crewdy cannot read itself", async (page) => {
   await startImport(page, "Claude", "My project says: be kind");
-  await press(page, "import", "Read");
+  await press(page, "import", "Find the bots");
   await page.waitForSelector("#import .banner >> text=Crewdy cannot read this text by itself");
   assert.deepEqual((await invoked(page, "preview_import")).map(({ harness }) => harness), [""]);
   await shot(page, "import-asks");
@@ -56,7 +56,7 @@ await test("Crewdy asks before an agent reads a text that Crewdy cannot read its
   await page.type("#import textarea", "!");
   assert.equal(await page.locator("#import .banner").count(), 0);
   assert.equal(await page.inputValue("#import textarea"), "My project says: be kind!");
-  await press(page, "import", "Read");
+  await press(page, "import", "Find the bots");
   await press(page, "import", "Read with Claude Code");
   await page.waitForSelector(".import-bot");
   assert.equal((await invoked(page, "preview_import")).at(-1).harness, "claude");
@@ -69,7 +69,7 @@ await test("the files of a new Claude export go in as one list", async (page) =>
   await page.locator(".import-file .label").nth(1).waitFor();
   assert.deepEqual(await page.$$eval(".import-file .label", (n) => n.map((x) => x.textContent)), ["Trips.json", "Mail.json"]);
   await shot(page, "import-files");
-  await press(page, "import", "Read");
+  await press(page, "import", "Find the bots");
   await page.waitForSelector(".import-bot");
   const [{ text, harness }] = await invoked(page, "preview_import");
   assert.deepEqual([JSON.parse(text).map(({ name }) => name), harness], [["Trips", "Mail"], ""]);
@@ -102,7 +102,7 @@ await test("the person checks, changes, and unticks what comes in", async (page)
   assert.match(await page.textContent(".import-bot.is-out"), /Stays out/);
   await page.locator(".import-routine").first().scrollIntoViewIfNeeded();
   await shot(page, "import-changed");
-  await press(page, "import", "Add 1 Bot");
+  await press(page, "import", "Add 1 bot");
   await page.waitForSelector(".import-made");
   assert.deepEqual((await invoked(page, "apply_import"))[0], { from: "gemini", harness: "claude", bots: [{ name: "Voyager", role: "Plans trips", instructions: "Ask for the dates first.\nThen show three plans.",
     apps: ["Gmail", "Calendar"], memories: ["I like aisle seats"], routines: [{ name: "Fares", instruction: "Look for cheaper flights", schedule: "15 7 * * mon" }] }] });
@@ -110,7 +110,7 @@ await test("the person checks, changes, and unticks what comes in", async (page)
 
 await test("the last step has a link to each new bot", async (page) => {
   await checkImport(page);
-  await press(page, "import", "Add 2 Bots");
+  await press(page, "import", "Add 2 bots");
   await page.waitForSelector(".import-made");
   assert.equal(await heading(page, "import"), "2 bots are in the crew");
   assert.match(await page.textContent(".import-next"), /The routines are off.*Connect these apps again: Gmail, Calendar/);
@@ -129,18 +129,18 @@ await test("a name that Crewdy cannot use stops the import at its box", async (p
   const names = page.locator('.import-bot [data-key="name"]');
   for (const [name, why] of [["R2", /2 to 20 English letters/], ["Nova", /Another bot has the name Nova/], ["trip planner", /Another bot has the name trip planner/]]) {
     await names.nth(1).fill(name);
-    await press(page, "import", "Add 2 Bots");
+    await press(page, "import", "Add 2 bots");
     assert.match(await failure(page, "import"), why);
     assert.equal(await page.evaluate(() => document.activeElement.value), name);
   }
   assert.deepEqual(await invoked(page, "apply_import"), []);
   await names.nth(1).fill("Mail");
   await page.fill("[aria-label='Fact 1']", "x".repeat(301));
-  await press(page, "import", "Add 2 Bots");
+  await press(page, "import", "Add 2 bots");
   assert.match(await failure(page, "import"), /Fact 1 of Trip planner is too long/);
   await page.fill("[aria-label='Fact 1']", "Short");
   await page.evaluate(() => { window.mockImportError = "Crewdy could not save"; });
-  await press(page, "import", "Add 2 Bots");
+  await press(page, "import", "Add 2 bots");
   await page.waitForSelector("#import .field-error >> text=Crewdy could not save");
   assert.equal(await names.nth(1).inputValue(), "Mail");
 });
@@ -215,13 +215,13 @@ await test("Share shows the exact file, with the private details taken out", asy
   await page.waitForFunction(() => document.querySelector(".share-file").textContent.includes("Mail Sam at sam@example.com, or call [phone]"));
   assert.match(await page.textContent(".share-details"), /stays in the file/);
   await shot(page, "share-tools");
-  await press(page, "share-chat", "Save File");
+  await press(page, "share-chat", "Save file");
   await page.waitForSelector(".share-path");
   const [{ chat, turns, tools, hide }] = await invoked(page, "share_chat");
   assert.deepEqual([chat, turns.length, tools, hide], ["NOVA", 3, true, ["416-555-0199", "/Users/samlee"]]);
   assert.match(await page.textContent("#share-chat"), /The file is ready.*It is on this computer only.*Crewdy Nova chat\.html/);
   await shot(page, "share-saved");
-  await press(page, "share-chat", "Copy Path");
+  await press(page, "share-chat", "Copy path");
   await page.waitForFunction(() => document.getElementById("toast").textContent === "Path copied");
 });
 
@@ -256,7 +256,7 @@ await test("the person leaves messages out, or starts at one", async (page) => {
   assert.ok(await page.isDisabled("#share-chat .push.default"));
   await page.check(".share-turn:nth-of-type(1) > input");
   await page.evaluate(() => { window.mockShareError = "The disk is full"; });
-  await press(page, "share-chat", "Save File");
+  await press(page, "share-chat", "Save file");
   assert.equal(await failure(page, "share-chat"), "The disk is full");
   await page.keyboard.press("Escape");
   assert.equal(await page.locator("#share-chat[open]").count(), 0);
@@ -277,7 +277,7 @@ await test("a chat of 2,000 messages opens for sharing in a moment", async (page
 async function startReport(page) {
   await page.click("#corner");
   await page.hover("#support-item");
-  await page.click("#support-menu >> text=Report a Problem…");
+  await page.click("#support-menu >> text=Report a problem…");
   await sheet(page, "report");
 }
 
@@ -285,11 +285,11 @@ await test("a report shows every line, and opens GitHub only after the person sa
   await startReport(page);
   assert.equal(await focused(page), "report-steps");
   assert.match(await page.textContent("#report"), /It adds no chat, no memory, and no file/);
-  await press(page, "report", "See the Report");
+  await press(page, "report", "See the report");
   assert.equal(await failure(page, "report"), "Write what went wrong first");
   await page.fill("#report textarea", "The bot went on after Stop");
   await shot(page, "report-write");
-  await press(page, "report", "See the Report");
+  await press(page, "report", "See the report");
   await page.waitForSelector(".report-body");
   assert.match(await page.textContent("#report .banner"), /This is public.*GitHub gets this text when its page opens/);
   assert.match(await page.inputValue(".report-body"), /The bot went on after Stop[^]*Crewdy 0\.2\.0/);
@@ -309,7 +309,7 @@ await test("a report shows every line, and opens GitHub only after the person sa
 await test("Back and Escape keep what the person wrote", async (page) => {
   await startReport(page);
   await page.fill("#report textarea", "It is slow");
-  await press(page, "report", "See the Report");
+  await press(page, "report", "See the report");
   await page.waitForSelector(".report-body");
   await press(page, "report", "Back");
   assert.equal(await page.inputValue("#report textarea"), "It is slow");
@@ -319,19 +319,19 @@ await test("Back and Escape keep what the person wrote", async (page) => {
   assert.deepEqual(await invoked(page, "send_report"), []);
 });
 
-await test("after a crash one quiet line asks, and Not Now forgets it", async (page) => {
+await test("after a crash one quiet line asks, and Not now forgets it", async (page) => {
   await page.evaluate(() => mockCrash("panicked at crates/core/src/a.rs:12:5"));
   await page.waitForSelector("#crash");
-  assert.match(await page.textContent("#crash"), /Crewdy stopped with an error the last time.*Nothing is sent/);
+  assert.match(await page.textContent("#crash"), /Crewdy stopped with an error the last time.*Nothing was sent/);
   await shot(page, "crash");
   await page.click("#crash >> text=Report…");
   await page.waitForSelector("#report .banner >> text=The report has that error");
   // The error is enough, so the person can leave the box empty.
-  await press(page, "report", "See the Report");
+  await press(page, "report", "See the report");
   await page.waitForSelector(".report-body");
   assert.match(await page.inputValue(".report-body"), /panicked at crates\/core/);
   await press(page, "report", "Cancel");
-  await page.click("#crash >> text=Not Now");
+  await page.click("#crash >> text=Not now");
   await page.waitForFunction(() => document.getElementById("crash").hidden);
   assert.equal((await invoked(page, "forget_crash")).length, 1);
 });
@@ -358,7 +358,7 @@ for (const [name, size, scheme] of [["dark", { width: 1180, height: 720 }, "dark
     await checkImport(page);
     await fits("import");
     await shot(page, `share-${name}-import-check`);
-    await press(page, "import", "Add 2 Bots");
+    await press(page, "import", "Add 2 bots");
     await page.waitForSelector(".import-made");
     await shot(page, `share-${name}-import-done`);
     await press(page, "import", "Done");
@@ -368,7 +368,7 @@ for (const [name, size, scheme] of [["dark", { width: 1180, height: 720 }, "dark
     await shot(page, `share-${name}-share`);
     await page.keyboard.press("Escape");
     await startReport(page);
-    await press(page, "report", "See the Report");
+    await press(page, "report", "See the report");
     await page.waitForSelector(".report-body");
     await fits("report");
     await shot(page, `share-${name}-report`);

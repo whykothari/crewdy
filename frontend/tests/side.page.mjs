@@ -46,6 +46,7 @@ await test("the person makes a reminder in the routine sheet, and an old one goe
   await page.click('[data-group="routines-done"] summary');
   const over = page.locator('[data-group="routines-done"] .item');
   assert.equal(await over.locator("[role=switch]").count(), 0);
+  await page.mouse.move(700, 600);
   await shot(page, "reminders");
   // A later date starts it again.
   await over.locator("text=Edit").click();
@@ -129,7 +130,7 @@ await test("a reminder that a bot made has Undo in the chat, and comes as a mess
 await test("the person changes a message on its card, and Send sends only what is different", async (page) => {
   await mail(page);
   const card = page.locator(".approval");
-  assert.deepEqual(await card.locator(".field > span").allTextContents(), ["To", "Subject", "Priority", "Body"]);
+  assert.deepEqual(await card.locator(".field > span").allTextContents(), ["To", "Subject", "Body", "Priority"]);
   assert.equal(await card.locator(".draft-fixed p").textContent(), "2");
   assert.equal(await card.locator("text=Allow once").count(), 0);
   await card.getByLabel("Subject").fill("Monday");
@@ -238,7 +239,7 @@ await test("a skill of the person with the name btw goes first", async (page) =>
 });
 
 await test("old side chats open and go away from the chat menu", async (page) => {
-  await openMenu(page, "Ask on the Side");
+  await openMenu(page, "Ask on the side");
   assert.match(await page.textContent("#aside-messages"), /^Nova knows this chat so far/);
   assert.equal(await page.isVisible("#aside-new"), false);
   await askAside(page, "First question");
@@ -250,7 +251,7 @@ await test("old side chats open and go away from the chat menu", async (page) =>
   await page.keyboard.press("Escape");
   assert.equal(await page.isVisible("#aside"), false);
   assert.equal(await focused(page), "prompt");
-  await openMenu(page, "Old Side Chats");
+  await openMenu(page, "Past side chats");
   await page.waitForSelector(".aside-title >> text=First question");
   assert.deepEqual(await page.locator(".aside-title").allTextContents(), ["Second question", "First question"]);
   assert.equal(await page.isVisible("#aside-composer"), false);
@@ -293,12 +294,12 @@ await test("an approval of a side chat shows in the panel, and the bar and the n
   await page.click(".notice-text");
   await page.waitForSelector("#aside-messages .bubble >> text=List my files");
   await page.evaluate((chat) => mockFail(chat, "The agent stopped"), id);
-  await page.waitForSelector("#aside-retry >> text=Nova did not finish this answer.");
+  await page.waitForSelector("#aside-messages .turn-error >> text=The agent stopped");
   await shot(page, "side-failed");
-  await page.click("#aside-retry >> text=Try again");
+  await page.click("#aside-messages .turn-error >> text=Try again");
   await page.waitForFunction(() => document.querySelectorAll("#aside-messages .turn").length === 2);
   await page.click("#aside-stop");
-  await page.waitForSelector("#aside-retry:not([hidden])");
+  await page.waitForSelector("#aside-messages .turn-error >> text=Try again");
 });
 
 const narrow = async (page) => {
@@ -318,7 +319,7 @@ await test("in a small window the side chat lies over the chat", narrow);
 const night = async (page) => {
   await mail(page, { warnings: ["Email address"] });
   await page.waitForSelector(".approval .field");
-  await openMenu(page, "Ask on the Side");
+  await openMenu(page, "Ask on the side");
   await askAside(page, "Is Sam free on Friday?");
   await page.evaluate((id) => mockReply(id, "Yes, from 2 to 4."), await sideId(page));
   await page.waitForSelector("#aside-messages .to-main");
