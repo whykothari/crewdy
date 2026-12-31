@@ -3,11 +3,14 @@
 
 use crate::Result;
 use crate::db::Db;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 /// A date that comes only in a leap year still has its next time in this many days.
 const DAYS_AHEAD: u32 = 4 * 366;
 const DAYS: [&str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+/// The Unix time of a local time such as "2027-01-02 09:30". A time that summer time skips, and a date that is not in the
+/// calendar, read back as another time, so they give no row.
+const SECONDS: &str = "SELECT CAST(strftime('%s', ?1, 'utc') AS INTEGER) WHERE strftime('%Y-%m-%d %H:%M', ?1, 'utc', 'localtime') = ?1";
 const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
 #[derive(Debug, PartialEq)]
@@ -83,10 +86,7 @@ impl Schedule {
             "SELECT strftime('%Y-%m-%d', d), CAST(strftime('%d', d) AS INTEGER), CAST(strftime('%m', d) AS INTEGER),
              CAST(strftime('%w', d) AS INTEGER) FROM (SELECT date(?1, 'unixepoch', 'localtime', '+' || ?2 || ' days') AS d)",
         )?;
-        // A time that summer time skips reads back as another time, so it does not run that day.
-        let mut seconds = conn.prepare(
-            "SELECT CAST(strftime('%s', ?1, 'utc') AS INTEGER) WHERE strftime('%Y-%m-%d %H:%M', ?1, 'utc', 'localtime') = ?1",
-        )?;
+        let mut seconds = conn.prepare(SECONDS)?;
         for ahead in 0..DAYS_AHEAD {
             let (date, day, month, weekday): (String, u32, u32, u32) =
                 day_of.query_row(params![after, ahead], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?;
@@ -105,6 +105,22 @@ impl Schedule {
         }
         Err("This schedule never runs".into())
     }
+}
+
+/// The Unix time of one local date and time, such as "2027-01-02 09:30".
+pub fn date(db: &Db, local: &str) -> Result<u64> {
+    let found: Option<u64> = db.conn().query_row(SECONDS, [local.trim()], |row| row.get(0)).optional()?;
+    Ok(found.ok_or_else(|| format!("\"{local}\" is not a date and a time. Use a form like 2027-01-02 09:30."))?)
+}
+
+/// The local time now, with the day of the week, such as "wed 2026-12-30 14:32".
+pub fn clock(db: &Db) -> Result<String> {
+    let (day, time): (usize, String) = db.conn().query_row(
+        "SELECT CAST(strftime('%w', 'now', 'localtime') AS INTEGER), strftime('%Y-%m-%d %H:%M', 'now', 'localtime')",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok(format!("{} {time}", DAYS[day]))
 }
 
 #[cfg(test)]
@@ -135,6 +151,18 @@ mod tests {
         ] {
             assert_eq!(next(&db, line, "2026-12-30 09:00"), expected, "{line}");
         }
+    }
+
+    #[test]
+    fn a_date_is_one_real_moment() {
+        let db = Db::in_memory();
+        let time = date(&db, " 2027-01-02 09:30 ").unwrap();
+        let back: String = db.conn().query_row("SELECT strftime('%Y-%m-%d %H:%M', ?, 'unixepoch', 'localtime')", [time], |row| row.get(0)).unwrap();
+        assert_eq!(back, "2027-01-02 09:30");
+        for bad in ["", "soon", "now", "2027-02-30 09:30", "2027-01-02", "2027-01-02 25:00", "09:30", "2027-1-2 9:30"] {
+            assert!(date(&db, bad).is_err(), "{bad}");
+        }
+        assert!(date(&db, &clock(&db).unwrap()[4..]).unwrap() <= crate::state::now());
     }
 
     #[test]

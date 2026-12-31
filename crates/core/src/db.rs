@@ -197,6 +197,11 @@ const STEPS: &[&str] = &["
     CREATE TABLE setup (key TEXT PRIMARY KEY, bots TEXT NOT NULL);
 ", "
     ALTER TABLE routines ADD COLUMN steps TEXT NOT NULL DEFAULT '';
+", "
+    -- `at` is the local date and time of work that runs once, or empty. `quiet` hides a run with nothing to report. The
+    -- old routines go on as before.
+    ALTER TABLE routines ADD COLUMN at TEXT NOT NULL DEFAULT '';
+    ALTER TABLE routines ADD COLUMN quiet INTEGER NOT NULL DEFAULT 0;
 "];
 
 pub struct Db(Mutex<Connection>);

@@ -9,7 +9,7 @@ use crate::memory::{self, New};
 use crate::outside;
 use crate::state::State;
 use crate::turns::{Job, Lane, NOTIFY};
-use crate::{apps, browser, data_dir, hash, history, only_mine, pages, routines, state_path, tasks};
+use crate::{apps, browser, data_dir, hash, history, only_mine, pages, routines, side, state_path, tasks};
 use crewdy_protocol::{OutsideAgent, Page, Routine};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -188,13 +188,24 @@ fn tools() -> Vec<Value> {
         tool("recall", "Search your memories about the person.", &[("query", "string", "Words to look for.")], &["query"]),
         tool(
             "create_routine",
-            "Make a routine: work that you do again on a schedule. Use it only when the person asks for it in this chat. The person sees it and says yes first.",
+            "Make a routine: work that you do on a schedule, or one time at a date. Use it only when the person asks for it in this chat. The person sees it and says yes first.",
             &[
                 ("name", "string", "A short name."),
                 ("instruction", "string", "What to do at each run, written so that it is clear with no other context."),
-                ("schedule", "string", "Five cron fields in local time: minute hour day month weekday. For example \"0 8 * * mon-fri\"."),
+                ("schedule", "string", "Five cron fields in local time: minute hour day month weekday. For example \"0 8 * * mon-fri\". Leave it out for work that runs one time."),
+                ("at", "string", "Only for work that runs one time: the date and time in local time, such as \"2027-01-02 09:30\"."),
             ],
-            &["name", "instruction", "schedule"],
+            &["name", "instruction"],
+        ),
+        tool(
+            "create_reminder",
+            "Remind the person of something at a time. Crewdy gives them your text then, and no work runs. Use it only when the person asks for it in this chat.",
+            &[
+                ("text", "string", "What to tell the person at that time, such as \"Call Sam\"."),
+                ("at", "string", "The date and time in local time, such as \"2027-01-02 09:30\"."),
+                ("level", "string", "Leave it out for a notice. Use urgent only when the person wants to hear it aloud."),
+            ],
+            &["text", "at"],
         ),
         tool("list_routines", "List your routines with their numbers.", &[], &[]),
         tool(
@@ -305,7 +316,11 @@ fn routine_card(routine: &Routine) -> String {
         _ => "Show a notice",
     };
     let page = if routine.url.is_empty() { String::new() } else { format!("\nPage: {}\nHow it tells you: {how}", routine.url) };
-    format!("{}\nWhen: {}{page}\n\n{}", routine.name, routine.schedule, routine.instruction)
+    format!("{}\nWhen: {}{page}\n\n{}", routine.name, when(routine), routine.instruction)
+}
+
+fn when(routine: &Routine) -> String {
+    if routine.at.is_empty() { routine.schedule.clone() } else { format!("Once, {}", routine.at) }
 }
 
 /// True for a tool that only the gateway has.
@@ -323,6 +338,9 @@ impl Crewdy {
     /// The tools of the agent that works on a turn.
     fn tools_of(&self, job: &Job) -> Result<Vec<Value>> {
         let mut tools = tools();
+        if job.lane == Lane::Side {
+            tools.retain(|tool| side::has_tool(tool["name"].as_str().unwrap_or_default()));
+        }
         if self.group_of(job)?.is_none() {
             tools.retain(|tool| !GROUP_TOOLS.contains(&tool["name"].as_str().unwrap_or_default()));
         }
@@ -383,6 +401,9 @@ impl Crewdy {
     }
 
     fn run_tool(&'static self, job: &Job, name: &str, input: &Value) -> Result<String> {
+        if job.lane == Lane::Side && !side::has_tool(name) && !apps::is_app_tool(name) {
+            return Err("This tool works only in the main chat, and this is a side chat".into());
+        }
         match name {
             "remember" => {
                 self.only_for_person(job)?;
@@ -428,10 +449,26 @@ impl Crewdy {
                     name: text(input, "name").into(),
                     instruction: text(input, "instruction").into(),
                     schedule: text(input, "schedule").into(),
+                    at: text(input, "at").trim().into(),
+                    quiet: true,
                     on: true,
                     ..Routine::default()
                 };
                 self.add_routine(job, name, &routine)
+            }
+            // It runs no work, so it needs no yes. The chat shows it with Undo.
+            "create_reminder" => {
+                self.only_for_person(job)?;
+                let id = routines::save(&self.db, &Routine {
+                    bot: job.bot.clone(),
+                    instruction: text(input, "text").into(),
+                    at: text(input, "at").trim().into(),
+                    level: text(input, "level").into(),
+                    kind: routines::REMINDER.into(),
+                    on: true,
+                    ..Routine::default()
+                })?;
+                Ok(format!("Made reminder {id} for {}. It comes while this computer is awake and Crewdy is open, or right after.", text(input, "at").trim()))
             }
             "create_tracker" => {
                 self.only_for_person(job)?;
@@ -500,7 +537,10 @@ impl Crewdy {
             "list_routines" => {
                 let lines: Vec<String> = routines::list(&self.db, Some(&job.bot))?
                     .iter()
-                    .map(|r| format!("- {}: {} ({}, {})", r.id, r.name, r.schedule, if r.on { "on" } else { "paused" }))
+                    .map(|r| {
+                        let state = if r.on { "on" } else if routines::is_once(r) && r.last > 0 { "done" } else { "paused" };
+                        format!("- {}: {} ({}, {state})", r.id, r.name, when(r))
+                    })
                     .collect();
                 Ok(if lines.is_empty() { "You have no routines.".into() } else { lines.join("\n") })
             }
@@ -512,6 +552,7 @@ impl Crewdy {
                 }
                 routine.on = input["on"] == true;
                 if routine.on {
+                    routines::check(&self.db, &routine)?;
                     self.ask_first(job, name, &routine_card(&routine))?;
                 }
                 routines::save(&self.db, &routine)?;
@@ -538,13 +579,13 @@ impl Crewdy {
     /// A bot reads and changes its own pages, and those that another bot made in the same chat.
     fn page_for(&self, job: &Job, input: &Value) -> Result<Page> {
         let page = pages::get(&self.db, input["id"].as_i64().unwrap_or_default())?;
-        if page.bot == job.bot || page.chat == job.chat { Ok(page) } else { Err("You have no such page".into()) }
+        if page.bot == job.bot || side::is_in(&job.chat, &page.chat) { Ok(page) } else { Err("You have no such page".into()) }
     }
 
     /// Asks the person before a tool of Crewdy does something that stays.
     fn ask_first(&'static self, job: &Job, tool: &str, detail: &str) -> Result<()> {
         let ask = Ask { tool: tool.into(), input: detail.into(), own: true, ..Ask::default() };
-        self.ask_person_first(job, &ask, None, WAIT)
+        self.ask_person_first(job, &ask, None, WAIT).map(drop)
     }
 
     /// A routine or another bot must not make more routines, because the person did not ask for them.

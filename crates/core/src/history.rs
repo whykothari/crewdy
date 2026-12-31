@@ -1,7 +1,7 @@
 //! Every turn of every chat, with its tool calls, in crewdy.db. Text goes through `redact` before it is saved, so
 //! the file holds no known key or token.
 
-use crate::{Result, outside};
+use crate::{Result, outside, side};
 use crate::db::Db;
 use crate::redact::redact;
 use crate::state::now;
@@ -179,6 +179,19 @@ pub fn start_call(db: &Db, turn: i64, id: &str, name: &str, input: &str) -> Resu
     Ok(())
 }
 
+/// Saves the input that the person changed, in the place of the one that the agent gave to the call that runs.
+pub fn change_call(db: &Db, turn: i64, name: &str, input: &str) -> Result<()> {
+    db.conn().execute(
+        "UPDATE calls SET input = ?1 WHERE rowid = (SELECT max(rowid) FROM calls WHERE turn = ?2 AND name = ?3 AND status = 'running')",
+        params![redact(input), turn, name],
+    )?;
+    Ok(())
+}
+
+pub fn call_input(db: &Db, turn: i64, id: &str) -> Result<String> {
+    Ok(db.conn().query_row("SELECT input FROM calls WHERE turn = ? AND id = ?", params![turn, id], |row| row.get(0))?)
+}
+
 pub fn set_call_who(db: &Db, turn: i64, id: &str, who: &str) -> Result<()> {
     db.conn().execute("UPDATE calls SET who = ? WHERE turn = ? AND id = ?", params![who, turn, id])?;
     Ok(())
@@ -224,7 +237,9 @@ pub fn last_of_each(db: &Db) -> Result<HashMap<String, Vec<Exchange>>> {
         "SELECT {COLUMNS}, chat FROM turns WHERE id IN (SELECT max(id) FROM turns WHERE status NOT IN {SILENT} GROUP BY chat)"
     ))?;
     let rows = query.query_map([], |row| Ok((row.get(14)?, vec![exchange(row)?])))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let mut last: HashMap<String, Vec<Exchange>> = rows.collect::<rusqlite::Result<_>>()?;
+    last.retain(|chat, _| side::main_of(chat).is_none());
+    Ok(last)
 }
 
 /// The turns of a chat before `turn` that the session of `bot` does not know, with their calls, oldest first. `seen` is
@@ -285,11 +300,14 @@ pub fn interrupt_open(db: &Db) -> Result<usize> {
     )?)
 }
 
-/// Deletes one chat, and the agent sessions that know it.
+/// Deletes one chat with its side chats, and the agent sessions that know them.
 pub fn remove(db: &Db, chat: &str) -> Result<()> {
-    let conn = db.conn();
-    conn.execute("DELETE FROM turns WHERE chat = ?", [chat])?;
-    conn.execute("DELETE FROM sessions WHERE chat = ?", [chat])?;
+    let sides = side::list(db, chat)?.into_iter().map(|side| side.id);
+    for chat in std::iter::once(chat.to_string()).chain(sides) {
+        let conn = db.conn();
+        conn.execute("DELETE FROM turns WHERE chat = ?", [&chat])?;
+        conn.execute("DELETE FROM sessions WHERE chat = ?", [&chat])?;
+    }
     Ok(())
 }
 

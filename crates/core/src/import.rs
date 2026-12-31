@@ -204,6 +204,7 @@ fn off(routine: &ImportRoutine, bot: &str, source: &str) -> Routine {
         instruction: redact(&routine.instruction),
         schedule: routine.schedule.clone(),
         on: false,
+        quiet: true,
         ..Routine::default()
     }
 }

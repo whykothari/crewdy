@@ -2,13 +2,14 @@
 //! background turn in the bot's own chat, so the person can ask about it later.
 //!
 //! A brief is a routine that waits until the person is there. A tracker is a routine that reads a web page itself, and
-//! runs the bot only when the page changes.
+//! runs the bot only when the page changes. A reminder runs no agent: at its time Crewdy tells the person its text. A
+//! reminder, and a routine with a date, run one time and then turn themselves off.
 
 use crate::{Result, browser, fetch, tasks};
 use crate::api::Crewdy;
 use crate::db::Db;
-use crate::history;
-use crate::schedule::Schedule;
+use crate::history::{self, Ending};
+use crate::schedule::{self, Schedule};
 use crate::state::{State, now};
 use crate::state_path;
 use crate::turns::{Job, Lane, NOTHING, NOTIFY, block};
@@ -24,11 +25,16 @@ const LATE: &str = "Late, because this computer was asleep or Crewdy was closed"
 const RUNS: usize = 50;
 pub const NAME_LIMIT: usize = 60;
 pub const TEXT_LIMIT: usize = 5_000;
-const COLUMNS: &str = "id, bot, name, instruction, schedule, is_on, next, last, kind, url, level, problem, steps";
+const COLUMNS: &str = "id, bot, name, instruction, schedule, is_on, next, last, kind, url, level, problem, steps, at, quiet";
 pub const BRIEF: &str = "brief";
 pub const TRACKER: &str = "tracker";
-const KINDS: [&str; 3] = ["routine", BRIEF, TRACKER];
+pub const REMINDER: &str = "reminder";
+const KINDS: [&str; 4] = ["routine", BRIEF, TRACKER, REMINDER];
 pub const LEVELS: [&str; 3] = ["info", "notice", "urgent"];
+/// The text of a reminder is one or two lines, because Crewdy can say it aloud.
+const REMINDER_LIMIT: usize = 500;
+/// A bot makes reminders with no yes of the person, so it can have only this many open ones.
+const REMINDERS: usize = 50;
 /// A tracker reads its page at most this often.
 const PAGE_SECONDS: u64 = 5 * 60;
 /// The wait after a failed check. Each more failure doubles it, up to a day.
@@ -62,12 +68,14 @@ fn routine(row: &Row) -> rusqlite::Result<Routine> {
         level: row.get(10)?,
         problem: row.get(11)?,
         steps: row.get(12)?,
+        at: row.get(13)?,
+        quiet: row.get(14)?,
     })
 }
 
 /// Checks a routine, and gives the time of its next run.
 pub fn check(db: &Db, wanted: &Routine) -> Result<u64> {
-    let (name, instruction) = (wanted.name.trim(), wanted.instruction.trim());
+    let (name, instruction) = (name(wanted), wanted.instruction.trim());
     // The card for the person shows the name on a line of its own.
     if name.is_empty() || name.chars().count() > NAME_LIMIT || name.contains(char::is_control) {
         return Err(format!("Use 1 to {NAME_LIMIT} characters on one line for the name").into());
@@ -77,8 +85,12 @@ pub fn check(db: &Db, wanted: &Routine) -> Result<u64> {
         return Err("Crewdy has no such kind of routine or message".into());
     }
     // A brief needs no more words from the person.
-    if (instruction.is_empty() && kind != BRIEF) || instruction.chars().count() > TEXT_LIMIT {
-        return Err(format!("Use 1 to {TEXT_LIMIT} characters for the instruction").into());
+    let limit = if kind == REMINDER { REMINDER_LIMIT } else { TEXT_LIMIT };
+    if (instruction.is_empty() && kind != BRIEF) || instruction.chars().count() > limit {
+        return Err(format!("Use 1 to {limit} characters for the {}", if kind == REMINDER { "reminder" } else { "instruction" }).into());
+    }
+    if is_once(wanted) {
+        return check_once(db, wanted);
     }
     let schedule = Schedule::parse(&wanted.schedule)?;
     let next = schedule.next(db, now())?;
@@ -94,6 +106,46 @@ pub fn check(db: &Db, wanted: &Routine) -> Result<u64> {
     Ok(next)
 }
 
+/// Checks work that runs one time, and gives its time.
+fn check_once(db: &Db, wanted: &Routine) -> Result<u64> {
+    if [BRIEF, TRACKER].contains(&kind(wanted)) || !wanted.steps.trim().is_empty() {
+        return Err("Only a reminder and a plain routine can run one time".into());
+    }
+    if !wanted.schedule.trim().is_empty() {
+        return Err("Use a schedule or one date, and not both".into());
+    }
+    let time = schedule::date(db, &wanted.at)?;
+    // The person can still turn off or read work that ran.
+    if wanted.on && time <= now() {
+        return Err(format!("{} is over already. Choose a later time.", wanted.at.trim()).into());
+    }
+    if wanted.on && kind(wanted) == REMINDER {
+        let open: usize = db.conn().query_row(
+            "SELECT COUNT(*) FROM routines WHERE bot = ? AND kind = ? AND is_on AND id != ?",
+            params![wanted.bot, REMINDER, wanted.id],
+            |row| row.get(0),
+        )?;
+        if open >= REMINDERS {
+            return Err(format!("This bot has {REMINDERS} open reminders already").into());
+        }
+    }
+    Ok(time)
+}
+
+/// True for work that runs one time and then turns itself off.
+pub fn is_once(routine: &Routine) -> bool {
+    kind(routine) == REMINDER || !routine.at.trim().is_empty()
+}
+
+/// The name of a routine. A reminder is only its text, so the start of the text names it.
+fn name(routine: &Routine) -> String {
+    if kind(routine) != REMINDER {
+        return routine.name.trim().into();
+    }
+    let line = routine.instruction.split_whitespace().collect::<Vec<_>>().join(" ");
+    line.chars().take(NAME_LIMIT).collect()
+}
+
 fn kind(routine: &Routine) -> &str {
     if routine.kind.is_empty() { KINDS[0] } else { &routine.kind }
 }
@@ -105,22 +157,25 @@ fn level(routine: &Routine) -> &str {
 /// Saves a routine and works out its next run. An ID of 0 makes a new one. Returns the ID.
 pub fn save(db: &Db, wanted: &Routine) -> Result<i64> {
     let next = check(db, wanted)?;
-    let (name, instruction, kind, level) = (wanted.name.trim(), wanted.instruction.trim(), kind(wanted), level(wanted));
+    let (name, instruction, kind, level) = (name(wanted), wanted.instruction.trim(), kind(wanted), level(wanted));
     let url = if kind == TRACKER { wanted.url.trim() } else { "" };
     let steps = if kind == KINDS[0] { wanted.steps.trim() } else { "" };
+    let (at, quiet) = (wanted.at.trim(), wanted.quiet && kind == KINDS[0]);
     let conn = db.conn();
     if wanted.id == 0 {
         conn.execute(
-            "INSERT INTO routines (bot, name, instruction, schedule, is_on, next, last, kind, url, level, steps) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)",
-            params![wanted.bot, name, instruction, wanted.schedule.trim(), wanted.on, next, kind, url, level, steps],
+            "INSERT INTO routines (bot, name, instruction, schedule, is_on, next, last, kind, url, level, steps, at, quiet)
+             VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)",
+            params![wanted.bot, name, instruction, wanted.schedule.trim(), wanted.on, next, kind, url, level, steps, at, quiet],
         )?;
         return Ok(conn.last_insert_rowid());
     }
     let changed = conn.execute(
         // Another page or another question makes the last look at the page old.
         "UPDATE routines SET name = ?1, seen = CASE WHEN url = ?8 AND instruction = ?2 THEN seen ELSE '' END, instruction = ?2,
-         schedule = ?3, is_on = ?4, next = ?5, url = ?8, level = ?9, steps = ?11, fails = 0, problem = '' WHERE id = ?6 AND bot = ?7 AND kind = ?10",
-        params![name, instruction, wanted.schedule.trim(), wanted.on, next, wanted.id, wanted.bot, url, level, kind, steps],
+         schedule = ?3, is_on = ?4, next = ?5, url = ?8, level = ?9, steps = ?11, at = ?12, quiet = ?13, fails = 0,
+         problem = '' WHERE id = ?6 AND bot = ?7 AND kind = ?10",
+        params![name, instruction, wanted.schedule.trim(), wanted.on, next, wanted.id, wanted.bot, url, level, kind, steps, at, quiet],
     )?;
     if changed == 0 { Err("This bot has no such routine".into()) } else { Ok(wanted.id) }
 }
@@ -181,6 +236,12 @@ pub fn is_first(db: &Db, routine: &Routine, turn: i64) -> Result<bool> {
         |row| row.get(0),
     )?;
     Ok(!routine.steps.is_empty() && ended == 0)
+}
+
+/// Whether a run may end with no message when it has nothing to report. The person checks the first run of a taught
+/// routine, so that one always reports.
+pub fn may_be_quiet(db: &Db, routine: &Routine, turn: i64) -> Result<bool> {
+    Ok(routine.kind == TRACKER || (routine.quiet && !is_first(db, routine, turn)?))
 }
 
 /// Remembers that a turn is a run of a routine.
@@ -252,6 +313,14 @@ fn page_prompt(routine: &Routine, seen: &str, page: &str, last: &str) -> String 
     parts.join("\n\n")
 }
 
+/// What a bot reads before the instruction of a routine that may stay quiet.
+fn quiet_prompt() -> String {
+    format!(
+        "This is a run of your routine, and the person did not write to you now. When the run finds nothing that they need to know or \
+         do, answer with only {NOTHING} and no other word. Then they get no message.\n\n"
+    )
+}
+
 /// The part of a brief that Crewdy reads aloud: its first paragraph.
 pub fn spoken_part(answer: &str) -> &str {
     let first = answer.trim().split("\n\n").next().unwrap_or_default();
@@ -274,11 +343,19 @@ fn take_due(db: &Db, time: u64, away: impl Fn() -> bool) -> Result<Vec<(Routine,
     }
     let mut ready = Vec::new();
     for routine in due {
+        let late = routine.next + LATE_SECONDS < time && [KINDS[0], REMINDER].contains(&routine.kind.as_str());
+        if is_once(&routine) {
+            // The person can start it by hand just before its time. It has only this one time, so it waits for that run.
+            if !is_running(db, routine.id)? {
+                db.conn().execute("UPDATE routines SET is_on = 0, last = ? WHERE id = ?", params![time, routine.id])?;
+                ready.push((routine, late));
+            }
+            continue;
+        }
         let next = Schedule::parse(&routine.schedule)?.next(db, time)?;
         db.conn().execute("UPDATE routines SET next = ? WHERE id = ?", params![next, routine.id])?;
         if !is_running(db, routine.id)? {
             db.conn().execute("UPDATE routines SET last = ? WHERE id = ?", params![time, routine.id])?;
-            let late = routine.next + LATE_SECONDS < time && routine.kind == KINDS[0];
             ready.push((routine, late));
         }
     }
@@ -308,12 +385,31 @@ impl Crewdy {
                 let prompt = format!("{before}{BRIEF_PROMPT}\n\n{}{}", block("open_tasks", &work), routine.instruction);
                 self.queue_run(routine, &routine.name, prompt, note, old)
             }
-            _ if !routine.steps.is_empty() => {
-                let steps = browser::steps_prompt(&routine.steps, is_first(&self.db, routine, 0)?);
-                self.queue_run(routine, &routine.instruction, format!("{before}{steps}{}", routine.instruction), note, old)
+            REMINDER => self.remind(routine, note),
+            _ => {
+                let steps = if routine.steps.is_empty() { String::new() } else { browser::steps_prompt(&routine.steps, is_first(&self.db, routine, 0)?) };
+                let quiet = if may_be_quiet(&self.db, routine, 0)? { quiet_prompt() } else { String::new() };
+                self.queue_run(routine, &routine.instruction, format!("{before}{steps}{quiet}{}", routine.instruction), note, old)
             }
-            _ => self.queue_run(routine, &routine.instruction, format!("{before}{}", routine.instruction), note, old),
         }
+    }
+
+    /// Tells the person the text of a reminder, as a message of its bot.
+    fn remind(&'static self, routine: &Routine, note: &str) -> Result<()> {
+        let state = State::load(&state_path())?;
+        let bot = state.bot(&routine.bot).ok_or("This bot is not in your crew")?;
+        let late = if note == LATE { format!("\n\nThis reminder was for {}.", routine.at.replace(' ', " at ")) } else { String::new() };
+        let text = format!("{}{late}", routine.instruction);
+        let turn = history::add(&self.db, &routine.bot, &routine.bot, &format!("routine:{}", routine.id), "", "queued")?;
+        add_run(&self.db, routine.id, turn, note)?;
+        history::finish(&self.db, turn, &Ending { answer: &text, status: "done", ..Ending::default() })?;
+        self.tell(&routine.bot, bot, &text, &routine.level);
+        // The person chose this time, so quiet hours take only the sound away.
+        if routine.level == "notice" && self.is_quiet() {
+            self.notify(&routine.bot, &bot.name, &text, "notice");
+        }
+        self.changed();
+        Ok(())
     }
 
     fn queue_run(&'static self, routine: &Routine, shown: &str, prompt: String, note: &str, old: Option<i64>) -> Result<()> {
@@ -435,6 +531,80 @@ mod tests {
         let brief = save(&db, &Routine { kind: BRIEF.into(), steps: "x".into(), ..daily("b1") }).unwrap();
         assert_eq!(get(&db, brief).unwrap().steps, "");
         assert!(save(&db, &Routine { steps: "x".repeat(TEXT_LIMIT + 1), ..daily("b1") }).is_err());
+    }
+
+    /// A local time that many seconds from now, as a reminder has it.
+    fn local(db: &Db, ahead: i64) -> String {
+        db.conn().query_row("SELECT strftime('%Y-%m-%d %H:%M', 'now', 'localtime', ? || ' seconds')", [ahead], |row| row.get(0)).unwrap()
+    }
+
+    #[test]
+    fn a_reminder_runs_once_and_turns_itself_off() {
+        let db = Db::in_memory();
+        let reminder = |at: String| Routine { bot: "b1".into(), kind: REMINDER.into(), instruction: "Call  Sam\nabout Friday".into(), at, on: true, ..Routine::default() };
+        let id = save(&db, &reminder(local(&db, 3_600))).unwrap();
+        let saved = get(&db, id).unwrap();
+        assert_eq!((saved.name.as_str(), saved.level.as_str(), saved.next > now()), ("Call Sam about Friday", "notice", true));
+        assert!(take_due(&db, saved.next - 1, || true).unwrap().is_empty());
+        let due = take_due(&db, saved.next, || true).unwrap();
+        assert_eq!((due.len(), due[0].1), (1, false));
+        assert!(!get(&db, id).unwrap().on && take_due(&db, saved.next + 60, || true).unwrap().is_empty());
+        // After a long sleep it comes at once, and says that it is late.
+        save(&db, &Routine { id, ..reminder(local(&db, 7_200)) }).unwrap();
+        assert!(take_due(&db, now() + 90_000, || true).unwrap()[0].1);
+        for (at, why) in [(local(&db, -120), "over already"), ("tomorrow".into(), "not a date")] {
+            assert!(save(&db, &reminder(at)).unwrap_err().to_string().contains(why));
+        }
+        // The person can still keep an old one that is off.
+        save(&db, &Routine { id, on: false, ..reminder(local(&db, -120)) }).unwrap();
+        assert!(save(&db, &Routine { instruction: "x".repeat(REMINDER_LIMIT + 1), ..reminder(local(&db, 3_600)) }).is_err());
+    }
+
+    #[test]
+    fn a_bot_has_only_so_many_open_reminders() {
+        let db = Db::in_memory();
+        let reminder = Routine { bot: "b1".into(), kind: REMINDER.into(), instruction: "x".into(), at: local(&db, 3_600), on: true, ..Routine::default() };
+        let ids: Vec<i64> = (0..REMINDERS).map(|_| save(&db, &reminder).unwrap()).collect();
+        assert!(save(&db, &reminder).is_err());
+        save(&db, &Routine { id: ids[0], ..reminder.clone() }).unwrap();
+        save(&db, &Routine { bot: "b2".into(), ..reminder.clone() }).unwrap();
+        save(&db, &Routine { id: ids[0], on: false, ..reminder.clone() }).unwrap();
+        save(&db, &reminder).unwrap();
+    }
+
+    #[test]
+    fn a_routine_with_a_date_runs_once_and_waits_for_a_run_by_hand() {
+        let db = Db::in_memory();
+        let once = Routine { schedule: String::new(), at: local(&db, 3_600), ..daily("b1") };
+        assert!(save(&db, &Routine { schedule: "0 8 * * *".into(), ..once.clone() }).is_err());
+        for kind in [BRIEF, TRACKER] {
+            assert!(save(&db, &Routine { kind: kind.into(), url: "https://example.com".into(), ..once.clone() }).is_err());
+        }
+        let id = save(&db, &once).unwrap();
+        let time = get(&db, id).unwrap().next;
+        let turn = history::add(&db, "b1", "b1", "routine:1", "x", "working").unwrap();
+        add_run(&db, id, turn, "").unwrap();
+        assert!(take_due(&db, time, || false).unwrap().is_empty() && get(&db, id).unwrap().on);
+        history::finish(&db, turn, &Ending { status: "done", ..Ending::default() }).unwrap();
+        assert_eq!(take_due(&db, time + 10, || false).unwrap().len(), 1);
+        assert!(!get(&db, id).unwrap().on);
+    }
+
+    #[test]
+    fn only_a_routine_with_the_switch_stays_quiet_and_never_at_the_first_taught_run() {
+        let db = Db::in_memory();
+        let quiet = |routine: Routine| {
+            let routine = get(&db, save(&db, &routine).unwrap()).unwrap();
+            let before = may_be_quiet(&db, &routine, 0).unwrap();
+            let turn = history::add(&db, "b1", "b1", "routine:1", "x", "done").unwrap();
+            add_run(&db, routine.id, turn, "").unwrap();
+            (before, may_be_quiet(&db, &routine, 0).unwrap())
+        };
+        assert_eq!(quiet(daily("b1")), (false, false));
+        assert_eq!(quiet(Routine { quiet: true, ..daily("b1") }), (true, true));
+        assert_eq!(quiet(Routine { quiet: true, steps: "Open https://a.example".into(), ..daily("b1") }), (false, true));
+        assert_eq!(quiet(Routine { quiet: true, kind: BRIEF.into(), ..daily("b1") }), (false, false));
+        assert_eq!(quiet(Routine { kind: TRACKER.into(), url: "https://example.com".into(), ..daily("b1") }), (true, true));
     }
 
     #[test]
