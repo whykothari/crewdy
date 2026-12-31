@@ -20,7 +20,7 @@ function fromPopup(value, change, extra = []) {
   return popup("Show from", [["", "All bots"], ...items, ...extra], value, change);
 }
 
-const isFrom = (id, { bot, chat }) => !id || bot === id || mainOf(chat) === id;
+const isFrom = (id, { bot, chat = bot }) => !id || bot === id || mainOf(chat) === id;
 // A page belongs to a bot and not to a chat. So a chat shows the pages of its bots.
 const isPageFrom = (id, page) => !id || (id === DELETED ? !page.bot : page.bot === id || Boolean(chatOf(id)?.bots.includes(page.bot)));
 const DELETED = "deleted";

@@ -22,7 +22,7 @@ Object.assign(commands, {
     if (empty) throw `${empty}: This cannot be empty`;
     if (/4111/.test(changes?.body) && !approval.warnings.length) {
       approval.warnings = ["Card number that ends in 1111"];
-      throw "Your text has a private detail. Look at the warning, then send it again.";
+      throw "Look at the new warning about your text, then send it again.";
     }
     return decideApproval({ id, decision });
   },

@@ -253,7 +253,7 @@ await test("the smallest window keeps the files inside the chat", at({ width: 82
   await work(page);
   await attach(page, await picture(page, "sofa.png"), await picture(page, "a-very-long-name-for-a-picture-of-a-sofa.png"), text("notes.md", "hi"));
   await loaded(page, ".attached-picture img", 2);
-  await inside(page, ".composer");
+  await inside(page, "#composer");
   assert.ok(await page.$eval(".messages", (node) => node.scrollWidth <= node.clientWidth), "the chat scrolls to the side");
   await shot(page, "files-small");
   await page.click('.made .thumb[title="hero.png"]');

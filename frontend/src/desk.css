@@ -10,3 +10,6 @@ body.quick .messages { padding: 4px 16px 14px; }
 body.quick .composer, body.quick .retry-bar, body.quick .needs-bar { width: calc(100% - 24px); }
 body.quick .composer { margin-bottom: 12px; }
 .open-in-crewdy { position: absolute; right: 10px; color: var(--muted); }
+/* A side chat covers the chat, because there is no room beside it. */
+body.quick.aside-open .columns { position: relative; }
+body.quick.aside-open .columns .details { display: block; position: absolute; inset: 0; z-index: 5; width: 100%; border: 0; background: var(--bg); }
