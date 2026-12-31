@@ -113,6 +113,10 @@ pub trait Harness: Sync {
     fn guard(&self) -> &'static str {
         "agent review"
     }
+    /// True when Crewdy sets the limits of the agent's sandbox, so it can close every place to write.
+    fn has_walls(&self) -> bool {
+        true
+    }
     /// Whether the agent is installed and signed in. It starts the agent's own status command, so it is slow.
     fn check(&self) -> HarnessInfo;
     /// The plan and its limits, as the provider reports them. None when the agent reports nothing.
@@ -187,7 +191,7 @@ const COMMAND_FIELDS: [&str; 3] = ["command", "CommandLine", "cmd"];
 const MAIN_FIELDS: [&str; 6] = ["url", "file_path", "path", "Path", "AbsolutePath", "query"];
 
 /// The input of a tool as a person reads it: the command, the file, or the address. Other input shows as JSON.
-fn detail(input: &Value) -> String {
+pub(crate) fn detail(input: &Value) -> String {
     let Some(fields) = input.as_object() else {
         return input.as_str().map_or_else(|| if input.is_null() { String::new() } else { input.to_string() }, Into::into);
     };

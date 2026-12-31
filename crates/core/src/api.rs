@@ -12,7 +12,7 @@ use crate::platform::{self, Sound};
 use crate::speech::{ANSWER_MATCH, Engine, Event, Listener, SENTENCE, VOICE_MATCH, VOICE_MODEL_SIZE, voice_model};
 use crate::state::{self, Bot, State};
 use crate::talk::{self, Conversation, Next, Talk, Talks};
-use crate::turns::{Lane, Queue};
+use crate::turns::{Lane, Queue, USER};
 use crate::gateway::Gateway;
 use crate::harness::Stop;
 use crate::memory::{self, New};
@@ -521,7 +521,9 @@ impl Crewdy {
             }
             // The whole texts of a message, with nothing hidden, when the person wants to change one.
             "approval_fields" => {
-                let (_, input) = self.approvals.draft(&arg::<String>(args, "id")?).ok_or("This action does not wait any more")?;
+                let (approval, input) = self.approvals.draft(&arg::<String>(args, "id")?).ok_or("This action does not wait any more")?;
+                let result = "showed the whole text of the message";
+                audit::write(&self.db, &audit::Event { bot: &approval.bot, tool: &approval.tool, kind: "decision", input: &approval.detail, result, who: "you" })?;
                 Ok(serde_json::to_value(drafts::fields(&input, true))?)
             }
             "list_rules" => Ok(serde_json::to_value(approvals::rules(&self.db, arg::<Option<String>>(args, "bot")?.as_deref())?)?),
@@ -1199,7 +1201,7 @@ impl Crewdy {
         self.show(WEEK, week_line(count));
         self.host.play(Sound::Sent);
         for (bot, prompt) in receivers {
-            self.queue_prompt(chat, &bot, text, prompt, Lane::Person, "user")?;
+            self.queue_prompt(chat, &bot, text, prompt, Lane::Person, USER)?;
         }
         Ok(())
     }

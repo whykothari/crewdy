@@ -143,7 +143,7 @@ impl Crewdy {
         match &changed {
             Some(input) => {
                 // The chat and the activity log show the message that went out, and not the first one of the bot.
-                history::change_call(&self.db, job.turn, &ask.tool, &input.to_string())?;
+                history::change_call(&self.db, job.turn, &ask.tool, ask.draft.as_ref().unwrap_or(&Value::Null), input)?;
                 self.decided(job, &Ask { input: detail(input), ..ask.clone() }, who, allowed)?;
             }
             None => self.decided(job, ask, who, allowed)?,

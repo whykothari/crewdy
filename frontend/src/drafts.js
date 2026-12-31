@@ -2,19 +2,30 @@
 // out, and "Send" sends exactly what the card shows. The shared helpers are in app.js, which loads last. So only the
 // functions here use app.js.
 
-// What the person typed on each card, by approval ID, so a redraw never takes it away. `whole` has the texts with nothing
-// hidden, after the person asked to see them.
+// What the person typed on each card, so a redraw never takes it away. A bot can ask again for the same message in the same
+// turn, such as after a pause, and then the new card has the text too. `whole` has the texts with nothing hidden, after the
+// person asked to see them.
 const cardDrafts = new Map();
+const cardName = ({ exchange, tool, detail }) => JSON.stringify([exchange, tool, detail]);
+
+// The turns that the page knows tell when a turn ended. A draft of another turn waits.
+function forgetOldCards() {
+  const ended = new Set([...Object.values(view.history).flat(), ...log.turns, ...aside.turns].filter((turn) => !isOpen(turn)).map((turn) => turn.id));
+  for (const [name, { exchange }] of cardDrafts) if (ended.has(exchange)) cardDrafts.delete(name);
+}
 
 function cardDraft(approval) {
-  for (const id of cardDrafts.keys()) if (!view.approvals.some((item) => item.id === id)) cardDrafts.delete(id);
-  if (!cardDrafts.has(approval.id)) cardDrafts.set(approval.id, { typed: {}, whole: null, error: "" });
-  return cardDrafts.get(approval.id);
+  forgetOldCards();
+  const name = cardName(approval);
+  if (!cardDrafts.has(name)) cardDrafts.set(name, { exchange: approval.exchange, typed: {}, whole: null, error: "" });
+  return cardDrafts.get(name);
 }
+
+const forgetCard = (approval) => cardDrafts.delete(cardName(approval));
 
 // What a card shows besides its approval. The chat draws the card again when this changes.
 function approvalKey(approval) {
-  const draft = cardDrafts.get(approval.id);
+  const draft = cardDrafts.get(cardName(approval));
   return JSON.stringify([approval.id, approval.warnings, draft?.error, Boolean(draft?.whole)]);
 }
 

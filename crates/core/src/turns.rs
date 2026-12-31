@@ -35,6 +35,8 @@ const CHOICE_END: &str = "]]";
 const CHOICES: usize = 6;
 /// The origin of the turn where a new bot speaks first.
 const INTERVIEW: &str = "interview";
+/// The origin of a prompt that the person wrote.
+pub const USER: &str = "user";
 const INTERVIEW_PROMPT: &str = "\
 This is your first talk with the person, and they did not write this message. You speak first. Greet them in one line \
 with your name and your role. Then ask three short questions, in one message, about them and what they want from you. \
@@ -470,12 +472,12 @@ impl Listen for Live<'_> {
         if ask.own {
             return self.decided(&ask, "Crewdy", true);
         }
-        // The same bot can work in the same folder now, so a side chat changes no file.
-        if self.job.lane == Lane::Side && ask.tool == approvals::EDIT {
+        let folder = bot_dir(&self.job.bot).join(FILES);
+        // The same bot can work in the same folder now, so an agent only reads in a side chat, and no yes changes that.
+        if self.job.lane == Lane::Side && !side::only_reads(&ask, &folder, self.harness.has_walls()) {
             return self.decided(&ask, "Crewdy", false);
         }
-        let folder = bot_dir(&self.job.bot).join(FILES);
-        match approvals::judge(&self.crewdy.db, &self.job.bot, &ask, &data_dir(), &folder, &Walls::new(&sandbox::of(self.bot))) {
+        match approvals::judge(&self.crewdy.db, &self.job.bot, &ask, &data_dir(), &folder, &walls_of(self.job, self.bot)) {
             Ok(Verdict::Allow) => self.decided(&ask, "rule", true),
             Ok(Verdict::Pass) => Decision::Pass,
             Ok(Verdict::Refuse) => self.decided(&ask, "rule", false),
@@ -484,6 +486,12 @@ impl Listen for Live<'_> {
             Err(_) => self.ask_person(&ask, None),
         }
     }
+}
+
+/// What the commands of a turn can reach. Those of a side chat can write nowhere.
+fn walls_of(job: &Job, bot: &Bot) -> Walls {
+    let walls = Walls::new(&sandbox::of(bot));
+    if job.lane == Lane::Side { walls.read_only() } else { walls }
 }
 
 fn work_folder(bot: &str) -> Result<PathBuf> {
@@ -608,7 +616,7 @@ impl Crewdy {
     fn run_agent(&self, live: &Live, gateway: Option<&Access>) -> std::result::Result<(), Halt> {
         let (job, bot, harness) = (live.job, live.bot, live.harness);
         let folder = work_folder(&bot.id)?;
-        let walls = Walls::new(&sandbox::of(bot));
+        let walls = walls_of(job, bot);
         let today: String =
             self.db.conn().query_row("SELECT strftime('%Y-%m-%d', 'now', 'localtime')", [], |row| row.get(0))?;
         let instructions = format!("{}\n\nToday is {today}.", live.profile);
@@ -866,7 +874,7 @@ impl Crewdy {
         self.show(PROMPT, format!("{}: {}", self.name_of(&old.bot), cut(&old.prompt, 200)));
         let before = done_before(&old);
         if let Some(routine) = routines::of_turn(&self.db, turn)? {
-            return self.start_routine(&routine, "Tried again", &before, Some(turn));
+            return self.start_routine(&routine, "Tried again", &before, Some(turn), false);
         }
         // The words of a bot or of an outside agent do not become the person's words when the person tries again.
         let (lane, text) = if side::main_of(&chat).is_some() {
@@ -879,6 +887,7 @@ impl Crewdy {
         // The new turn keeps the ID of its outside agent, so this agent can still ask for the answer.
         let new = history::add(&self.db, &chat, &old.bot, &history::origin(&self.db, turn)?, &old.prompt, "queued")?;
         tasks::move_turn(&self.db, turn, new)?;
+        routines::move_turn(&self.db, turn, new)?;
         self.queue_job(Job::new(new, &chat, &old.bot, before + &text, lane));
         Ok(())
     }

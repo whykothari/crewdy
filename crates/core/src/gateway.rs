@@ -203,7 +203,6 @@ fn tools() -> Vec<Value> {
             &[
                 ("text", "string", "What to tell the person at that time, such as \"Call Sam\"."),
                 ("at", "string", "The date and time in local time, such as \"2027-01-02 09:30\"."),
-                ("level", "string", "Leave it out for a notice. Use urgent only when the person wants to hear it aloud."),
             ],
             &["text", "at"],
         ),
@@ -450,7 +449,8 @@ impl Crewdy {
                     instruction: text(input, "instruction").into(),
                     schedule: text(input, "schedule").into(),
                     at: text(input, "at").trim().into(),
-                    quiet: true,
+                    // The person waits for the result of work that runs one time.
+                    quiet: text(input, "at").trim().is_empty(),
                     on: true,
                     ..Routine::default()
                 };
@@ -459,16 +459,13 @@ impl Crewdy {
             // It runs no work, so it needs no yes. The chat shows it with Undo.
             "create_reminder" => {
                 self.only_for_person(job)?;
-                let id = routines::save(&self.db, &Routine {
-                    bot: job.bot.clone(),
-                    instruction: text(input, "text").into(),
-                    at: text(input, "at").trim().into(),
-                    level: text(input, "level").into(),
-                    kind: routines::REMINDER.into(),
-                    on: true,
-                    ..Routine::default()
-                })?;
-                Ok(format!("Made reminder {id} for {}. It comes while this computer is awake and Crewdy is open, or right after.", text(input, "at").trim()))
+                let at = text(input, "at").trim();
+                let (id, is_new) = routines::remind(&self.db, &job.bot, job.turn, text(input, "text"), at)?;
+                Ok(if is_new {
+                    format!("Made reminder {id} for {at}. It comes while this computer is awake and Crewdy is open, or right after.")
+                } else {
+                    format!("Made reminder {id} for {at} before, so there is no second one.")
+                })
             }
             "create_tracker" => {
                 self.only_for_person(job)?;
@@ -538,7 +535,13 @@ impl Crewdy {
                 let lines: Vec<String> = routines::list(&self.db, Some(&job.bot))?
                     .iter()
                     .map(|r| {
-                        let state = if r.on { "on" } else if routines::is_once(r) && r.last > 0 { "done" } else { "paused" };
+                        let state = match r.status.as_str() {
+                            _ if r.on => "on",
+                            _ if !routines::is_once(r) || r.last == 0 => "paused",
+                            "failed" | "interrupted" => "did not finish",
+                            "" | "done" | "quiet" => "done",
+                            _ => "running",
+                        };
                         format!("- {}: {} ({}, {state})", r.id, r.name, when(r))
                     })
                     .collect();

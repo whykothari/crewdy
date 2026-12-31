@@ -5,10 +5,12 @@
 //! needs no table: its turns say when it started, and its first question is its title.
 
 use crate::Result;
+use crate::approvals::{Ask, SHELL};
 use crate::db::Db;
-use crate::history;
+use crate::{history, shell};
 use crewdy_protocol::{Exchange, SideChat};
 use rusqlite::params;
+use std::path::Path;
 
 const MARK: &str = "~side~";
 /// Who asked in a side chat. The memories come only from the origin "user", so nothing here goes in them.
@@ -16,10 +18,13 @@ pub const ORIGIN: &str = "side";
 const TITLE_LIMIT: usize = 80;
 /// The tools of Crewdy that a bot has in a side chat, besides those of its apps. None of them changes something.
 const TOOLS: [&str; 3] = ["recall", "read_page", "list_pages"];
+/// The tools of the agents themselves that change nothing. Each other one is refused here, also one that Crewdy does not know.
+const OWN_TOOLS: [&str; 7] = ["Read", "Glob", "Grep", "Search", "WebFetch", "WebSearch", "Web search"];
 pub const ABOUT: &str = "\
 You are in a side chat. The person asks a short question beside the main chat, and you can be at work there at the same \
-time in the same folder. Answer the question, and do not go on with the work of the main chat. Change no files here, and \
-start no work that takes long. When the person wants a change, tell them to ask for it in the main chat.";
+time in the same folder. Answer the question, and do not go on with the work of the main chat. You can only read files here: \
+Crewdy refuses each edit, and each command that does more than read in your folder. Start no work that takes long. When the \
+person wants a change, tell them to ask for it in the main chat.";
 
 /// A new side chat of a chat.
 pub fn new_id(chat: &str) -> Result<String> {
@@ -40,14 +45,27 @@ pub fn has_tool(name: &str) -> bool {
     TOOLS.contains(&name)
 }
 
+/// True for an action of an agent that only reads. An agent with no `walls` runs no command at all, because its sandbox lets
+/// a command write in the bot's folder.
+pub fn only_reads(ask: &Ask, folder: &Path, walls: bool) -> bool {
+    if ask.tool == SHELL { walls && shell::only_reads(&ask.input, folder) } else { OWN_TOOLS.contains(&ask.tool.as_str()) }
+}
+
+/// The first ID that a side chat of `main` can have, and the first one after all of them. A range uses the index of the turns.
+fn range(main: &str) -> [String; 2] {
+    let first = format!("{main}{MARK}");
+    let end = format!("{}\u{7f}", first.trim_end_matches('~'));
+    [first, end]
+}
+
 /// The side chats of a chat, the newest first.
 pub fn list(db: &Db, main: &str) -> Result<Vec<SideChat>> {
     let conn = db.conn();
     let mut query = conn.prepare(
         "SELECT chat, prompt, time, (SELECT count(*) FROM turns AS all_of WHERE all_of.chat = turns.chat) FROM turns
-         WHERE id IN (SELECT min(id) FROM turns WHERE substr(chat, 1, length(?1)) = ?1 GROUP BY chat) ORDER BY id DESC",
+         WHERE id IN (SELECT min(id) FROM turns WHERE chat >= ?1 AND chat < ?2 GROUP BY chat) ORDER BY id DESC",
     )?;
-    let rows = query.query_map([format!("{main}{MARK}")], |row| {
+    let rows = query.query_map(range(main), |row| {
         let title: String = row.get(1)?;
         let title = title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(TITLE_LIMIT).collect();
         Ok(SideChat { id: row.get(0)?, title, time: row.get(2)?, turns: row.get(3)? })
@@ -71,6 +89,7 @@ pub fn news(db: &Db, main: &str, seen: i64, turn: i64) -> Result<Vec<Exchange>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::approvals::EDIT;
     use crate::history::Ending;
 
     #[test]
@@ -80,6 +99,30 @@ mod tests {
         assert!(is_in(&id, "bot-1") && is_in("bot-1", "bot-1") && !is_in(&id, "bot-") && !is_in("bot-1", &id));
         assert_ne!(id, new_id("bot-1").unwrap());
         assert!(has_tool("recall") && !["create_routine", "create_task", "notify_user", "browser_open", "remember", "ask_bot"].into_iter().any(has_tool));
+    }
+
+    #[test]
+    fn a_side_chat_runs_only_what_reads() {
+        let folder = std::env::temp_dir();
+        let ask = |tool: &str, input: &str| Ask { tool: tool.into(), input: input.into(), ..Ask::default() };
+        for ask in [ask(SHELL, "cat a.md | head -5"), ask("Read", "a.md"), ask("WebSearch", "visa")] {
+            assert!(only_reads(&ask, &folder, true), "{ask:?}");
+        }
+        for ask in [ask(SHELL, "touch x"), ask(SHELL, "cat a > b"), ask(SHELL, "python3 a.py"), ask(EDIT, "a.md"), ask("NotebookEdit", "a")] {
+            assert!(!only_reads(&ask, &folder, true), "{ask:?}");
+        }
+        assert!(!only_reads(&ask(SHELL, "ls"), &folder, false) && only_reads(&ask("Read", "a.md"), &folder, false));
+    }
+
+    #[test]
+    fn the_list_finds_its_side_chats_with_the_index() {
+        let db = Db::in_memory();
+        let conn = db.conn();
+        let mut query = conn.prepare("EXPLAIN QUERY PLAN SELECT min(id) FROM turns WHERE chat >= ?1 AND chat < ?2 GROUP BY chat").unwrap();
+        let plan: Vec<String> = query.query_map(range("b1"), |row| row.get(3)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        assert!(plan[0].contains("turns_by_chat (chat>? AND chat<?)"), "{plan:?}");
+        let [first, end] = range("b1");
+        assert!(new_id("b1").unwrap() > first && new_id("b1").unwrap() < end && *"b1" < *first && new_id("b10").unwrap() < first);
     }
 
     #[test]

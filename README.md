@@ -177,11 +177,11 @@ After a bot speaks, a soft tone says that it listens. Answer it with no name. Sa
 
 ### Ask on the side
 
-Type `/btw` and a question, or open the chat menu and choose Ask on the Side. The bot knows the main chat so far, and answers also while it works. Nothing of a side chat goes in the main chat or in the memories. Send to the main chat puts an answer in your text box. Old Side Chats in the same menu has the ones from before.
+Type `/btw` and a question, or open the chat menu and choose Ask on the Side. The bot knows the main chat so far, and answers also while it works. It can read your files there, but it changes none. Nothing of a side chat goes in the main chat or in the memories. Send to the main chat puts an answer in your text box. Old Side Chats in the same menu has the ones from before.
 
 ### Get a reminder
 
-Ask a bot: "Remind me at 5 to call Sam". You can also make one in Routines. If your computer is asleep at that time, the reminder comes right after it wakes. A routine can also run once, at a date that you choose. A new routine stays quiet when it finds nothing to report, and you can turn that off in its sheet.
+Ask a bot: "Remind me at 5 to call Sam". You can also make one in Routines. If your computer is asleep at that time, the reminder comes right after it wakes. A routine can also run once, at a date that you choose. A new routine with a schedule stays quiet when it finds nothing to report, and you can turn that off in its sheet.
 
 ### Put bots in a group
 

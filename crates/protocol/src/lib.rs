@@ -641,6 +641,8 @@ pub struct Routine {
     pub level: String,
     /// Why the last check of the page failed, or empty.
     pub problem: String,
+    /// How the last run ended, as in `Run::status`, or empty.
+    pub status: String,
     pub next: u64,
     /// The time of the last run, or 0.
     pub last: u64,

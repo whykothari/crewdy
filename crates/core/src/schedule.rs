@@ -109,8 +109,19 @@ impl Schedule {
 
 /// The Unix time of one local date and time, such as "2027-01-02 09:30".
 pub fn date(db: &Db, local: &str) -> Result<u64> {
-    let found: Option<u64> = db.conn().query_row(SECONDS, [local.trim()], |row| row.get(0)).optional()?;
-    Ok(found.ok_or_else(|| format!("\"{local}\" is not a date and a time. Use a form like 2027-01-02 09:30."))?)
+    let local = local.trim();
+    let conn = db.conn();
+    if let Some(time) = conn.query_row(SECONDS, [local], |row| row.get(0)).optional()? {
+        return Ok(time);
+    }
+    // The calendar has this time, but the clocks of this place do not.
+    let skipped = conn.query_row("SELECT strftime('%Y-%m-%d %H:%M', ?1) IS ?1", [local], |row| row.get(0))?;
+    Err(if skipped {
+        format!("{local} does not come, because the clocks go forward then. Choose an earlier or a later time.")
+    } else {
+        format!("\"{local}\" is not a date and a time. Use a form like 2027-01-02 09:30.")
+    }
+    .into())
 }
 
 /// The local time now, with the day of the week, such as "wed 2026-12-30 14:32".

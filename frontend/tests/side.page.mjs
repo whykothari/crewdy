@@ -41,7 +41,7 @@ await test("the person makes a reminder in the routine sheet, and an old one goe
   assert.match(await page.textContent(".item"), /Reminder · Show a notice.*Jan 2, 2031/);
   assert.equal(await page.locator(".item >> text=Run now").count(), 0, "a reminder starts no bot");
   await page.evaluate(() => {
-    __TAURI__.core.invoke("save_routine", { routine: { id: 0, bot: "NOVA", name: "Water the plants", instruction: "Water the plants", schedule: "", at: "2026-01-02 09:30", on: false, kind: "reminder", level: "info" } }).then(() => mockEmit("changed"));
+    __TAURI__.core.invoke("save_routine", { routine: { id: 0, bot: "NOVA", name: "Water the plants", instruction: "Water the plants", schedule: "", at: "2026-01-02 09:30", on: false, kind: "reminder", level: "info", last: 1767346200, status: "done" } }).then(() => mockEmit("changed"));
   });
   await page.click('[data-group="routines-done"] summary');
   const over = page.locator('[data-group="routines-done"] .item');
@@ -53,6 +53,26 @@ await test("the person makes a reminder in the routine sheet, and an old one goe
   await page.click("#routine >> text=Save");
   await page.waitForFunction(() => !document.querySelector('[data-group="routines-done"]'));
   assert.equal((await invoked(page, "save_routine")).at(-1).routine.on, true);
+});
+
+await test("work with one date that did not end well is not under Done", async (page) => {
+  await page.evaluate(async () => {
+    const once = (name, change) => __TAURI__.core.invoke("save_routine", { routine: { id: 0, bot: "NOVA", name, instruction: "Go", schedule: "", at: "2026-01-02 09:30", on: false, kind: "routine", last: 1767346200, ...change } });
+    await once("Good", { status: "done" });
+    await once("Nothing new", { status: "quiet" });
+    await once("Broken", { status: "failed" });
+    await once("Cut off", { status: "interrupted" });
+    await once("At work", { status: "working" });
+    await once("Switched off", { status: "", last: 0 });
+  });
+  await tab(page, "Routines");
+  await page.waitForSelector('[data-group="routines-done"]');
+  const card = (name) => page.locator(".item", { hasText: name });
+  for (const name of ["Broken", "Cut off"]) assert.equal(await card(name).locator(".problem").textContent(), "Did not finish");
+  assert.match(await card("At work").textContent(), /Working/);
+  assert.match(await card("Switched off").textContent(), /Did not run/);
+  assert.deepEqual(await page.locator('[data-group="routines-done"] .item-name').allTextContents(), ["Good", "Nothing new"]);
+  await shot(page, "routines-unfinished");
 });
 
 await test("a routine runs once at a date, and has the switch for a quiet run", async (page) => {
@@ -144,6 +164,23 @@ await test("a hidden detail opens on a click, a new one needs a second click, an
   await card.waitFor({ state: "detached" });
 });
 
+await test("typed text stays when the bot asks again in the same turn, and goes with the turn", async (page) => {
+  await mail(page);
+  const card = page.locator(".approval");
+  await card.getByLabel("Body").fill("Can we meet on Monday?");
+  const again = () => page.evaluate((input) => {
+    mockState().approvals.length = 0;
+    mockEmit("changed");
+    return new Promise((resolve) => setTimeout(resolve, 100)).then(() => mockDraft("NOVA", input));
+  }, DRAFT);
+  await again();
+  await page.waitForFunction(() => document.querySelector(".approval textarea")?.value === "Can we meet on Monday?");
+  await page.evaluate(() => { mockState().approvals.length = 0; mockReply("NOVA", "I sent nothing."); });
+  await card.waitFor({ state: "detached" });
+  await mail(page);
+  assert.equal(await card.getByLabel("Body").inputValue(), DRAFT.body);
+});
+
 await test("Tasks has the same message card", async (page) => {
   await mail(page);
   await page.click("#open-tasks");
@@ -188,6 +225,16 @@ await test("/btw opens a side chat that answers beside the main chat", async (pa
   await page.click("#aside-close");
   assert.equal(await page.isVisible("#aside"), false);
   assert.equal(await page.isVisible("#profile"), true);
+});
+
+await test("a skill of the person with the name btw goes first", async (page) => {
+  await page.evaluate(() => __TAURI__.core.invoke("save_skill", { skill: { name: "btw", description: "My own notes", text: "Write it down", bots: [], on: true } }));
+  await ask(page, "/btw Buy milk");
+  await page.waitForSelector("#messages .bubble.you >> text=/btw Buy milk");
+  assert.deepEqual(await invoked(page, "ask_side"), []);
+  await page.fill("#prompt", "/bt");
+  await page.waitForSelector("#suggest >> text=My own notes");
+  assert.equal(await page.locator("#suggest >> text=Ask on the side").count(), 0);
 });
 
 await test("old side chats open and go away from the chat menu", async (page) => {

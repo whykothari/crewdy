@@ -36,10 +36,10 @@ export const mod = mac ? "Meta" : "Control";
 await probe.close();
 const results = [];
 
-// Starts a server and waits for the line with the page address.
-export function serve() {
+// Starts a server and waits for the line with the page address. `more` has environment variables, such as the time zone.
+export function serve(more = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(binary, ["serve", "--test"], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(binary, ["serve", "--test"], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...more } });
     const log = [];
     let out = "";
     // A line can come in more than one piece.
@@ -67,8 +67,8 @@ async function remove(folder) {
   }
 }
 
-export async function test(name, body) {
-  const server = await serve();
+export async function test(name, body, more) {
+  const server = await serve(more);
   const context = await browser.newContext({ viewport: { width: 1180, height: 720 } });
   const page = await context.newPage();
   const errors = [];

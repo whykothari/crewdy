@@ -483,7 +483,7 @@ setInterval(() => {
 
 const CALL_STATUS = { running: "Running", done: "Done", failed: "Failed", refused: "Refused" };
 const ALLOWED_BY = { you: "Allowed by you", rule: "Allowed by a rule", sandbox: "Ran in the sandbox", "agent review": "Checked by the agent", Crewdy: "Changes only what Crewdy keeps, so it needs no approval" };
-const REFUSED_BY = { you: "Refused by you", rule: "Refused by a rule", "no answer": "Refused, because no answer came in time" };
+const REFUSED_BY = { you: "Refused by you", rule: "Refused by a rule", "no answer": "Refused, because no answer came in time", Crewdy: "Refused, because a side chat only reads" };
 // A turn with more tools than this shows the last ones, and a button for the rest.
 const CALLS_SHOWN = 5;
 const openCalls = new Set();
@@ -607,6 +607,7 @@ async function decide(approval, decision, card, after) {
   for (const button of card.querySelectorAll("button")) button.disabled = true;
   try {
     await invoke("decide_approval", { id: approval.id, decision, ...(approval.fields.length && decision === "once" ? { changes: changesOf(approval) } : {}) });
+    forgetCard(approval);
     if (decision === "always") forgetRules();
   } catch (error) {
     if (approval.fields.length) cardDraft(approval).error = String(error);
@@ -1281,7 +1282,8 @@ async function sendTyped() {
   renderAttachments();
   fitPrompt();
   drawSuggestions();
-  const question = btwOf(text);
+  if (btwOf(text) !== null && !lists.has(listName("list_skills", ""))) await loadList("list_skills", "", {});
+  const question = hasBtwSkill(assistant) ? null : btwOf(text);
   if (!(await (question === null ? send(assistant, text) : askBtw(assistant.id, question)))) {
     box.value = typed;
     attached.files = files;
@@ -1300,6 +1302,9 @@ function skillsFor(assistant) {
   return (listOf("list_skills", "") ?? []).filter((skill) => skill.on && (!skill.bots.length || skill.bots.includes(bot)));
 }
 
+// A skill of the person with this name goes first.
+const hasBtwSkill = (assistant) => skillsFor(assistant).some((skill) => skill.name === BTW.name);
+
 function suggestions(assistant) {
   const box = promptBox();
   if (box.selectionStart !== box.selectionEnd) return [];
@@ -1310,7 +1315,7 @@ function suggestions(assistant) {
     const fill = (name) => () => replaceTyped(before.length, `/${name} `);
     const found = skillsFor(assistant).filter((skill) => skill.name.startsWith(slash.toLowerCase()));
     const lead = () => element("span", { className: "lead" }, "/");
-    const own = BTW.name.startsWith(slash.toLowerCase()) ? [{ lead: lead(), ...BTW, run: fill(BTW.name) }] : [];
+    const own = BTW.name.startsWith(slash.toLowerCase()) && !hasBtwSkill(assistant) ? [{ lead: lead(), ...BTW, run: fill(BTW.name) }] : [];
     if (found.length || slash || !listOf("list_skills", "")) return [...found.map((skill) => ({ lead: lead(), name: skill.name, hint: skill.description, run: fill(skill.name) })), ...own];
     return [...own, { lead: lead(), name: "No skills for this chat yet", hint: "Open Settings to make one", run: () => openSettings("Skills") }];
   }
@@ -2129,6 +2134,14 @@ const onceText = (at) => `Once: ${atText(at)}`;
 const isOnce = (routine) => Boolean(routine.at);
 // Work with one date turns itself off when it runs.
 const isOver = (routine) => isOnce(routine) && !routine.on && routine.next * 1000 <= Date.now();
+// Why work with one date is over but not done, or an empty text. A deleted chat takes the runs with it, so then the time of
+// the last run is all that is left.
+function unfinished({ last, status }) {
+  if (!last) return "Did not run";
+  if (ENDED_BADLY.includes(status)) return "Did not finish";
+  return isOpen({ status }) ? RUN_STATUS[status] : "";
+}
+const isDone = (routine) => isOver(routine) && !unfinished(routine);
 const planFor = (routine) => (isOnce(routine) || kindOf(routine) === "reminder" ? oncePlan(routine.at) : planOf(routine.schedule));
 
 function lineOf(plan) {
@@ -2233,6 +2246,7 @@ function routineCard(routine) {
     routine.steps ? element("p", { className: "muted" }, "You taught this") : "",
     kind === "routine" || routine.name === ROUTINE_KINDS[kind][1] ? "" : element("p", { className: "muted" }, kind === "brief" ? ROUTINE_KINDS.brief[1] : [ROUTINE_KINDS[kind][0], level].filter(Boolean).join(" · ")),
     element("p", {}, reminds ? atText(routine.at) : isOnce(routine) ? onceText(routine.at) : scheduleText(routine.schedule)),
+    over && unfinished(routine) ? element("p", { className: ENDED_BADLY.includes(routine.status) ? "problem" : "muted" }, unfinished(routine)) : "",
     isOnce(routine) && (over || routine.on) ? "" : element("p", { className: "muted" }, routine.on ? `Next ${kind === "tracker" ? "check" : "run"}: ${timeLabel(routine.next)}` : "Paused"),
     kind === "tracker" ? element("p", { className: "muted one-line", title: routine.url }, routine.url) : "",
     routine.instruction && !reminds ? element("p", { className: "muted clamp" }, routine.instruction) : "",
@@ -2253,8 +2267,8 @@ function routineParts(assistant) {
   add.addEventListener("click", () => openRoutine({ id: 0, bot: assistant.id, name: "", instruction: "", schedule: "0 8 * * mon-fri", on: true, kind: "routine", url: "", level: "notice", at: "", quiet: true }));
   if (!list) return [element("p", { className: "tab-empty" }, "Loading…")];
   if (!list.length) return [add, teach, element("p", { className: "tab-empty" }, `No routines yet. A routine is work that ${assistant.name} does on a schedule, such as a plan for your day at 8:00, a morning brief, a look at a web page, or a reminder. You can also ask for one in the chat, or teach one by doing it.`)];
-  const over = list.filter(isOver);
-  return [add, teach, ...list.filter((routine) => !isOver(routine)).map(routineCard),
+  const over = list.filter(isDone);
+  return [add, teach, ...list.filter((routine) => !isDone(routine)).map(routineCard),
     ...(over.length ? [group("routines-done", "Done", true, String(over.length), ...over.map(routineCard))] : []), element("p", { className: "muted note" }, "Routines run only while this computer is awake and Crewdy is open.")];
 }
 
