@@ -18,6 +18,7 @@ use crate::gateway::Gateway;
 use crate::harness::Stop;
 use crate::memory::{self, New};
 use crate::outside::{self, Limits};
+use crate::phone::{self, PhoneLine};
 use crate::{
     Result, audit, avatars_dir, bot_dir, browser, bugs, catalog, chats, data_dir, harness, history, mascot, models_dir, only_mine, pages, profile,
     routines, sandbox, settings, setup, skills, state_path, tasks,
@@ -122,6 +123,10 @@ pub trait Host: Send + Sync {
     fn set_launch_at_login(&self, on: bool) -> std::io::Result<()> {
         platform::set_launch_at_login(on)
     }
+    /// Where the messages of the phone come from. Only the test server has another place.
+    fn telegram(&self) -> String {
+        "https://api.telegram.org".into()
+    }
     /// Whether a bot's browser can open pages of this computer. Only the test server says yes, for the pages of the tests.
     fn opens_local_pages(&self) -> bool {
         false
@@ -169,6 +174,7 @@ pub struct Crewdy {
     /// The chat that can be answered now with no wake name.
     answering: Mutex<Option<String>>,
     pub(crate) models_fetch: Mutex<Option<ModelsFetch>>,
+    pub(crate) phone: PhoneLine,
 }
 
 pub fn listen_label(listening: bool) -> &'static str {
@@ -297,6 +303,7 @@ impl Crewdy {
         }
         harness::clean_up();
         routines::look_again(&db, None)?;
+        let cut_off = phone::open_turns(&db)?;
         let interrupted = history::interrupt_open(&db)?;
         tasks::fail_open(&db)?;
         attached::clean_up();
@@ -338,6 +345,7 @@ impl Crewdy {
             talks: Mutex::default(),
             answering: Mutex::default(),
             models_fetch: Mutex::default(),
+            phone: PhoneLine::default(),
         }));
         if interrupted > 0 {
             crewdy.host.notify("Crewdy", "A bot was interrupted. Open its chat to try again.");
@@ -345,6 +353,9 @@ impl Crewdy {
         crewdy.note_voice_model()?;
         thread::spawn(|| crewdy.check_harnesses());
         thread::spawn(|| crewdy.keep_schedule());
+        crewdy.tell_cut_off(&cut_off);
+        thread::spawn(|| crewdy.keep_phone());
+        thread::spawn(|| crewdy.keep_writing());
         Ok(crewdy)
     }
 
@@ -449,6 +460,11 @@ impl Crewdy {
             "refresh_app_sources" => self.refresh_app_sources().and_then(|()| done()),
             "scan_existing_setup" => Ok(serde_json::to_value(self.scan_setup()?)?),
             "set_existing_setup" => self.set_setup(&arg::<String>(args, "key")?, &arg::<Vec<String>>(args, "bots")?).and_then(|()| done()),
+            "phone" => Ok(serde_json::to_value(self.phone_view()?)?),
+            "connect_phone" => self.connect_phone(&arg::<String>(args, "key")?).and_then(|()| done()),
+            "new_phone_code" => self.new_phone_code().and_then(|()| done()),
+            "set_phone_notices" => self.set_phone_notices(arg(args, "on")?).and_then(|()| done()),
+            "remove_phone" => self.remove_phone().and_then(|()| done()),
             "list_outside_agents" => Ok(serde_json::to_value(outside::list(&self.db)?)?),
             "add_outside_agent" => {
                 self.add_outside_agent(&arg::<String>(args, "name")?, &arg::<String>(args, "level")?, &arg::<Vec<String>>(args, "bots")?)
@@ -1199,9 +1215,14 @@ impl Crewdy {
     /// Puts a prompt of the person in the queue of the bot, or of each bot that it names in a group. The answer comes on
     /// another thread, so the caller does not wait.
     fn deliver(&'static self, chat: &str, text: &str, files: &[Waiting]) -> Result<()> {
+        self.deliver_from("user", chat, text, files)
+    }
+
+    pub(crate) fn deliver_from(&'static self, origin: &str, chat: &str, text: &str, files: &[Waiting]) -> Result<()> {
         let put = |(bot, prompt): (String, String)| Ok((attached::put(&work_folder(&bot)?, files)?, bot, prompt));
         let receivers = self.receivers(chat, text)?.into_iter().map(put).collect::<Result<Vec<_>>>()?;
-        if memory::plain(text) == MEMORIES_OK {
+        let here = origin != phone::ORIGIN;
+        if here && memory::plain(text) == MEMORIES_OK {
             memory::confirm_interview(&self.db, chat)?;
         }
         let count = {
@@ -1217,9 +1238,11 @@ impl Crewdy {
         let shown = if text.is_empty() { files.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(", ") } else { text.into() };
         self.show(PROMPT, format!("{}: {shown}", self.name_of(chat)));
         self.show(WEEK, week_line(count));
-        self.host.play(Sound::Sent);
+        if here {
+            self.host.play(Sound::Sent);
+        }
         for (attached, bot, prompt) in receivers {
-            self.queue_prompt(chat, &bot, text, prompt, "user", &attached)?;
+            self.queue_prompt(chat, &bot, text, prompt, origin, &attached)?;
         }
         Ok(())
     }

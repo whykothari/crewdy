@@ -31,6 +31,7 @@ mod memory;
 pub mod models;
 mod outgoing;
 pub mod outside;
+pub mod phone;
 mod pages;
 mod pdf;
 mod personal;

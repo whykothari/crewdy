@@ -505,6 +505,8 @@ mod tests {
         assert_ne!(agent_name("a", "get.item"), agent_name("a", "get/item"));
         assert!(agent_name("a", "get.item").chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c)));
         assert_eq!((short_id("GitHub (work)").as_str(), short_id("日本").as_str()), ("github-work", "app"));
+        // Crewdy keeps its own secrets under names with a colon.
+        assert_eq!(short_id("crewdy:phone"), "crewdy-phone");
     }
 
     #[test]

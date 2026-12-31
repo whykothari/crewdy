@@ -24,7 +24,7 @@ const COLUMNS: &str =
 /// These are not talk: a line from Crewdy, and a run of a routine that had nothing to report.
 const SILENT: &str = "('note', 'quiet')";
 /// A turn that can still change. After a restart none of these runs any more.
-const OPEN: &str = "('queued', 'working', 'waiting', 'paused')";
+pub const OPEN: &str = "('queued', 'working', 'waiting', 'paused')";
 
 /// What an agent's own session knows about a chat.
 #[derive(Clone, Debug, Default, PartialEq)]
