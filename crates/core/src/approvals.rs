@@ -7,7 +7,7 @@ use crate::db::Db;
 use crate::harness::Stop;
 use crate::redact::redact;
 use crate::sandbox::Walls;
-use crate::{browser, outgoing, shell};
+use crate::{browser, forms, outgoing, shell};
 use crate::state::now;
 use crewdy_protocol::{Approval, Rule};
 use rusqlite::params;
@@ -246,11 +246,24 @@ pub enum Choice {
     NoAnswer,
 }
 
+/// The file that an action wants the yes for, in a folder of its own. The folder goes when the action waits no more.
+struct Held(PathBuf);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Some(folder) = self.0.parent()
+            && let Err(error) = std::fs::remove_dir_all(folder)
+        {
+            eprintln!("Crewdy could not delete {}: {error}", folder.display());
+        }
+    }
+}
+
 struct Waiting {
     approval: Approval,
     /// The exact input. The approval shows it with secrets hidden.
     input: String,
-    file: Option<PathBuf>,
+    file: Option<Held>,
     choice: Option<Choice>,
 }
 
@@ -271,6 +284,11 @@ impl Approvals {
     pub fn add(&self, chat: &str, bot: &str, turn: i64, ask: &Ask, kind: Option<&str>, folder: &Path) -> Approval {
         let leaves = kind == Some("message") || can_send(&ask.tool, ask.own);
         let detail = redact(&ask.input);
+        let mut warnings = if leaves { outgoing::warnings(&ask.input, folder) } else { Vec::new() };
+        warnings.extend(forms::changed(folder, &ask.input));
+        if ask.file.is_some() && detail != ask.input {
+            warnings.push("A value here looks like a secret, so Crewdy hides it. Read it in the file.".into());
+        }
         let approval = Approval {
             id: format!("a{}", self.count.fetch_add(1, Ordering::Relaxed)),
             chat: chat.into(),
@@ -282,24 +300,24 @@ impl Approvals {
             has_file: ask.file.is_some(),
             sensitive: kind.map(Into::into),
             rule: rule_name(ask).filter(|_| kind.is_none()),
-            warnings: if leaves { outgoing::warnings(&ask.input, folder) } else { Vec::new() },
+            warnings,
             created: now(),
             expires: now() + WAIT_SECONDS,
         };
-        self.waiting.lock().unwrap().push(Waiting { approval: approval.clone(), input: ask.input.clone(), file: ask.file.clone(), choice: None });
+        self.waiting.lock().unwrap().push(Waiting { approval: approval.clone(), input: ask.input.clone(), file: ask.file.clone().map(Held), choice: None });
         approval
     }
 
     /// The approval that a turn asked for before with the same action. An agent calls a gateway tool again to wait longer.
     pub fn same(&self, turn: i64, ask: &Ask) -> Option<Approval> {
         let waiting = self.waiting.lock().unwrap();
-        let same = |w: &&Waiting| w.approval.exchange == turn && w.approval.tool == ask.tool && w.input == ask.input && w.file == ask.file;
+        let same = |w: &&Waiting| w.approval.exchange == turn && w.approval.tool == ask.tool && w.input == ask.input && w.file.as_ref().map(|held| &held.0) == ask.file.as_ref();
         waiting.iter().find(same).map(|w| w.approval.clone())
     }
 
     /// The file of an action that waits.
     pub fn file(&self, id: &str) -> Option<PathBuf> {
-        self.waiting.lock().unwrap().iter().find(|w| w.approval.id == id).and_then(|w| w.file.clone())
+        self.waiting.lock().unwrap().iter().find(|w| w.approval.id == id).and_then(|w| w.file.as_ref()).map(|held| held.0.clone())
     }
 
     /// A turn that ended waits for nothing.

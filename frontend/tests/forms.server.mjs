@@ -1,5 +1,5 @@
 // A PDF form that a bot fills in, with the real core and the test agent.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { serveNotes } from "./notes-app.mjs";
@@ -36,7 +36,7 @@ await test("a bot fills in a form only after the person looked at it and clicked
   const filled = path.join(folder, "rent (filled).pdf");
   await typed(page, tool("pdf_fill", answers));
   await page.waitForSelector(".approval >> text=Fill in a form");
-  assert.equal(await page.textContent(".approval-detail"), "rent (filled).pdf\n\nFull name: Sam Smith (before: Old name)\nPets: yes");
+  assert.equal(await page.textContent(".approval-detail"), "rent (filled).pdf\n\nFull name (name): Sam Smith (before: Old name)\nPets (pets): yes");
   assert.equal(existsSync(filled), false);
   await page.click(".approval >> text=Show the filled form");
   const [line] = await until(() => server.log.filter((line) => line.startsWith("show in folder: ")), (lines) => lines.length === 1);
@@ -61,10 +61,10 @@ await test("a refused form leaves no file, and a wrong answer asks nobody", asyn
   const { turn } = await act(server, nova, "pdf_fill", { ...answers, file: "rent.pdf" }, "refuse");
   assert.ok(ended([turn]));
   assert.equal(existsSync(path.join(filesOf(server, nova), "rent (filled).pdf")), false);
-  assert.equal(existsSync(path.join(server.data, "bots", nova, "forms/waiting", "rent (filled).pdf")), false);
+  assert.deepEqual(readdirSync(path.join(server.data, "bots", nova, "forms/waiting")), []);
 });
 
-await test("a bot can send only the form that the person said yes to", async ({ page, server }) => {
+await test("a card warns when a filled form is not the one that the person said yes to", async ({ page, server }) => {
   const notes = await serveNotes();
   try {
     const [nova] = await openCrew(page, server, "Nova");
@@ -73,17 +73,28 @@ await test("a bot can send only the form that the person said yes to", async ({ 
     const filled = path.join(filesOf(server, nova), "rent (filled).pdf");
     give(server, nova);
     await act(server, nova, "pdf_fill", { ...answers, file: "rent.pdf" }, "once");
-    await act(server, nova, "notes__add_note", { text: filled }, "once");
-    assert.deepEqual(notes.app.notes, ["Buy milk", filled]);
+    const form = readFileSync(filled);
+    const other = "%PDF-1.4 another form";
 
     // The file changes while the person looks at the card.
-    await call(server, "send_prompt", { bot: nova, text: tool("notes__add_note", { text: "rent (filled).pdf" }) });
-    await until(() => call(server, "view"), (view) => view.approvals.length === 1);
-    writeFileSync(filled, "%PDF-1.4 another form");
+    await call(server, "send_prompt", { bot: nova, text: tool("notes__add_note", { text: filled }) });
+    const { approvals: [first] } = await until(() => call(server, "view"), (view) => view.approvals.length === 1);
+    assert.deepEqual(first.warnings, []);
+    writeFileSync(filled, other);
     await allow(server);
-    assert.match((await last(server, nova)).answer, /is not the form that the person said yes to/);
-    const early = await say(server, nova, tool("notes__add_note", { text: filled }));
-    assert.match(early.answer, /is not the form that the person said yes to/);
-    assert.equal(notes.app.notes.length, 2);
+    assert.match((await last(server, nova)).answer, /changed while the person looked/);
+    writeFileSync(filled, form);
+
+    // A rule holds only for the right file.
+    await act(server, nova, "notes__add_note", { text: filled }, "always");
+    await say(server, nova, tool("notes__add_note", { text: filled }));
+    assert.deepEqual(notes.app.notes, ["Buy milk", filled, filled]);
+    writeFileSync(filled, other);
+    await call(server, "send_prompt", { bot: nova, text: tool("notes__add_note", { text: filled }) });
+    await page.waitForSelector(".approval >> text=is not the form that you said yes to");
+    await shot(page, "forms-changed");
+    await allow(server, "refuse");
+    await last(server, nova);
+    assert.equal(notes.app.notes.length, 3);
   } finally { notes.close(); }
 });

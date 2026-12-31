@@ -189,7 +189,6 @@ impl Crewdy {
 
     /// Lets a call go on when a rule, the class of the tool, or the person allows it.
     fn check_call(&'static self, job: &Job, usable: &Usable, input: &Value, wait: Duration) -> Result<()> {
-        forms::check(&bot_dir(&job.bot), input)?;
         let kind = kind(&usable.tool.name);
         let ask = Ask {
             tool: usable.name.clone(),
@@ -200,9 +199,16 @@ impl Crewdy {
             reviewed: true,
             ..Ask::default()
         };
-        self.permit(job, &ask, wait.saturating_sub(Duration::from_secs(5)))?;
-        // The file can change while the person looks at the card.
-        forms::check(&bot_dir(&job.bot), input)
+        let wait = wait.saturating_sub(Duration::from_secs(5));
+        let changed = || forms::changed(&bot_dir(&job.bot).join(FILES), &ask.input);
+        let before = changed();
+        // A rule allows the form that the person said yes to, and no other one.
+        if before.is_empty() || matches!(self.judge(&job.bot, &ask, &Walls::default())?, Verdict::Refuse) {
+            self.permit(job, &ask, wait)?;
+        } else {
+            self.ask_person_first(job, &ask, ask.kind, wait)?;
+        }
+        if changed() == before { Ok(()) } else { Err("The form changed while the person looked at the card. Call the tool again.".into()) }
     }
 
     /// Returns when a rule, the class of the action, or the person allows it.

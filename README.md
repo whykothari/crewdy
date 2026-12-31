@@ -196,7 +196,7 @@ The files that a bot makes or changes show below its answer, and the newest ones
 
 ### Let a bot fill in a PDF form
 
-Give a bot a form and tell it what to put in. A card shows each value first, with a link to the filled file. After your yes, the copy is in the folder of the bot with "(filled)" in its name, and your form stays as it was. The bot can send only the file that you said yes to. Crewdy does not fill in a password field, a signed form, or a form that only Adobe can open.
+Give a bot a form and tell it what to put in. A card shows each value first, with a link to the filled file. After your yes, the copy is in the folder of the bot with "(filled)" in its name, and your form stays as it was. When a bot sends a filled form that is not the file you said yes to, the card warns you. Crewdy does not fill in a password field, a signed form, or a form that only Adobe can open.
 
 ### Put bots in a group
 
