@@ -235,7 +235,7 @@ impl Crewdy {
     /// The person wants ideas from a bot now. Returns how many came.
     pub(crate) fn ask_for_ideas(&'static self, bot: &str) -> Result<i64> {
         if !bots(&self.db)?.iter().any(|id| id == bot) {
-            return Err("Turn on Suggest work first".into());
+            return Err("Turn on Ideas first".into());
         }
         let _rounds = self.rounds.lock().unwrap_or_else(PoisonError::into_inner);
         self.run_round(bot)

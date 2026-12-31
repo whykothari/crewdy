@@ -22,8 +22,8 @@ const plans = [
   { id: "claude", name: "Claude Code", plan: "max", limits: [{ name: "5 hours", used: 12, resets: 1762891200 }, { name: "Week", used: 62.4, resets: 1763236800 }, { name: "Week, Opus", used: 93, resets: 1763236800 }], problem: "", checked: 1762884000 }];
 const checkLines = [
   { id: "agent:claude", name: "Claude Code", status: "ready", detail: "Signed in. 2.1.0", fix: "" },
-  { id: "agent:codex", name: "Codex", status: "needs", detail: "Not logged in", fix: "Run codex login in a terminal, then check again." },
-  { id: "agent:antigravity", name: "Antigravity", status: "optional", detail: "Not on this computer", fix: "Install Antigravity from antigravity.google, then check again." },
+  { id: "agent:codex", name: "Codex", status: "needs", detail: "Signed out", fix: "Run codex login in a terminal, then check again." },
+  { id: "agent:antigravity", name: "Antigravity", status: "optional", detail: "Not installed", fix: "Install Antigravity from antigravity.google, then check again." },
   { id: "microphone", name: "Microphone", status: "needs", detail: "macOS does not let Crewdy hear", fix: "Open System Settings, Privacy & Security, Microphone, and turn on Crewdy." },
   { id: "models", name: "Speech models", status: "ready", detail: "On this computer", fix: "" },
   { id: "bot:NOVA", name: "Nova", status: "ready", detail: "Ready for typed and spoken prompts", fix: "" },

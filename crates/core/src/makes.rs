@@ -20,7 +20,7 @@ fn made_today(db: &Db, time: u64) -> Result<i64> {
 
 fn check_day(db: &Db) -> Result<()> {
     if made_today(db, now())? >= BOTS_A_DAY {
-        return Err(format!("Bots made {BOTS_A_DAY} new bots in the last day, and that is the most. The person can add one with Add Bot.").into());
+        return Err(format!("Bots made {BOTS_A_DAY} new bots in the last day, and that is the most. The person can add one with Add a bot.").into());
     }
     Ok(())
 }

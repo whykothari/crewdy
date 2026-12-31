@@ -161,7 +161,7 @@ function oldAsides(main) {
     open.addEventListener("click", () => openAside(main.id, { id: item.id }));
     return element("div", { className: "card item", role: "group", ariaLabel: item.title, dataset: { key: item.id } }, open,
       element("p", { className: "muted" }, `${timeLabel(item.time)} · ${item.turns === 1 ? "1 question" : `${item.turns} questions`}`),
-      element("div", { className: "item-acts" }, linkButton("Open", () => openAside(main.id, { id: item.id }), `Open ${item.title}`), linkButton("Delete", () => deleteAside(item), `Delete ${item.title}`)));
+      element("div", { className: "item-acts" }, linkButton("Open", () => openAside(main.id, { id: item.id }), `Open ${item.title}`), linkButton("Delete…", () => deleteAside(item), `Delete ${item.title}`)));
   });
 }
 
@@ -173,21 +173,9 @@ function asideRow(speaker, turn, before, final) {
   const signature = JSON.stringify([isOpen(turn) ? { ...turn, answer: "" } : turn, final, label, speaker.name, final && agentFix(speaker), allCalls.has(turn.id), approvals.map(approvalKey), appNamesIn(turn)]);
   const actions = { resend: (text) => askAside(aside.main, aside.id, text), toMain: toMainChat };
   // A question with choices shows as text here, because its card would answer in the main chat.
-  drawChanged(row.node, signature, () => turnParts(speaker, { ...turn, choices: [] }, { label, final, approvals, actions }));
+  drawChanged(row.node, signature, () => turnParts(speaker, { ...turn, choices: [] }, { label, final, approvals, actions, retry: final && ENDED_BADLY.includes(turn.status) ? () => { aside.stick = true; return loadAside(); } : null }));
   if (isOpen(turn)) showLive(row);
   return row.node;
-}
-
-// The last question did not get its answer.
-function asideRetry(speaker, turn) {
-  const again = element("button", { type: "button", className: "push" }, "Try again");
-  again.addEventListener("click", async () => {
-    again.disabled = true;
-    aside.stick = true;
-    try { await invoke("retry", { turn: turn.id }); } catch (error) { toast(String(error)); again.disabled = false; }
-    await loadAside();
-  });
-  return [element("div", { className: "text" }, element("p", {}, `${speaker.name} did not finish this answer.`)), again];
 }
 
 function renderAside(main) {
@@ -201,17 +189,13 @@ function renderAside(main) {
   const speaker = isChat(main) ? botOf(main.bots[0]) ?? main : main;
   const box = document.getElementById("aside-messages");
   const last = aside.turns.at(-1);
-  const bad = !aside.old && last && ENDED_BADLY.includes(last.status);
-  document.getElementById("aside-title").textContent = aside.old ? "Old side chats" : "Side chat";
+  document.getElementById("aside-title").textContent = aside.old ? "Past side chats" : `Side chat with ${speaker.name}`;
   document.getElementById("aside-list").hidden = aside.old;
   document.getElementById("aside-new").hidden = !aside.old && !aside.id;
   document.getElementById("aside-composer").hidden = aside.old;
   document.getElementById("aside-stop").hidden = !aside.turns.some(isOpen);
   document.getElementById("aside-stop").title = `Stop ${speaker.name}`;
   asidePrompt().placeholder = aside.id ? "Ask more" : `Ask ${speaker.name} on the side`;
-  const retry = document.getElementById("aside-retry");
-  retry.hidden = !bad;
-  drawChanged(retry, bad ? `${last.id}|${last.status}|${speaker.name}` : "", () => (bad ? asideRetry(speaker, last) : []));
   fitAside();
   box.classList.toggle("is-list", aside.old);
   if (aside.old || !aside.turns.length) {

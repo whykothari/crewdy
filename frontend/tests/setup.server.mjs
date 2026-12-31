@@ -1,4 +1,4 @@
-// What bots can reach, the Setup Checklist, and the voice extras against the real core.
+// What bots can reach, the Setup checklist, and the voice extras against the real core.
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, readdirSync, rmdirSync, truncateSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -87,9 +87,9 @@ await test("Test it says what the agent did not run, and Reset deletes the files
   await page.waitForSelector(".bubble.you >> text=hello");
 });
 
-await test("the Setup Checklist shows the real state of this computer", async ({ page, server }) => {
+await test("the Setup checklist shows the real state of this computer", async ({ page, server }) => {
   await open(page, server);
-  await page.click("text=Check Your Setup");
+  await page.click("text=Check your setup");
   await page.waitForSelector(".check >> text=Your first bot");
   await page.waitForSelector(".check.is-ready >> text=Test agent");
   await page.waitForSelector(".check.is-needs >> text=Test mode has no microphone");
@@ -99,7 +99,7 @@ await test("the Setup Checklist shows the real state of this computer", async ({
   await page.waitForSelector("nav .row");
   await page.click("#corner");
   await page.hover("#support-item");
-  await page.click("#support-menu >> text=Setup Checklist");
+  await page.click("#support-menu >> text=Setup checklist");
   await page.waitForSelector(".check >> text=It answers typed prompts, and has no wake name yet");
   assert.equal(await page.isVisible("text=Your first bot"), false);
 });
@@ -119,7 +119,7 @@ await test("the checklist finds an old voice model, and a voice print with no se
   await page.waitForSelector("nav .row");
   await page.click("#corner");
   await page.hover("#support-item");
-  await page.click("#support-menu >> text=Setup Checklist");
+  await page.click("#support-menu >> text=Setup checklist");
   await page.click("[aria-label='Get the new model…: Voice match']");
   await page.click("#confirm-ok");
   await page.waitForSelector(".toast >> text=Test mode gets no speech models");
@@ -136,7 +136,7 @@ await test("Usage shows the plan of the agent that a bot uses, and asks no other
   await openPane(page, "Usage");
   const card = page.locator(".usage-card", { hasText: "Test agent" });
   await card.locator("text=62% used").waitFor();
-  assert.match(await card.textContent(), /Test plan.*Week.*Starts again.*Nova/s);
+  assert.match(await card.textContent(), /Test plan.*Week.*Resets.*Nova/s);
   await shot(page, "usage");
   assert.deepEqual((await call(server, "usage")).map((found) => found.name), ["Test agent"]);
 });

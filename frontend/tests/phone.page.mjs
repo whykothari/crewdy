@@ -24,7 +24,7 @@ await test("the person links a phone with a key and a code", async (page) => {
   await page.waitForFunction(() => calls.some(([name]) => name === "set_phone_notices"));
   assert.deepEqual(await invoked(page, "set_phone_notices"), [{ on: true }]);
   await page.evaluate(() => mockPhone({ problem: "Telegram does not know this key. Copy it again from @BotFather." }));
-  await page.waitForSelector(".phone-problem");
+  await page.waitForSelector("#settings .problem");
   await shot(page, "phone-linked");
   await page.click("#settings-body >> text=Remove");
   await page.click("#confirm-ok");

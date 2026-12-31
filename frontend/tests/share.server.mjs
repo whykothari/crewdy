@@ -16,7 +16,7 @@ await test("a Claude export becomes a bot, with no agent and no key", async ({ p
   await page.click("text=Import a bot from another app");
   const project = { uuid: "1", name: "Trip-planner (2)", description: "Plans trips", prompt_template: `Ask for the dates first. My key is ${key}`, docs: [] };
   await page.setInputFiles("#import input[type=file]", { name: "trips.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(project)) });
-  await press(page, "import", "Read");
+  await press(page, "import", "Find the bots");
   await page.waitForSelector(".import-bot");
   assert.equal(await page.inputValue('.import-bot [data-key="name"]'), "Trip planner");
   assert.match(await page.textContent(".import-fields .problem"), /Trip-planner \(2\)/);
@@ -24,7 +24,7 @@ await test("a Claude export becomes a bot, with no agent and no key", async ({ p
   assert.equal((await call(server, "view")).bots.length, 0);
   await shot(page, "import-check");
   await page.fill('.import-bot [data-key="name"]', "Voyager");
-  await press(page, "import", "Add 1 Bot");
+  await press(page, "import", "Add 1 bot");
   await page.click("[aria-label='Open the chat with Voyager']");
   await page.waitForFunction(() => document.getElementById("title").textContent === "Voyager");
   await page.waitForSelector(".note-line >> text=Imported from Claude");
@@ -37,7 +37,7 @@ await test("the core reads nothing with an agent before the person says so", asy
   await open(page, server);
   await page.click("text=Import a bot from another app");
   await page.fill("#import textarea", "My project says: be kind");
-  await press(page, "import", "Read");
+  await press(page, "import", "Find the bots");
   await page.waitForSelector("#import .banner >> text=Crewdy cannot read this text by itself");
   await page.selectOption("#import .import-agent select", { label: "Test agent" });
   await press(page, "import", "Read with Test agent");
@@ -68,7 +68,7 @@ await test("a shared chat is one file that shows what the person saw, and runs n
   await page.uncheck("[aria-label='Take out lee@example.com']");
   await shot(page, "share");
   const shown = await page.$$eval(".share-turn:not(.is-out) .share-words", (nodes) => nodes.map((node) => node.textContent));
-  await press(page, "share-chat", "Save File");
+  await press(page, "share-chat", "Save file");
   const place = await page.textContent(".share-path");
   assert.equal(path.dirname(place), path.join(server.data, "exports"));
   assert.deepEqual(readdirSync(path.join(server.data, "exports")), ["Crewdy Nova chat.html"]);
@@ -102,7 +102,7 @@ await test("the sheet and the file have the same words when a detail is a part o
       await page.waitForFunction((kept) => document.querySelector(".share-file").textContent.includes(` ${kept}`), text);
     }
     const shown = await page.$$eval(".share-author, .share-words", (nodes) => nodes.map((node) => node.textContent));
-    await press(page, "share-chat", "Save File");
+    await press(page, "share-chat", "Save file");
     const html = readFileSync(await page.textContent(".share-path"), "utf8");
     await press(page, "share-chat", "Done");
     const written = await page.evaluate((text) => [...new DOMParser().parseFromString(text, "text/html").querySelectorAll("h2, section p")].map((node) => node.textContent), html);
@@ -125,7 +125,7 @@ await test("tool details go in the file only with the switch", async ({ page, se
     assert.equal(await page.isChecked("[data-key='share-tools']"), false);
     if (withTools) await page.click("[data-key='share-tools']");
     assert.equal(await page.locator(".share-file pre").count(), withTools ? 1 : 0);
-    await press(page, "share-chat", "Save File");
+    await press(page, "share-chat", "Save file");
     const text = readFileSync(await page.textContent(".share-path"), "utf8");
     await press(page, "share-chat", "Done");
     return text;
@@ -140,7 +140,7 @@ await test("a report opens a filled GitHub page only after the last step", async
   await page.fill("#palette-input", "report");
   await page.keyboard.press("Enter");
   await page.fill("#report textarea", "Stop does nothing");
-  await press(page, "report", "See the Report");
+  await press(page, "report", "See the report");
   await page.waitForSelector(".report-body");
   const body = await page.inputValue(".report-body");
   assert.match(body, /Stop does nothing[^]*### Versions[^]*- Crewdy \d/);
@@ -154,18 +154,18 @@ await test("a report opens a filled GitHub page only after the last step", async
   assert.equal(url.searchParams.get("body"), `${body}\nMail me at [email], key ••••••`);
 });
 
-await test("a crash asks once, shows no chat text, and goes away with Not Now", async ({ page, server }) => {
+await test("a crash asks once, shows no chat text, and goes away with Not now", async ({ page, server }) => {
   await openCrew(page, server, "Nova");
   mkdirSync(server.data, { recursive: true });
   const crash = () => writeFileSync(path.join(server.data, "crash.txt"), "panicked at crates/core/src/a.rs:12:5:\nbad index");
   crash();
   await page.click("#crash >> text=Report…");
-  await press(page, "report", "See the Report");
+  await press(page, "report", "See the report");
   await page.waitForSelector(".report-body");
   assert.match(await page.inputValue(".report-body"), /### Error[^]*crates\/core\/src\/a\.rs:12:5/);
   await page.keyboard.press("Escape");
   assert.ok(await page.isVisible("#crash"));
-  await page.click("#crash >> text=Not Now");
+  await page.click("#crash >> text=Not now");
   await page.waitForFunction(() => document.getElementById("crash").hidden);
   assert.ok(!readdirSync(server.data).includes("crash.txt"));
   assert.deepEqual(opened(server), []);

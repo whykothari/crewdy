@@ -101,7 +101,7 @@ await test("Always allow makes a rule, which holds for this exact command only",
   await page.waitForFunction(() => document.querySelectorAll(".call-status").length === 2 && [...document.querySelectorAll(".reply")].filter((n) => n.textContent === "Done").length === 2);
   assert.equal(await page.locator(".call-who").nth(1).textContent(), "Allowed by a rule");
   await page.click("[data-group=rules] summary");
-  assert.equal(await page.textContent(".rule-text"), "Run this command: touch one.txt");
+  assert.equal(await page.textContent(".rule-text"), "Run touch one.txt");
 });
 
 await test("a slow reply streams, a second prompt waits, and Stop ends both", async ({ page, server }) => {
@@ -124,7 +124,7 @@ await test("a failed turn shows why, and Try again sends the prompt again", asyn
   await ask(page, "fail");
   await page.waitForSelector(".turn-error >> text=The test agent failed on purpose");
   await shot(page, "failed");
-  await page.click("#retry >> text=Try again");
+  await page.click(".turn-error >> text=Try again");
   await page.waitForFunction(() => document.querySelectorAll(".turn-error").length === 2);
 });
 
@@ -148,7 +148,7 @@ await test("a name that two bots share is refused by the core", async ({ page, s
   await open(page, server);
   await addBot(page, "Nova");
   await page.click("#side-add");
-  await page.click("#bot-menu >> text=New Bot…");
+  await page.click("#bot-menu >> text=New bot…");
   await page.waitForSelector("#add-bot[open]");
   await page.fill("#add-name", "Nova");
   await page.click("#add-submit");
@@ -359,7 +359,7 @@ await test("a memory is added, edited, turned off, and deleted, and stays after 
   await shot(page, "memories");
   await page.click("[aria-label='Delete: Likes aisle seats']");
   await page.click("#confirm-ok");
-  await page.waitForSelector("text=Nova knows nothing about you yet");
+  await page.waitForSelector("text=No memories yet");
 });
 
 await test("a routine is saved, runs now, and shows its run in the details and in the chat", async ({ page, server }) => {
@@ -483,7 +483,7 @@ await test("a mascot color stays after a reload, and Delete also removes the rou
   assert.equal(await page.locator(".color input").count(), 16);
   await page.getByLabel("Ochre").check({ force: true });
   await shot(page, "mascot");
-  await page.click(".editor-buttons >> text=Set Avatar");
+  await page.click(".editor-buttons >> text=Set avatar");
   await page.waitForSelector(".who img[src='brand/mascot/N/ochre.webp']");
   await page.reload();
   await page.waitForSelector(".who img[src='brand/mascot/N/ochre.webp']");
@@ -715,7 +715,7 @@ await test("the setup of other agents reaches a bot only with the switch on and 
 await test("a person makes a group in the window, mentions a bot, and archives the group", async ({ page, server }) => {
   const [nova, rex] = await openCrew(page, server, "Nova", "Rex");
   await page.click("#side-add");
-  await page.click("#bot-menu >> text=New Group…");
+  await page.click("#bot-menu >> text=New group…");
   await page.fill("#chat-name", "Rex");
   await page.check("#chat-bots .pick:has-text('Nova') input");
   await page.check("#chat-bots .pick:has-text('Rex') input");

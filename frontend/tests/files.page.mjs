@@ -213,8 +213,8 @@ const options = (page, label) => choice(page, label).locator("option").allTextCo
 
 await test("a bot can have its own model and effort", async (page) => {
   await page.waitForFunction(() => document.querySelector(".models select:not(:disabled)"));
-  assert.deepEqual(await options(page, "Model"), ["Default of Claude Code", "Opus", "Haiku"]);
-  assert.deepEqual(await options(page, "Effort"), ["Default of Claude Code", "Low", "Medium", "High", "Extra high", "Max"]);
+  assert.deepEqual(await options(page, "Model"), ["Claude Code default", "Opus", "Haiku"]);
+  assert.deepEqual(await options(page, "Effort"), ["Claude Code default", "Low", "Medium", "High", "Extra high", "Max"]);
   await choice(page, "Model").selectOption("opus");
   await page.waitForFunction(() => calls.some(([cmd]) => cmd === "set_model"));
   await choice(page, "Effort").selectOption("high");
@@ -234,14 +234,16 @@ await test("a model that is gone says so, and Check again asks the agent", async
   await page.waitForSelector('.models option:checked >> text=old-model (not offered now)', { state: "attached" });
   assert.equal(await choice(page, "Effort").evaluate((node) => node.selectedOptions[0].textContent), "high (not offered now)");
   await page.evaluate(() => mockModels({ claude: [{ id: "old-model", name: "Old", efforts: ["high"], is_default: true }] }));
-  await page.click('#profile .agents .link-button');
+  await page.click("[data-key=agent-change]");
+  await page.click("#profile .agents .link-button");
   await page.waitForSelector('.models option:checked >> text="Old"', { state: "attached" });
-  assert.deepEqual(await options(page, "Effort"), ["Default of Claude Code", "High"]);
+  assert.deepEqual(await options(page, "Effort"), ["Claude Code default", "High"]);
 });
 
 await test("an agent that gives no list says why", async (page) => {
   await page.evaluate(() => { mockModels({ claude: null }); });
-  await page.click('#profile .agents .link-button');
+  await page.click("[data-key=agent-change]");
+  await page.click("#profile .agents .link-button");
   await page.waitForSelector("#profile >> text=Crewdy could not read the models of Claude Code. The agent did not answer");
   assert.equal(await page.locator(".models").count(), 0);
   await tab(page, "Memories");

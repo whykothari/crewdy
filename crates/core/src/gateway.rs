@@ -351,7 +351,7 @@ fn tools() -> Vec<Value> {
 fn routine_card(routine: &Routine) -> String {
     let how = match routine.level.as_str() {
         "urgent" => "Say it aloud",
-        "info" => "Only mark the chat",
+        "info" => "Only in the chat",
         _ => "Show a notice",
     };
     let page = if routine.url.is_empty() { String::new() } else { format!("\nPage: {}\nHow it tells you: {how}", routine.url) };

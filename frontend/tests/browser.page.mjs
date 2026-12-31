@@ -173,10 +173,10 @@ await test("a sign-in in another chat shows in the bar on top", async (page) => 
 
 await test("an approval for a site or a button has its own words", async (page) => {
   await page.evaluate(() => { mockState().history.NOVA.push({ time: 1762885000, prompt: "Book it", status: "working" }); mockEmit("changed"); });
-  await page.evaluate(() => mockAsk("NOVA", "https://travel.example/flights", { tool: "browser_open", title: "Open travel.example in its browser", rule: "browser_open: travel.example" }));
+  await page.evaluate(() => mockAsk("NOVA", "https://travel.example/flights", { tool: "browser_open", title: "Open travel.example in its browser", rule: "browser_open: travel.example", input: '{"url":"https://travel.example/flights"}' }));
   await page.click("text=Always allow travel.example");
   await page.waitForSelector("#profile [data-group=rules] summary >> text=1");
-  await page.evaluate(() => { mockState().approvals = []; mockAsk("NOVA", 'Page: https://travel.example/flights\nButton: "Place order"', { tool: "browser_act", title: "Click a button on travel.example", sensitive: "form" }); });
+  await page.evaluate(() => { mockState().approvals = []; mockTool("NOVA", { id: "call-1", status: "done" }); mockAsk("NOVA", 'Page: https://travel.example/flights\nButton: "Place order"', { tool: "browser_act", title: "Click a button on travel.example", sensitive: "form", input: '{"action":"click"}' }); });
   await page.waitForSelector("text=This sends a form to the site, so Crewdy asks you each time.");
   await shot(page, "browser-approval");
 });
@@ -214,6 +214,16 @@ const teach = async (page) => {
   await page.keyboard.press("Enter");
   await page.waitForFunction(() => document.querySelector("#computer-page img")?.naturalWidth > 0);
 };
+
+await test("Cancel ends the lesson and keeps no step", async (page) => {
+  await teach(page);
+  await page.waitForSelector("#computer-steps >> text=Step 1");
+  await page.click("#computer-cancel");
+  await page.click("dialog[open] >> text=Throw away >> nth=-1");
+  await page.waitForFunction(() => !document.getElementById("computer").open);
+  assert.equal((await invoked(page, "end_lesson")).length, 1);
+  assert.equal(await page.isVisible("#routine"), false);
+});
 
 await test("a task that the person does once becomes a routine", async (page) => {
   await page.evaluate(() => { window.mockWriter = new Promise((resolve) => { window.mockWrite = resolve; }); });

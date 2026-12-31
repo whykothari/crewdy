@@ -43,15 +43,24 @@ function tick(key, label, checked, change) {
   return input;
 }
 
+// An error about a box is old as soon as the person types.
+function clearError(box) {
+  const line = box.closest("dialog")?.querySelector(".field-error");
+  if (line) line.hidden = true;
+}
+
 // A box that writes to its place in the state and draws nothing, so an unfinished word from an input method stays.
 function boundBox(tag, holder, field, props) {
   const box = element(tag, { value: holder[field], ...props });
-  box.addEventListener("input", () => { holder[field] = box.value; });
+  box.addEventListener("input", () => {
+    holder[field] = box.value;
+    clearError(box);
+  });
   return box;
 }
 
 const fieldOf = (label, control) => element("label", { className: "field" }, element("span", {}, label), control);
-const alertLine = (text) => element("p", { className: "problem" }, icon("alert"), element("span", {}, text));
+const alertLine = (text) => element("p", { className: "problem is-wait" }, icon("alert"), element("span", {}, text));
 const countOf = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
 // Import: pick the app and give its text, check what Crewdy found, then see the new bots.
@@ -94,7 +103,7 @@ function openImport() {
 }
 
 async function closeImport() {
-  if (importer.step === "check" && !importer.busy && !await confirmSheet("Stop this import?", "Crewdy adds no bot, and your changes here are gone.", "Stop Import")) return;
+  if (importer.step === "check" && !importer.busy && !await confirmSheet("Stop this import?", "Crewdy adds no bot, and your changes here are gone.", "Stop import")) return;
   // The answer of an agent that still reads is of no use now.
   importer.run += 1;
   Object.assign(importer, { step: "source", text: "", files: [], bots: [] });
@@ -135,7 +144,7 @@ function importText() {
 
 function sourceChoice() {
   const choose = (from) => { Object.assign(importer, { from, ask: false, files: [], error: "" }); drawImport(); };
-  return element("div", { className: "days import-sources", role: "radiogroup", ariaLabel: "Where the bot comes from" }, ...Object.entries(IMPORT_SOURCES).map(([id, { name }]) => {
+  return element("div", { className: "import-sources", role: "radiogroup", ariaLabel: "Where the bot comes from" }, ...Object.entries(IMPORT_SOURCES).map(([id, { name }]) => {
     const input = element("input", { type: "radio", name: "import-from", checked: id === importer.from, disabled: importer.busy, dataset: { key: `from-${id}` } });
     input.addEventListener("change", () => choose(id));
     return element("label", { className: "day" }, input, element("span", {}, name));
@@ -146,7 +155,7 @@ function importInput() {
   const { accept } = IMPORT_SOURCES[importer.from];
   const picker = element("input", { type: "file", accept, multiple: true, hidden: true });
   picker.addEventListener("change", () => pickImportFiles(picker.files));
-  const pick = flowButton("Choose Files…", () => picker.click(), "", importer.busy);
+  const pick = flowButton("Choose files…", () => picker.click(), "", importer.busy);
   if (importer.files.length) {
     const rows = importer.files.map((file, index) => {
       const drop = element("button", { type: "button", className: "close", ariaLabel: `Remove ${file.name}`, disabled: importer.busy }, icon("close"));
@@ -191,7 +200,7 @@ function sourceStep() {
       element("p", { className: "muted" }, "Use only text that you trust. Text from someone else can hold instructions that your new bot follows.")],
     note: busy ? (reads ? `${importAgent().name} reads the text. This can take a minute.` : "Crewdy reads the text…") : "",
     error,
-    buttons: [flowButton("Cancel", closeImport), flowButton(reads ? `Read with ${importAgent().name}` : "Read", readImport, "default", busy)],
+    buttons: [flowButton("Cancel", closeImport), flowButton(reads ? `Read with ${importAgent().name}` : "Find the bots", readImport, "default", busy)],
   };
 }
 
@@ -239,7 +248,8 @@ function importSchedule(routine, key) {
 }
 
 function factRow(bot, fact, index) {
-  const box = boundBox("textarea", fact, "value", { rows: Math.min(5, Math.ceil(fact.value.length / 72) || 1), ariaLabel: `Fact ${index + 1}`, disabled: !fact.on });
+  const rows = Math.min(5, Math.ceil(fact.value.length / 72) || 1);
+  const box = boundBox(rows > 1 || fact.value.includes("\n") ? "textarea" : "input", fact, "value", { ...(rows > 1 ? { rows } : { type: "text" }), ariaLabel: `Fact ${index + 1}`, disabled: !fact.on });
   return element("div", { className: "import-line", dataset: { key: `${bot.key}-fact-${index}` } },
     tick("on", `Import fact ${index + 1}`, fact.on, (on) => { fact.on = on; drawImport(); }), box);
 }
@@ -288,7 +298,7 @@ function checkStep() {
     buttons: [
       flowButton("Back", () => { Object.assign(importer, { step: "source", error: "" }); drawImport(); startStep(importSheet()); }, "", busy),
       flowButton("Cancel", closeImport, "", busy),
-      flowButton(count === 1 ? "Add 1 Bot" : `Add ${count} Bots`, addImported, "default", busy || !count)],
+      flowButton(count === 1 ? "Add 1 bot" : `Add ${count} bots`, addImported, "default", busy || !count)],
   };
 }
 
@@ -339,9 +349,9 @@ function doneStep() {
   const rows = made.flatMap(({ id }) => {
     const bot = botOf(id);
     if (!bot) return [];
-    const teach = flowButton("Teach Name…", () => openTeach(bot, bot.name));
+    const teach = flowButton("Teach name…", () => openTeach(bot, bot.name));
     teach.ariaLabel = `Teach the name ${bot.name}`;
-    const open = flowButton("Open Chat", async () => { await closeImport(); await openPage(id); });
+    const open = flowButton("Open chat", async () => { await closeImport(); await openPage(id); });
     open.ariaLabel = `Open the chat with ${bot.name}`;
     return [element("div", { className: "import-made", dataset: { key: id } }, avatar(bot), element("span", { className: "label" }, element("span", { className: "item-name" }, bot.name), element("span", { className: "muted" }, bot.role)), teach, open)];
   });
@@ -458,13 +468,13 @@ function shareStep() {
         element("p", { className: "share-name" }, name), element("p", { className: "muted" }, "A read-only copy of a Crewdy chat"), ...turns.map(shareTurn))],
     note: "Anyone who gets the file can read it, and you cannot take it back.",
     error,
-    buttons: [flowButton("Cancel", () => shareSheet().close()), flowButton("Save File", saveShare, "default", busy || !count)],
+    buttons: [flowButton("Cancel", () => shareSheet().close()), flowButton("Save file", saveShare, "default", busy || !count)],
   };
 }
 
 function savedStep() {
   const { path } = sharing;
-  const copy = flowButton("Copy Path", () => copyText(path).then((copied) => copied && toast("Path copied")));
+  const copy = flowButton("Copy path", () => copyText(path).then((copied) => copied && toast("Path copied")));
   return {
     title: "The file is ready",
     body: [element("div", { className: "share-saved" },
@@ -525,7 +535,7 @@ function writeStep() {
         boundBox("textarea", reporting, "steps", { rows: 7, maxLength: 2500, placeholder: "For example, I pressed Stop, and the bot went on with its answer", dataset: { key: "report-steps" } })),
       element("p", { className: "muted" }, "Crewdy adds its version, your system, and your agents. It adds no chat, no memory, and no file.")],
     error,
-    buttons: [flowButton("Cancel", () => reportSheet().close()), flowButton("See the Report", buildReport, "default", busy)],
+    buttons: [flowButton("Cancel", () => reportSheet().close()), flowButton("See the report", buildReport, "default", busy)],
   };
 }
 
@@ -583,9 +593,9 @@ function renderCrash() {
     if (old) old.hidden = !view.crashed;
     return;
   }
-  const no = flowButton("Not Now", () => runCommand("forget_crash", {}));
+  const no = flowButton("Not now", () => runCommand("forget_crash", {}));
   const bar = element("div", { id: "crash", className: "retry-bar crash", role: "group", ariaLabel: "Crewdy stopped with an error" },
-    element("div", { className: "text" }, element("p", {}, "Crewdy stopped with an error the last time"), element("p", { className: "muted" }, "Nothing is sent. You can report it.")),
+    element("div", { className: "text" }, element("p", {}, "Crewdy stopped with an error the last time"), element("p", { className: "muted" }, "Nothing was sent. You can send a report.")),
     no, flowButton("Report…", openReport));
   document.getElementById("needs-bar").after(bar);
 }

@@ -1,4 +1,4 @@
-//! The Setup Checklist and the Usage page. Each line comes from a real check, and each number from the provider.
+//! The Setup checklist and the Usage page. Each line comes from a real check, and each number from the provider.
 
 use crate::api::Crewdy;
 use crate::history::cut;
@@ -28,8 +28,8 @@ fn agent_lines(agents: &[Harness]) -> Vec<Check> {
             let id = format!("agent:{}", agent.id);
             match agent.status.as_str() {
                 harness::READY => line(&id, &agent.name, READY, &format!("Signed in. {}", agent.version), ""),
-                harness::SIGNED_OUT => line(&id, &agent.name, NEEDS, if agent.problem.is_empty() { "Signed out" } else { &agent.problem }, &agent.fix),
-                _ => line(&id, &agent.name, if any { OPTIONAL } else { NEEDS }, "Not on this computer", &agent.fix),
+                harness::SIGNED_OUT => line(&id, &agent.name, NEEDS, if ["", "Not logged in"].contains(&agent.problem.as_str()) { "Signed out" } else { &agent.problem }, &agent.fix),
+                _ => line(&id, &agent.name, if any { OPTIONAL } else { NEEDS }, "Not installed", &agent.fix),
             }
         })
         .collect();
@@ -116,7 +116,7 @@ impl Crewdy {
             let id = format!("app:{}", app.id);
             lines.push(match app.state.as_str() {
                 "connected" => line(&id, &app.name, READY, &format!("{} tools", app.tools.len()), ""),
-                _ => line(&id, &app.name, NEEDS, if app.problem.is_empty() { "Not connected" } else { &app.problem }, "Open Connect Apps."),
+                _ => line(&id, &app.name, NEEDS, if app.problem.is_empty() { "Not connected" } else { &app.problem }, "Open Connect apps."),
             });
         }
         for bot in state.sidebar_order() {

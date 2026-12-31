@@ -251,7 +251,7 @@ await test("one card says what waits and what finished while the person was away
     mockBack({ finished: [{ turn: second.id, chat: "NOVA", bot: "NOVA", title: second.prompt, failed: false }, { turn: first.id, chat: "NOVA", bot: "NOVA", title: first.prompt, failed: true }] });
   });
   await page.waitForSelector(".back-card >> text=1 thing waits for you");
-  assert.deepEqual(await texts(page, ".back-lines .muted"), ["Open Tasks", "Finished", "Failed"]);
+  assert.deepEqual(await texts(page, ".back-lines .muted"), ["Open tasks", "Finished", "Failed"]);
   await shot(page, "ideas-back");
   await page.click(".back-card >> text=What is the weather");
   await page.waitForSelector(".turn.found >> text=Sunny and 18 degrees");

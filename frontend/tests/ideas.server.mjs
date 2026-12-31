@@ -72,7 +72,7 @@ await test("a bot puts three ideas in Tasks, and the chat shows nothing of it", 
   const [nova] = await openCrew(page, server, "Nova");
   await openNova(page);
   await profile(server, nova, ...["Fares", "Hotels", "Maps", "Food"].map((title) => tool("suggest_work", idea(title))));
-  await assert.rejects(call(server, "ask_for_ideas", { bot: nova }), /Turn on Suggest work first/);
+  await assert.rejects(call(server, "ask_for_ideas", { bot: nova }), /Turn on Ideas first/);
   await page.click('[data-group="ideas"] summary');
   await page.click("[data-key=suggests]");
   await page.click('[data-group="ideas"] >> text=Ask now');

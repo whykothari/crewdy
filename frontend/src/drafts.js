@@ -53,7 +53,8 @@ function draftField(approval, { name, value, fixed, hidden }) {
   const draft = cardDraft(approval);
   const isClosed = hidden && !draft.whole;
   if (fixed || isClosed) {
-    return element("div", { className: "field draft-fixed" }, label, element("p", {}, value),
+    const short = !isClosed && !isHead({ name }) && value.length < 40 && !value.includes("\n");
+    return element("div", { className: `field draft-fixed ${short ? "is-short" : ""}` }, label, element("p", {}, value),
       isClosed && !fixed ? linkButton("Show and edit", () => showWhole(approval, name), `Show and edit ${appToolLabel(name)}`) : "");
   }
   const text = draft.typed[name] ?? draft.whole?.[name] ?? value;
@@ -65,8 +66,16 @@ function draftField(approval, { name, value, fixed, hidden }) {
   return element("label", { className: "field" }, label, box);
 }
 
+// Who gets the message, and its subject. They stay at the top as the core sorts them, also when they are fixed.
+const HEAD_FIELDS = ["to", "recipient", "recipients", "channel", "channel_id", "cc", "bcc", "subject", "title"];
+const isHead = (field) => HEAD_FIELDS.includes(field.name.toLowerCase());
+
 function draftFields(approval) {
   const { error } = cardDraft(approval);
-  return element("div", { className: "draft" }, ...approval.fields.map((field) => draftField(approval, field)),
+  const fixed = approval.fields.filter((field) => field.fixed && !isHead(field));
+  return element("div", { className: "draft" }, // What the person cannot change comes last.
+    ...approval.fields.filter((field) => !fixed.includes(field)).map((field) => draftField(approval, field)),
+    ...(fixed.length && fixed.length < approval.fields.length ? [element("p", { className: "draft-also" }, "Other details that the app sends")] : []),
+    ...fixed.map((field) => draftField(approval, field)),
     error ? element("p", { className: "field-error", role: "alert" }, error) : "");
 }

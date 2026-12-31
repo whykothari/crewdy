@@ -162,7 +162,7 @@ await test("a bot answers with its own model until it goes back to the default",
   const [ada] = await openCrew(page, server, "Ada");
   const choice = (label) => page.locator(`#profile .models select[aria-label="${label}"]`);
   await page.waitForFunction(() => document.querySelector(".models select:not(:disabled)"));
-  assert.deepEqual(await choice("Model").locator("option").allTextContents(), ["Default of Test agent", "Test Large", "Test Small"]);
+  assert.deepEqual(await choice("Model").locator("option").allTextContents(), ["Test agent default", "Test Large", "Test Small"]);
   await choice("Model").selectOption("test-large");
   await until(() => call(server, "view"), (view) => view.bots[0].model === "test-large");
   await page.waitForFunction(() => document.querySelector('.models select[aria-label="Effort"] option[value="medium"]'));

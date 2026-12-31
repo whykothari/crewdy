@@ -338,7 +338,7 @@ function modelCard(assistant) {
   const choice = (label, options, chosen, change) => {
     // While the agent answers, the choice of the person stays in view.
     const missing = chosen && !options.some(([value]) => value === chosen) ? [[chosen, list ? `${chosen} (not offered now)` : chosen]] : [];
-    const select = popup(label, [["", `Default of ${agent}`], ...options, ...missing], chosen, change);
+    const select = popup(label, [["", `${agent} default`], ...options, ...missing], chosen, change);
     select.disabled = !list;
     select.dataset.key = `model-${label}`;
     return element("label", { className: "row" }, element("span", {}, label), select);

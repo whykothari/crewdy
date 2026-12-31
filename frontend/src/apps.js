@@ -5,7 +5,7 @@ const NO_APPS = { connected: [], catalog: [], sources: [] };
 const appsNow = () => listOf("list_apps", "") ?? NO_APPS;
 const appOf = (id) => appsNow().connected.find((app) => app.id === id);
 
-const APP_STATES = { connected: ["Connected", "ok"], approve: ["Needs your OK", "no"], secrets: ["Needs a key", "no"], sign_in: ["Needs sign-in", "no"], failed: ["Problem", "no"] };
+const APP_STATES = { connected: ["Connected", "ok"], approve: ["Needs your approval", "no", "Look at it…"], secrets: ["Needs a key", "no", "Add a key…"], sign_in: ["Needs sign-in", "no", "Sign in…"], failed: ["Problem", "failed", "See why…"] };
 const appState = (app) => APP_STATES[app.state] ?? ["Not ready", "no"];
 // The core sends the token with this name in the way that a web app expects.
 const ACCESS_TOKEN = "Access token";
@@ -76,7 +76,7 @@ function outsideLine(turn, speaker) {
     element("span", {}, element("strong", {}, `${name}, an outside agent,`), ` asked ${speaker.name}: ${turn.prompt}`));
 }
 
-// The Connect Apps window. `view` is "home", "connected", "app", "card", "add", or "source".
+// The Connect apps window. `view` is "home", "connected", "app", "card", "add", or "source".
 const appsSheet = {
   dialog: document.getElementById("apps"), body: document.getElementById("apps-body"), line: document.getElementById("apps-status"),
   view: "home", id: "", card: null, bot: "", back: [], query: "", tag: "", tags: false, all: [], drafts: {}, shown: new Set(), busy: new Set(), waits: "", problem: "", key: false, setupOff: false, runs: 0,
@@ -245,9 +245,17 @@ function appsButton(label, run, tone = "", key = label) {
   return button;
 }
 
+// A colour from the name, so two apps with the same first letter do not look the same.
+const APP_TINTS = ["#2f6fed", "#c2410c", "#15803d", "#7c3aed", "#be185d", "#0e7490", "#a16207", "#4d7c0f"];
+const tintOf = (name) => APP_TINTS[[...name].reduce((sum, letter) => (sum * 31 + letter.codePointAt(0)) % 9973, 7) % APP_TINTS.length];
+
 // The icon of an app, or its first letter. An icon that the browser cannot read becomes the letter too.
 function appTile({ name, icon: image }, size = "") {
-  const letter = () => element("span", { className: `app-tile letter ${size}`, ariaHidden: "true" }, upperFirst([...name.trim()][0] ?? "?"));
+  const letter = () => {
+    const node = element("span", { className: `app-tile letter ${size}`, ariaHidden: "true" }, upperFirst([...name.trim()][0] ?? "?"));
+    node.style.setProperty("--tint", tintOf(name));
+    return node;
+  };
   if (!image) return letter();
   const node = element("img", { className: `app-tile ${size}`, src: image, alt: "", decoding: "sync", draggable: false });
   node.addEventListener("error", () => node.replaceWith(letter()), { once: true });
@@ -268,7 +276,15 @@ function appRow(key, item, about, end, run) {
 }
 
 const appUsers = (app) => app.bots.map(botOf).filter(Boolean).map((bot) => bot.name).join(", ");
-const connectedRow = (app) => appRow(`app-${app.id}`, app, appUsers(app) ? `For ${appUsers(app)}` : "No bot can use it yet", appChip(app), () => showApp(app.id));
+// What the app waits for is the text of its row, and the button says the next step.
+function connectedRow(app) {
+  const [text, , next] = appState(app);
+  const about = next ? text : appUsers(app) ? `For ${appUsers(app)}` : "No bot can use it yet";
+  const step = next ?? (app.bots.length ? "" : "Choose bots…");
+  const row = appRow(`app-${app.id}`, app, about, step ? element("span", { className: "app-connect" }, step) : appChip(app), () => showApp(app.id));
+  if (next) row.querySelector(".app-about").classList.add("needs");
+  return row;
+}
 
 const isCard = (one, two) => one.source === two.source && one.folder === two.folder;
 const connectionsOf = (card) => card.connected.map(appOf).filter(Boolean);
@@ -321,7 +337,7 @@ function tagRow(catalog) {
 
 function drawAppResults(box, { connected, catalog }) {
   const query = appsSheet.query.trim().toLowerCase();
-  const grid = (rows) => element("div", { className: "app-grid" }, ...rows);
+  const grid = (rows, look = "") => element("div", { className: `app-grid ${look}` }, ...rows);
   const typed = connected.filter((app) => !catalog.some((card) => card.connected.includes(app.id)));
   if (query) {
     const found = [...typed.filter((app) => matchesApp(query, app)).map(connectedRow), ...catalog.filter((card) => matchesApp(query, card)).map(catalogRow)];
@@ -337,7 +353,7 @@ function drawAppResults(box, { connected, catalog }) {
     const open = appsSheet.all.includes(id);
     const more = linkButton(open ? "Show less" : "View all", () => { appsSheet.all = open ? appsSheet.all.filter((item) => item !== id) : [...appsSheet.all, id]; renderApps(); }, `${open ? "Show less" : "View all"}: ${title}`);
     more.dataset.key = `all-${id}`;
-    return rows.length ? [appSection(title, rows.length > ROWS_SHOWN ? more : ""), grid(open ? rows : rows.slice(0, ROWS_SHOWN))] : [];
+    return rows.length ? [appSection(title, rows.length > ROWS_SHOWN ? more : ""), grid(open ? rows : rows.slice(0, ROWS_SHOWN), id === "typed" ? "is-one" : "")] : [];
   };
   box.replaceChildren(
     ...part("typed", "Added by you", typed.map(connectedRow)),
@@ -365,14 +381,14 @@ function openYourSetup() {
 }
 
 function homeParts(data) {
-  if (!listOf("list_apps", "")) return [appsHead("Connect Apps"), element("p", { className: "muted" }, "Loading…")];
+  if (!listOf("list_apps", "")) return [appsHead("Connect apps"), element("p", { className: "muted" }, "Loading…")];
   const results = element("div", { className: "app-results" });
   drawAppResults(results, data);
-  if (!data.catalog.length && !data.connected.length) return [appsHead("Connect Apps"), results];
+  if (!data.catalog.length && !data.connected.length) return [appsHead("Connect apps"), results];
   const search = element("input", { type: "search", placeholder: "Search apps", ariaLabel: "Search apps", value: appsSheet.query, dataset: { key: "apps-search" } });
   // Only the results draw again, so the box keeps an unfinished word from an input method.
   search.addEventListener("input", () => { appsSheet.query = search.value; drawAppResults(results, data); });
-  return [appsHead("Connect Apps", data.connected.length ? countButton(data.connected) : ""),
+  return [appsHead("Connect apps", data.connected.length ? countButton(data.connected) : ""),
     element("div", { className: "apps-tools" }, search, appsButton("Add an app…", () => goApps("add"))),
     tagRow(data.catalog), results];
 }
@@ -421,7 +437,7 @@ function cardParts(card) {
         : [element("div", { className: "app-ask" }, element("p", {}, places.length || card.local ? how : "Crewdy contacts the address of this app when you click Connect."),
           ...places.map((place) => exactPlace("The exact address or command", place)),
           element("div", { className: "buttons" }, busyButton("connect", "Connect", "Connecting…", connect, "default")))]),
-    source ? element("p", { className: "muted app-foot" }, `From the app source ${source.place}`) : ""];
+    source ? element("p", { className: "muted app-foot" }, `App source: ${source.place}`) : ""];
 }
 
 // One app: what it waits for, the bots that can use it, and its tools.
@@ -537,10 +553,10 @@ function appToolRow(app, tool, bot, twin) {
   const words = appToolLabel(tool.name);
   const label = twin ? `${words} (${tool.name})` : words;
   const fresh = !tool.class;
-  const choices = [...(fresh ? [["", "Off until you choose"]] : []), ["write", "Ask each time"], ...(tool.always ? [] : [["read", "Allowed to read"]])];
+  const choices = [...(fresh ? [["", "Off until you choose"]] : []), ["write", "Ask each time"], ...(tool.always ? [] : [["read", "Never ask"]])];
   const classed = popup(`What ${label} may do`, choices, tool.class, async (level) => {
     if (!level) return;
-    const unsure = tool.says_read ? "" : " The app does not say that this tool only reads, so choose Ask each time when you are not sure.";
+    const unsure = tool.says_read ? "" : ` ${app.name} does not mark this tool as read-only, so choose Ask each time when you are not sure.`;
     const done = level === "read" ? `${label} runs with no question now.${unsure}` : `${label} asks you each time.`;
     if (await runApps(`class-${tool.name}`, "set_tool_class", { app: app.id, tool: tool.name, class: level }, done) === undefined) { drawn.delete(appsSheet.body); renderApps(); }
   });
@@ -572,8 +588,8 @@ function appTools(app) {
   const twin = (tool) => labels.filter((label) => label === appToolLabel(tool.name)).length > 1;
   return [appSection("Tools", pick),
     fresh.length ? element("p", { className: "problem" }, icon("alert"), element("span", {}, `${app.name} has ${fresh.length === 1 ? "a new tool" : `${fresh.length} new tools`}. No bot can use ${fresh.length === 1 ? "it" : "them"} until you choose.`)) : "",
-    element("p", { className: "muted" }, bot ? `Each switch is for ${bot.name}. “Ask each time” and “Allowed to read” count for all bots.` : "Choose a bot above to turn its tools on or off."),
-    element("div", { className: "card app-lines" }, ...[...fresh, ...app.tools.filter((tool) => tool.class)].map((tool) => appToolRow(app, tool, bot, twin(tool))))];
+    bot ? "" : element("p", { className: "muted" }, "Choose a bot above to turn its tools on or off."),
+    element("div", { className: "card app-lines" }, element("div", { className: "app-heads" }, element("span", {}, "For all bots"), bot ? element("span", { title: bot.name }, `For ${bot.name}`) : ""), ...[...fresh, ...app.tools.filter((tool) => tool.class)].map((tool) => appToolRow(app, tool, bot, twin(tool))))];
 }
 
 function appKeys(app) {
@@ -584,7 +600,7 @@ function appKeys(app) {
     if (await confirmSheet(`Remove ${name}?`, `${app.name} stops until you type a new one.`, "Remove")) await connectWith("set_app_secret", { app: app.id, name, value: "" }, `remove-${name}`);
   };
   const lines = names.map((name) => element("div", { className: "app-line" }, element("span", { className: "app-name grow" }, name), element("span", { className: "muted" }, "Saved"),
-    linkButton("Remove", () => remove(name), `Remove ${name}`)));
+    linkButton("Remove…", () => remove(name), `Remove ${name}`)));
   const change = linkButton("Change…", () => { appsSheet.key = true; renderApps(); appsSheet.body.querySelector('[data-key^="key-"]')?.focus(); }, "Change the keys");
   return [appSection(names.length > 1 ? "Keys" : "Key", appsSheet.key ? "" : change), element("div", { className: "card app-lines" }, ...lines), appsSheet.key ? keyForm(app, names, "Save") : ""];
 }
@@ -598,7 +614,7 @@ async function removeApp(app) {
   appsStatus(`${app.name} is removed.`);
 }
 
-const appSource = (app) => (!app.source ? "You added it" : SETUP_AGENTS.includes(app.source) ? `From your ${app.source} setup` : `From the app source ${app.source}`);
+const appSource = (app) => (!app.source ? "You added it" : SETUP_AGENTS.includes(app.source) ? `From your ${app.source} setup` : `App source: ${app.source}`);
 
 function appParts(app) {
   const ready = app.state === "connected";
@@ -612,7 +628,7 @@ function appParts(app) {
     ...appKeys(app),
     element("footer", { className: "app-foot" },
       element("p", { className: "muted" }, `${appSource(app)}. ${app.local ? "It runs on this computer" : "Crewdy contacts"}: `, element("code", {}, app.place)),
-      element("div", { className: "buttons left" }, again, appsButton("Remove…", () => removeApp(app), "danger-text")))];
+      element("div", { className: "buttons left" }, again, appsButton(`Remove ${app.name}…`, () => removeApp(app), "danger-text")))];
 }
 
 // Add an app by its address or its command.
@@ -679,7 +695,7 @@ function appsGroup(assistant) {
   const waits = mine.some((app) => app.state !== "connected");
   const line = (app) => {
     const open = element("button", { type: "button", className: "line-button", dataset: { key: `bot-app-${app.id}` } }, appTile(app, "small"), element("span", { className: "label" }, app.name),
-      app.state === "connected" ? "" : element("span", { className: "app-state no" }, appState(app)[0]));
+      app.state === "connected" ? "" : element("span", { className: `app-state ${appState(app)[1]}` }, appState(app)[0]));
     open.addEventListener("click", () => showApp(app.id, assistant.id));
     const set = (on) => runCommand("set_app_bot", { app: app.id, bot: assistant.id, on }).then(loadApps);
     return element("div", { className: "bot-app" }, open, appSwitch(`bot-app-on-${app.id}`, `${assistant.name} can use ${app.name}`, app.bots.includes(assistant.id), set));
@@ -713,12 +729,12 @@ async function runPane(command, args, reload) {
 
 function appsPane() {
   const { connected, catalog, sources } = appsNow();
-  const open = action("Connect Apps…", () => openApps());
+  const open = action("Connect apps…", () => openApps());
   open.dataset.key = "connect-apps";
   const remove = async (source) => {
     const ours = connected.filter((app) => app.local && app.source.startsWith(source.place) && isAddress(source.place)).map((app) => app.name);
     const more = ours.length ? ` It also removes ${ours.join(", ")}, because ${ours.length > 1 ? "their programs are" : "its program is"} part of this source.` : " Apps that you connected stay.";
-    if (!await confirmSheet("Remove this app source?", `Its apps do not show in Connect Apps any more.${more}`, "Remove")) return;
+    if (!await confirmSheet("Remove this app source?", `Its apps do not show in Connect apps any more.${more}`, "Remove")) return;
     await runPane("remove_app_source", { id: source.id }, loadApps);
     document.querySelector('[data-key="add-source"]')?.focus();
   };
@@ -726,9 +742,9 @@ function appsPane() {
     const amount = catalog.filter((card) => card.source === source.id).length;
     return element("div", { className: "app-source", dataset: { key: `source-${source.id}` } },
       element("div", { className: "app-text" }, element("p", { className: "app-name" }, source.place),
-        source.problem ? element("p", { className: "app-hint no" }, `Crewdy could not update it: ${appProblem(source.problem)}`) : "",
+        source.problem ? element("p", { className: "problem" }, icon("alert"), element("span", {}, `Crewdy could not update it: ${appProblem(source.problem)}`)) : "",
         element("p", { className: "muted" }, [amount === 1 ? "1 app" : `${amount} apps`, source.commit ? `version ${source.commit.slice(0, 7)}` : ""].filter(Boolean).join(" · "))),
-      linkButton("Remove", () => remove(source), `Remove ${source.place}`));
+      linkButton("Remove…", () => remove(source), `Remove ${source.place}`));
   };
   const add = action("Add…", () => openApps("source"));
   Object.assign(add.dataset, { key: "add-source" });
@@ -740,7 +756,7 @@ function appsPane() {
   return [
     setting("Your apps", open, "Apps give your bots tools, such as your calendar or your notes. Each bot uses only the apps that you choose for it."),
     element("div", { className: "app-pane-rows" }, ...(connected.length ? connected.map(connectedRow) : [element("p", { className: "muted app-pane-none" }, listOf("list_apps", "") ? "No apps yet" : "Loading…")])),
-    setting("App sources", element("span", { className: "app-pair" }, sources.some((source) => isAddress(source.place)) ? refresh : "", add), "Folders and git repositories with apps. Connect Apps shows what is in them."),
+    setting("App sources", element("span", { className: "app-pair" }, sources.some((source) => isAddress(source.place)) ? refresh : "", add), "Folders and git repositories with apps. “Connect apps” shows what is in them."),
     ...sources.map(line)];
 }
 
@@ -762,7 +778,7 @@ function outsideRow(agent) {
     element("div", { className: "item-head" }, element("p", { className: "item-name" }, agent.name), appSwitch("on", `${agent.name} can reach your bots`, agent.on !== false, set)),
     element("p", {}, about),
     element("p", { className: "muted" }, agent.used ? `Last use: ${timeLabel(agent.used)}` : "Not used yet"),
-    element("div", { className: "item-acts" }, linkButton("Change", () => openOutside(agent), `Change ${agent.name}`), linkButton("Remove", remove, `Remove ${agent.name}`)));
+    element("div", { className: "item-acts" }, linkButton("Change…", () => openOutside(agent), `Change ${agent.name}`), linkButton("Remove…", remove, `Remove ${agent.name}`)));
 }
 
 function outsidePane() {
@@ -771,7 +787,7 @@ function outsidePane() {
   add.ariaLabel = "Add an outside agent";
   add.dataset.key = "add-outside";
   return [
-    setting("Outside agents", add, "Let another agent on this computer, such as Claude Code in a terminal, talk to your bots. It reaches only the bots that you choose."),
+    setting("Agents on this computer", add, "Let another agent on this computer, such as Claude Code in a terminal, talk to your bots. It reaches only the bots that you choose."),
     ...(list?.length ? list.map(outsideRow) : [element("p", { className: "muted log-empty" }, list ? "No outside agents yet" : "Loading…")]),
     element("p", { className: "setting muted" }, "What an outside agent asks never counts as your word. Approvals still come to you, and the activity log shows each call.")];
 }
@@ -905,7 +921,7 @@ function setupItem(item) {
     element("div", { className: "item-head" }, element("div", { className: "app-text" }, element("p", { className: "app-name" }, item.name),
       element("p", { className: "muted one-line", title: item.path }, `${item.agent} · ${item.path}`)), flip),
     item.problem ? element("p", { className: "app-hint no" }, item.problem) : "",
-    on || open ? element("div", { className: "setup-pick" }, ...first, element("p", { className: "muted" }, on ? "Bots that can use it" : "Choose the bots that can use it"), picks(), state) : "");
+    on || open ? element("div", { className: "setup-pick" }, ...first, element("p", { className: "muted" }, "Bots that can use it"), picks(), state) : "");
 }
 
 function setupPane() {

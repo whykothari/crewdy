@@ -19,7 +19,7 @@ async function changePhone(command, args = {}) {
 function phoneSection() {
   const { link } = phone;
   if (!link) return [];
-  const plain = "Telegram can read these messages, so do not send a password or a private number. Only your account can write to your bots, and a step that needs your yes waits in Crewdy. Who has your phone can also ask your bots what they know.";
+  const plain = "Telegram can read these messages, so do not send a password or a private number. Only your account can write to your bots, and a step that needs your approval waits in Crewdy. Anyone who has your phone can also ask your bots what they know.";
   return [...(link.name ? phoneParts(link) : keyParts()), element("p", { className: "setting muted" }, plain)];
 }
 
@@ -44,9 +44,9 @@ function keyParts() {
 
 function phoneParts({ name, person, code, problem, notices }) {
   const again = () => changePhone("new_phone_code");
-  const remove = action("Remove", async () => {
+  const remove = action("Remove…", async () => {
     if (await confirmSheet("Remove the phone?", "Your phone cannot write to your bots any more. The messages stay in Telegram and in the chats.", "Remove")) await changePhone("remove_phone");
-  });
+  }, "danger-text");
   const notice = element("input", { type: "checkbox", role: "switch", className: "switch", checked: notices, dataset: { key: "phone-notices" } });
   notice.addEventListener("change", () => changePhone("set_phone_notices", { on: notice.checked }));
   const copy = action("Copy the link", () => copyText(`https://t.me/${name}?start=${code}`).then((copied) => copied && settingsStatus("Link copied. Open it on your phone.", "ok")));
@@ -56,9 +56,9 @@ function phoneParts({ name, person, code, problem, notices }) {
       ? element("div", { className: "setting" }, element("span", { className: "text" }, element("p", {}, `Send this code to @${name} in Telegram`), element("p", { className: "phone-code" }, code),
         element("p", { className: "muted" }, "It works one time, for 10 minutes.")), copy)
       : setting("Link your phone", action("New code", again, "default"), "The code links one Telegram account."),
-    problem ? element("p", { className: "setting phone-problem", role: "alert" }, problem) : "",
+    problem ? element("div", { className: "setting", role: "alert" }, element("p", { className: "problem" }, icon("alert"), element("span", {}, problem))) : "",
     person ? element("label", { className: "setting" }, element("span", { className: "text" }, element("p", {}, "Send me notices too"),
-      element("p", { className: "muted" }, "Reminders, news from your bots, and steps that wait for your yes. Answers to your messages always come.")), notice) : "",
+      element("p", { className: "muted" }, "Reminders, news from your bots, and steps that wait for your approval. Answers to your messages always come.")), notice) : "",
     person ? setting("How it works", "", "Your bots answer while this computer is awake and Crewdy is open. Start with a name to choose the bot, as in “Nova, what is on today?”. Send /bots to see your bots, or /stop to stop the work.") : "",
     person ? setting("Another account", action("Link again", again), "The account from before cannot write any more.") : ""];
 }

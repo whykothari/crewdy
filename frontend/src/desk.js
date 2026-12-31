@@ -29,7 +29,7 @@ function deskSection() {
   return [
     toggle("Show your bots at the notch", "island", "While a bot works or needs you, it shows at the top of the screen. Move the mouse there to see all of them."),
     setting("Quick chat", popup("Quick chat", QUICK_KEY_CHOICES, values.quick_keys, (value) => saveSettings({ quick_keys: value })),
-      `Opens a small chat from any app. ${pick ? `${pick} takes a picture of a part of the screen first, so you can ask about it. ` : ""}A click on the menu bar icon opens it too.`),
+      ["Opens a small chat from any app. ", ...(pick ? [...keycaps(pick), " takes a picture of a part of the screen first, so you can ask about it. "] : []), "A click on the menu bar icon opens it too."]),
     setting("Hold a key to type by voice", popup("Hold a key to type by voice", HOLD_KEY_CHOICES, values.hold_key, (value) => holdKey(value)),
       "Hold it, speak, and let go. Crewdy types your words in the app in front. Your voice stays on this computer, and Crewdy keeps no copy."),
     values.hold_key ? setting("Permission to type", desk.canType ? element("span", { className: "muted" }, "Allowed") : action("Allow…", askToType),

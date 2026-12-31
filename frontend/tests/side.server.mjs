@@ -125,7 +125,7 @@ await test("a quiet run leaves no message, a routine that always reports does, a
   assert.equal((await runNow(server, taught)).status, "done");
   assert.equal((await runNow(server, taught)).status, "quiet");
   await page.click('#profile [data-key="tab-Routines"]');
-  await page.click(".item >> text=Runs");
+  await page.click(".item >> text=History");
   await page.waitForSelector(".run-status >> text=Nothing to report");
   await shot(page, "quiet-run");
 });
@@ -254,7 +254,7 @@ await test("a side chat changes no file, and a tool of an app asks there as in t
     assert.equal((await askSide(server, nova, add, id, "once")).turn.calls[0].status, "done");
     assert.deepEqual(notes.app.notes, ["Buy milk", "Tea"]);
     await page.click("#chat-menu");
-    await page.click("#bot-menu >> text=Old Side Chats");
+    await page.click("#bot-menu >> text=Past side chats");
     await page.click(".aside-title");
     await page.locator("#aside-messages .call summary").first().click();
     await page.waitForSelector("#aside-messages .call-who >> text=Refused, because a side chat only reads");
@@ -266,10 +266,10 @@ await test("Stop and Try again work in a side chat, and stay in it", async ({ pa
   const [nova] = await openCrew(page, server, "Nova");
   await typed(page, "/btw slow");
   await page.click("#aside-stop");
-  await page.waitForSelector("#aside-retry >> text=Nova did not finish this answer.");
+  await page.waitForSelector("#aside-messages .turn-error");
   const [side] = await call(server, "list_side_chats", { chat: nova });
   assert.deepEqual((await turns(server, side.id)).map((turn) => turn.status), ["interrupted"]);
-  await page.click("#aside-retry >> text=Try again");
+  await page.click("#aside-messages .turn-error >> text=Try again");
   await until(() => turns(server, side.id), (list) => list.length === 2 && list[1].status === "working");
   // The bot has its own place for the main chat, so it answers there at the same time.
   await say(server, nova, "Hello");

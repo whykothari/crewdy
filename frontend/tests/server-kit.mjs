@@ -97,7 +97,7 @@ export async function open(page, server) {
 }
 
 export async function addBot(page, name) {
-  await page.click("text=Add Your First Bot");
+  await page.click("text=Add your first bot");
   await page.waitForSelector("#add-bot[open]");
   await page.fill("#add-name", name);
   await page.click("#add-agents .agent:has-text('Test agent')");

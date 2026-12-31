@@ -90,7 +90,7 @@ function computerParts(assistant, now) {
   return [card, ...(sites.length ? [
     element("p", { className: "section" }, "Saved sign-ins of all bots"),
     element("div", { className: "card saved-logins" }, ...sites.map((site) => element("div", { className: "row", dataset: { key: `login-${site}` } },
-      element("span", { className: "one-line", title: site }, siteName(site)), linkButton("Remove", () => forgetLogin(site), `Remove the saved sign-in for ${siteName(site)}`))))] : [])];
+      element("span", { className: "one-line", title: site }, siteName(site)), linkButton("Remove…", () => forgetLogin(site), `Remove the saved sign-in for ${siteName(site)}`))))] : [])];
 }
 
 async function forgetLogin(site) {
@@ -117,9 +117,10 @@ function steeringSheet() {
   // A picture has no parts for a screen reader, so the address and the title above it say what is open.
   const page = element("div", { id: "computer-page", className: "computer-page", tabIndex: 0, role: "application", ariaLabel: "The page. What you type goes to it. Shift and Escape leaves it." }, picture);
   const done = element("button", { type: "button", id: "computer-done", className: "push default" }, "Give back");
+  const cancel = element("button", { type: "button", id: "computer-cancel", className: "push" }, "Cancel");
   const dialog = element("dialog", { id: "computer", className: "sheet computer-sheet" },
     element("h2", { id: "computer-name" }), form, page,
-    element("div", { className: "computer-foot" }, element("div", { className: "text" }, element("p", { className: "muted", id: "computer-note" }), element("p", { id: "computer-steps", className: "one-line", role: "status" })), done));
+    element("p", { className: "muted", id: "computer-note" }), element("p", { id: "computer-steps", className: "one-line", role: "status" }), element("div", { className: "buttons" }, cancel, done));
   dialog.setAttribute("aria-labelledby", "computer-name");
   Object.assign(steering, { dialog, address, picture, page });
   document.body.append(dialog);
@@ -159,6 +160,11 @@ function steeringSheet() {
     const text = event.clipboardData.getData("text/plain");
     if (text) steer({ kind: "text", text });
   });
+  cancel.addEventListener("click", async () => {
+    // The person did these steps by hand, so a wrong click must not lose them.
+    if (document.getElementById("computer-steps").textContent && !await confirmSheet("Throw away these steps?", "Crewdy does not save what you showed. You cannot undo this.", "Throw away")) return;
+    if (dialog.open) endLesson(false);
+  });
   done.addEventListener("click", () => (isTeaching() ? endLesson() : dialog.close()));
   dialog.addEventListener("cancel", (event) => { if (isTeaching()) { event.preventDefault(); endLesson(); } });
   // Each way out of the sheet gives the control back, so no bot waits for a sheet that is gone.
@@ -195,6 +201,7 @@ async function drawSteering() {
     steering.ended = true;
     document.getElementById("computer-note").textContent = "Your control ended, because this browser closed or was given back.";
     document.getElementById("computer-done").textContent = "Close";
+    document.getElementById("computer-cancel").hidden = true;
     return;
   }
   if (document.activeElement !== steering.address) steering.address.value = now.url;
@@ -211,7 +218,7 @@ function showSteps(steps, full = false) {
 }
 
 // The steps of the lesson go to the sheet of a new routine, where the person corrects them.
-async function endLesson() {
+async function endLesson(keep = true) {
   const { dialog, bot } = steering;
   const done = document.getElementById("computer-done");
   if (done.disabled) return;
@@ -222,6 +229,7 @@ async function endLesson() {
     steering.given = true;
     dialog.close();
     lookAtComputer();
+    if (!keep) return;
     if (steps) openTaught(bot, steps); else toast("Crewdy saw no step, so there is nothing to save");
   } catch (error) {
     toast(String(error));
@@ -252,6 +260,7 @@ async function takeControl(assistant, { login = "", teaching = false } = {}) {
   Object.assign(steering, { bot: assistant.id, login, teaching, ended: false, given: false });
   showSteps([]);
   document.getElementById("computer-done").textContent = teaching ? "Done" : "Give back";
+  document.getElementById("computer-cancel").hidden = !teaching;
   document.getElementById("computer-name").textContent = teaching ? `Teach ${assistant.name} a task` : `The browser of ${assistant.name}`;
   document.getElementById("computer-note").textContent = teaching ? "Do the task once. Crewdy writes down each step and leaves out the passwords, codes, and card numbers it finds. You check the steps at the end."
     : `${assistant.name} waits while you have the control. It can read the page that you leave open.`;
@@ -353,7 +362,7 @@ function openLogin(login) {
     }
   };
   const form = element("form", { noValidate: true },
-    element("h2", { id: "login-title" }, "Sign in to"),
+    element("h2", { id: "login-title" }, `Sign in to ${siteName(site)}`),
     element("p", { className: "login-site" }, site),
     // The words of the page say what the sign-in is for. A site can ask for the password again before it does something big.
     element("dl", { className: "login-page" }, ...[["Page", [login.title, login.page].filter(Boolean).join(", ")], ["Button", login.button], ["Sends to", login.sends_to]]
@@ -369,6 +378,7 @@ function openLogin(login) {
       button("Do it in the browser", "login-hand", () => { dialog.close(); takeControl(botOf(login.bot), { login: id }); }),
       button("Refuse", "", () => send({ refuse: true })),
       button("Sign in", login.saved ? "" : "default", null, "submit")));
+  form.addEventListener("input", () => { error.hidden = true; });
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     send({ user: user ? user.input.value : "", password: password ? password.input.value : "", code: code ? code.input.value.trim() : "", save: save.checked });
