@@ -7,8 +7,8 @@
 
 use super::process::{self, Agent, Stop};
 use super::{Decision, Halt, Harness, Listen, MISSING, READY, Turn, Update, detail, info, signed_out};
-use crate::approvals::{Ask, EDIT, SHELL};
-use crate::gateway::{Access, NAME};
+use crate::approvals::{AWAY_SECONDS, Ask, EDIT, SHELL};
+use crate::gateway::NAME;
 use crate::sandbox::Walls;
 use crate::shell::{self, is_inside};
 use crewdy_protocol::{Harness as HarnessInfo, Limit, Tokens, Usage};
@@ -33,6 +33,9 @@ const TURN: u64 = 4;
 
 /// The name of the sandbox settings that Crewdy gives to Codex.
 const PROFILE: &str = "crewdy";
+
+/// Codex asks before each command.
+const POLICY: &str = "untrusted";
 
 pub struct Codex;
 
@@ -192,20 +195,24 @@ fn read_usage(answer: &Value) -> Usage {
 
 /// The settings of a bot's session: the person's own servers, skills, and project files stay out. The `sandbox` field of
 /// a session must stay out, because Codex then drops the permission profile and takes the person's own settings.
-fn thread_config(config: &Value, walls: &Walls, folder: &Path, gateway: Option<&Access>) -> Value {
+fn thread_config(config: &Value, turn: &Turn) -> Value {
     let mut settings = Map::new();
     settings.insert("project_doc_max_bytes".into(), json!(0));
     settings.insert("skills".into(), json!({"include_instructions": false}));
     settings.insert("default_permissions".into(), json!(PROFILE));
-    settings.insert("permissions".into(), json!({PROFILE: walls.for_codex(folder)}));
+    settings.insert("permissions".into(), json!({PROFILE: turn.walls.for_codex(turn.folder)}));
     for name in config["mcp_servers"].as_object().into_iter().flatten().map(|(name, _)| name) {
         settings.insert(format!("mcp_servers.{name}.enabled"), json!(false));
     }
-    if let Some(gateway) = gateway {
+    if turn.only_reads {
+        // The search of Codex runs at OpenAI, so no sandbox and no question stops it.
+        settings.insert("web_search".into(), json!("disabled"));
+    }
+    if let Some(gateway) = turn.gateway {
         // The gateway checks each call itself, so Codex must not ask a second time.
         settings.insert(format!("mcp_servers.{NAME}"), json!({
             "url": gateway.url, "http_headers": {"Authorization": format!("Bearer {}", gateway.token)},
-            "default_tools_approval_mode": "approve"
+            "default_tools_approval_mode": "approve", "tool_timeout_sec": AWAY_SECONDS + 60
         }));
     }
     Value::Object(settings)
@@ -229,6 +236,10 @@ impl Harness for Codex {
 
     fn guard(&self) -> &'static str {
         "sandbox"
+    }
+
+    fn waits_in_gateway(&self) -> bool {
+        true
     }
 
     fn check(&self) -> HarnessInfo {
@@ -306,8 +317,8 @@ impl Harness for Codex {
                 }
                 Some(CONFIG) => {
                     let mut params = json!({
-                        "cwd": turn.folder, "approvalPolicy": "untrusted", "approvalsReviewer": "user",
-                        "config": thread_config(&result["config"], turn.walls, turn.folder, turn.gateway),
+                        "cwd": turn.folder, "approvalPolicy": POLICY, "approvalsReviewer": "user",
+                        "config": thread_config(&result["config"], turn),
                         "developerInstructions": format!("{}{OWN_RULES}", turn.instructions),
                     });
                     let method = match turn.session {
@@ -320,6 +331,10 @@ impl Harness for Codex {
                     agent.send(&json!({"id": THREAD, "method": method, "params": params}))?;
                 }
                 Some(THREAD) => {
+                    // The Codex docs say that this policy goes away. Another one runs commands with no question.
+                    if result["approvalPolicy"] != POLICY {
+                        return Err(Halt::Failed("This version of Codex does not ask before each command. Crewdy needs an update for it.".into()));
+                    }
                     if result["activePermissionProfile"]["id"] != PROFILE || result["sandbox"]["networkAccess"] != online {
                         return Err(Halt::Failed("This version of Codex does not take the sandbox settings of Crewdy. Update Codex.".into()));
                     }
@@ -338,6 +353,7 @@ impl Harness for Codex {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gateway::Access;
     use crate::harness::tests::Log;
 
     #[test]
@@ -375,7 +391,12 @@ mod tests {
 
     #[test]
     fn the_session_turns_off_each_server_of_the_person() {
-        let config = thread_config(&json!({"mcp_servers": {"blender": {}, "pencil": {}}}), &Walls::default(), Path::new("/elsewhere"), None);
+        let access = Access { url: "http://127.0.0.1:1/mcp".into(), token: "t".into() };
+        let (servers, walls) = (json!({"mcp_servers": {"blender": {}, "pencil": {}}}), Walls::default());
+        let turn = |only_reads| Turn { bot: "", folder: Path::new("/elsewhere"), instructions: "", prompt: "", session: None, gateway: Some(&access), walls: &walls, only_reads };
+        let config = thread_config(&servers, &turn(false));
+        assert_eq!((&config["web_search"], &thread_config(&servers, &turn(true))["web_search"]), (&Value::Null, &json!("disabled")));
+        assert!(config["mcp_servers.crewdy"]["tool_timeout_sec"].as_u64() > Some(AWAY_SECONDS));
         assert_eq!(config["mcp_servers.blender.enabled"], false);
         assert_eq!(config["mcp_servers.pencil.enabled"], false);
         let profile = &config["permissions"][PROFILE];

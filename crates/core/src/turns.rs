@@ -451,7 +451,7 @@ impl Listen for Live<'_> {
     fn ask(&self, ask: Ask) -> Decision {
         if ask.own {
             // An agent calls a tool of the gateway again and again while the person decides. With a person who is away for
-            // hours, that would use up the plan.
+            // hours, that would use up the plan. An agent that does not ask here waits in the gateway.
             if self.crewdy.is_strict() {
                 self.crewdy.approvals.hold(self.job.turn, &ask.tool, self.stop);
             }
@@ -618,6 +618,7 @@ impl Crewdy {
                 session: session.as_ref().map(|session| session.id.as_str()),
                 gateway,
                 walls: &walls,
+                only_reads: false,
             };
             match harness.run(&turn, live, live.stop) {
                 Err(Halt::NoSession) if session.is_some() => {
@@ -827,6 +828,8 @@ impl Crewdy {
             (Lane::Person, ideas::request(&old.prompt))
         } else if history::author(&old.origin, |id| id.into()).is_some() {
             (Lane::Bot, delegate::request(&old.origin, &old.prompt, |id| self.name_of(id)))
+        } else if let Some(comment) = comments::again(&self.db, turn, &old.prompt)? {
+            (Lane::Person, comment)
         } else {
             (Lane::Person, skills::expand(&self.skills_for(&old.prompt)?, &old.bot, &old.prompt)?)
         };

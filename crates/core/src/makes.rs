@@ -3,7 +3,7 @@
 
 use crate::api::Crewdy;
 use crate::db::Db;
-use crate::redact::redact;
+use crate::redact::{visible, visible_line};
 use crate::state::{State, now};
 use crate::turns::Job;
 use crate::{Result, chats, history, profile, sandbox, setup, skills, state_path};
@@ -13,20 +13,6 @@ use rusqlite::params;
 /// The most new bots that bots make in a day.
 const BOTS_A_DAY: i64 = 5;
 const DAY: u64 = 24 * 60 * 60;
-
-/// The text with no characters that a screen does not show, because the person must see all of it. The joiner inside an
-/// emoji stays.
-fn clean(text: &str) -> String {
-    let hidden = |c: char| {
-        (c.is_control() && c != '\n' && c != '\t')
-            || matches!(c, '\u{ad}' | '\u{200b}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
-    };
-    redact(&text.chars().filter(|c| !hidden(*c)).collect::<String>())
-}
-
-fn line(text: &str) -> String {
-    clean(text).split_whitespace().collect::<Vec<_>>().join(" ")
-}
 
 fn made_today(db: &Db, time: u64) -> Result<i64> {
     Ok(db.conn().query_row("SELECT count(*) FROM made_bots WHERE created > ?", [time.saturating_sub(DAY)], |row| row.get(0))?)
@@ -52,8 +38,8 @@ impl Crewdy {
     pub(crate) fn make_skill(&'static self, job: &Job, tool: &str, name: &str, about: &str, instructions: &str) -> Result<String> {
         let skill = Skill {
             name: name.trim().into(),
-            description: line(about),
-            instructions: clean(instructions).trim().into(),
+            description: visible_line(about),
+            instructions: visible(instructions).trim().into(),
             bots: vec![job.bot.clone()],
             on: true,
             ..Skill::default()
@@ -76,7 +62,7 @@ impl Crewdy {
 
     /// Makes a bot with the agent of the bot that asks, the closest limits, no app, and no memory that belongs to one bot.
     pub(crate) fn make_bot(&'static self, job: &Job, tool: &str, name: &str, role: &str, instructions: &str) -> Result<String> {
-        let (role, instructions) = (line(role), clean(instructions).trim().to_string());
+        let (role, instructions) = (visible_line(role), visible(instructions).trim().to_string());
         let name = self.check_new_bot(name)?;
         let role = profile::check_role(&role)?;
         profile::check_instructions(&instructions)?;
@@ -106,12 +92,6 @@ impl Crewdy {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_person_sees_every_character() {
-        assert_eq!(clean("Be kind\u{202e}\u{200b}.\r\n\tNow\u{e0041} 👩\u{200d}🚀"), "Be kind.\n\tNow 👩\u{200d}🚀");
-        assert_eq!(line(" Plans\n\u{feff} trips "), "Plans trips");
-    }
 
     #[test]
     fn bots_make_five_bots_in_a_day() {

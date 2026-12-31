@@ -152,7 +152,12 @@ impl Crewdy {
         let finished = finished(&self.db, since)?;
         let waits = !self.approvals.list().is_empty() || !self.logins.list().is_empty() || !tasks::needs(&self.db)?.is_empty();
         if waits || !finished.is_empty() {
-            self.away.now.lock().unwrap().back = Some(Back { since, finished });
+            let mut now = self.away.now.lock().unwrap();
+            match &mut now.since {
+                // They left again while Crewdy made the list, so the next card starts at the same time.
+                Some(left) => *left = since,
+                None => now.back = Some(Back { since, finished }),
+            }
         }
         self.changed();
         Ok(())

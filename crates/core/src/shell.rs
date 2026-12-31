@@ -21,6 +21,8 @@ const PLAIN: [&str; 38] = [
     "comm", "diff", "cmp", "stat", "df", "pwd", "echo", "printf", "true", "false", "test", "[", "basename", "dirname", "date",
     "whoami", "uname", "which", "sleep", "seq", "mkdir", "touch",
 ];
+/// The programs of these that write no file with any option or word. `uniq a b` replaces `b`.
+const READS: [&str; 15] = ["ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "cut", "nl", "stat", "pwd", "cd", "sed"];
 /// Variables whose value `is_plain` knows.
 const KNOWN_VARIABLES: [&str; 3] = ["HOME", "PWD", "?"];
 
@@ -480,7 +482,7 @@ pub fn is_plain(text: &str, folder: &Path) -> bool {
 pub fn only_reads(text: &str, folder: &Path) -> bool {
     let line = read(text, 0);
     // One of these files can be a write, and the parts do not say which one.
-    line.files.is_empty() && !line.empties && !line.runs.iter().any(|words| ["mkdir", "touch"].contains(&words[0].as_str())) && is_plain(text, folder)
+    line.files.is_empty() && !line.empties && line.runs.iter().all(|words| READS.contains(&words[0].as_str())) && is_plain(text, folder)
 }
 
 /// The real places that a path in a command can mean, when it runs in `folder`. The system follows a link before `..`, and
@@ -715,10 +717,10 @@ mod tests {
     #[test]
     fn a_line_that_only_reads_writes_and_makes_nothing() {
         let folder = std::env::temp_dir();
-        for line in ["ls -la", "cat a.md | head -5", "cd notes && grep -n tea b.md"] {
+        for line in ["ls -la", "cat a.md | head -5", "cd notes && grep -n tea b.md", "sed -n 1,9p a.md"] {
             assert!(only_reads(line, &folder), "{line}");
         }
-        for line in ["echo x > a.md", ": > a.md", "touch a", "ls && mkdir b", "rm a", "python3 a.py", "cat ../a", ""] {
+        for line in ["echo x > a.md", ": > a.md", "touch a", "ls && mkdir b", "rm a", "python3 a.py", "cat ../a", "uniq a.md b.md", "sed -i s/a/b/ a.md", ""] {
             assert!(!only_reads(line, &folder), "{line}");
         }
     }

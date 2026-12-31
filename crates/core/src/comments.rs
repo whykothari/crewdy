@@ -62,6 +62,17 @@ fn prompt(page: i64, quote: &str, text: &str) -> String {
     format!("Comment on page {page}:\n\n{}\n\n{text}", quote.join("\n"))
 }
 
+/// What the agent gets for a comment.
+fn request(shown: &str) -> String {
+    format!("Read the page with read_page first. When the comment asks for a change, make it with update_page.\n\n{shown}")
+}
+
+/// The same request again when the turn came from a comment, or none.
+pub fn again(db: &Db, turn: i64, shown: &str) -> Result<Option<String>> {
+    let known: bool = db.conn().query_row("SELECT EXISTS (SELECT 1 FROM comments WHERE turn = ?)", [turn], |row| row.get(0))?;
+    Ok(known.then(|| request(shown)))
+}
+
 impl Crewdy {
     /// Sends a comment to the bot of a page, in the chat where it made the page. Returns the ID of the comment.
     pub(crate) fn comment(&'static self, page: i64, quote: &str, place: u32, text: &str) -> Result<i64> {
@@ -78,7 +89,7 @@ impl Crewdy {
         let group = chats::get(&self.db, &page.chat)?.filter(|chat| chat.bots.contains(&page.bot));
         let chat = group.map_or_else(|| page.bot.clone(), |chat| chat.id);
         let shown = prompt(page.id, quote, text);
-        let asked = format!("Read the page with read_page first. When the comment asks for a change, make it with update_page.\n\n{shown}");
+        let asked = request(&shown);
         self.person_is_here();
         self.mark_message(&chat, false);
         let turn = self.queue_prompt(&chat, &page.bot, &shown, asked, Lane::Person, USER)?;
@@ -108,6 +119,7 @@ mod tests {
         end(turn, "failed");
         assert_eq!(state(), "failed");
         let again = history::add(&db, "b1", "b1", "user", "x", "queued").unwrap();
+        assert!(super::again(&db, turn, "x").unwrap().unwrap().starts_with("Read the page") && super::again(&db, again, "x").unwrap().is_none());
         move_turn(&db, turn, again).unwrap();
         end(again, "done");
         assert_eq!((state().as_str(), list(&db, page).unwrap()[0].turn), ("answered", again));

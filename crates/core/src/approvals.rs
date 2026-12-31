@@ -328,7 +328,8 @@ impl Approvals {
 
     /// Everything that waits now also waits for a person who is away.
     pub fn wait_longer(&self) {
-        for w in self.waiting.lock().unwrap().iter_mut() {
+        // One that ended already stays ended, also when its turn did not notice yet.
+        for w in self.waiting.lock().unwrap().iter_mut().filter(|w| now() < w.approval.expires) {
             w.approval.expires = w.approval.created + AWAY_SECONDS;
         }
     }
@@ -505,6 +506,15 @@ mod tests {
         assert_eq!(left(&approvals), WAIT_SECONDS);
         approvals.wait_longer();
         assert_eq!(left(&approvals), AWAY_SECONDS);
+        std::thread::scope(|scope| {
+            let held = scope.spawn(|| approvals.hold(2, SHELL, &Stop::default()));
+            approvals.hold(2, "Read", &Stop::default());
+            assert!(!held.is_finished());
+            approvals.decide(&third.id, "refuse").unwrap();
+        });
+        approvals.waiting.lock().unwrap().iter_mut().for_each(|w| w.approval.expires = now());
+        approvals.wait_longer();
+        assert!(approvals.list().iter().all(|one| one.expires <= now()));
         approvals.drop_turn(2);
         assert_eq!(approvals.wait_until(&third, || true), Some(Choice::NoAnswer));
     }

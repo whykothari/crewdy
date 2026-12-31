@@ -196,7 +196,7 @@ Open the details of a bot, then Suggest work, and turn it on. Once a day, the fi
 
 ### Leave the computer
 
-Choose I am away in the Crewdy menu, or lock the screen. In Settings, then Approvals, choose Stricter to change what bots can do in that time: your "always allow" rules ask too, a question waits up to 12 hours in place of 30 minutes, and no bot starts new scheduled work. When you are back, one card shows what waits for you and what finished.
+Choose I am away in the Crewdy menu, or lock the screen. Some Linux desktops do not tell Crewdy about a locked screen. There, use the menu. In Settings, then Approvals, choose Stricter to change what bots can do in that time: your "always allow" rules ask too, a question waits up to 12 hours in place of 30 minutes, and no bot starts new scheduled work. When you are back, one card shows what waits for you and what finished.
 
 ### Connect an app
 

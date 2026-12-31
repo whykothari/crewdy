@@ -45,6 +45,8 @@ pub struct Turn<'a> {
     pub gateway: Option<&'a Access>,
     /// What its commands can reach.
     pub walls: &'a Walls,
+    /// The turn only reads what is on this computer. An agent whose own tools do not ask Crewdy turns them off.
+    pub only_reads: bool,
 }
 
 /// What an agent reports while it works.
@@ -112,6 +114,10 @@ pub trait Harness: Sync {
     /// What decides about an action that Crewdy passes on: "agent review" or "sandbox".
     fn guard(&self) -> &'static str {
         "agent review"
+    }
+    /// True when the agent calls a tool of the gateway with no word to Crewdy first, and can wait for hours in the call.
+    fn waits_in_gateway(&self) -> bool {
+        false
     }
     /// Whether the agent is installed and signed in. It starts the agent's own status command, so it is slow.
     fn check(&self) -> HarnessInfo;

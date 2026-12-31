@@ -4,10 +4,10 @@
 use crate::api::{Crewdy, PROMPT};
 use crate::approvals::{self, Ask, SHELL, Verdict};
 use crate::db::Db;
-use crate::harness::{self, Decision, Listen, Turn, Update};
+use crate::harness::{self, Decision, Listen, Stop, Turn, Update};
 use crate::memory::{self, plain};
 use crate::platform::Sound;
-use crate::redact::redact;
+use crate::redact::{visible, visible_line};
 use crate::sandbox::Walls;
 use crate::state::{State, now};
 use crate::turns::{Job, Lane, block, handoff, work_folder};
@@ -16,8 +16,10 @@ use crewdy_protocol::Idea;
 use rusqlite::{OptionalExtension, Row, params};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError, TryLockError};
 use std::thread;
+use std::time::{Duration, Instant};
 
 /// The tool that a bot calls in a round.
 pub const SUGGEST: &str = "suggest_work";
@@ -36,6 +38,9 @@ const FROM: &str = "09:00";
 const TITLE_LIMIT: usize = 80;
 const WHY_LIMIT: usize = 300;
 const PROMPT_LIMIT: usize = 4_000;
+/// No screen shows a round, so an agent that hangs must not hold it.
+const TIME_LIMIT: Duration = Duration::from_secs(5 * 60);
+const TICK: Duration = Duration::from_millis(200);
 /// The newest old titles that a bot gets.
 const OLD: usize = 100;
 const COLUMNS: &str = "id, bot, title, why, prompt, created";
@@ -79,8 +84,8 @@ fn count_after(db: &Db, bot: &str, after: i64) -> Result<i64> {
 
 /// Saves an idea of a round that started after the idea `after`.
 pub fn add(db: &Db, bot: &str, after: i64, title: &str, why: &str, prompt: &str) -> Result<()> {
-    let line = |text: &str| redact(&text.split_whitespace().collect::<Vec<_>>().join(" "));
-    let (title, why, prompt) = (line(title), line(why), redact(prompt.trim()));
+    // The person reads the prompt before Start, so it must hold no character that the screen does not show.
+    let (title, why, prompt) = (visible_line(title), visible_line(why), visible(prompt).trim().to_string());
     for (name, text, limit) in [("title", &title, TITLE_LIMIT), ("why", &why, WHY_LIMIT), ("prompt", &prompt, PROMPT_LIMIT)] {
         if text.is_empty() || text.chars().count() > limit {
             return Err(format!("Use 1 to {limit} characters for {name}").into());
@@ -208,14 +213,15 @@ impl Crewdy {
 
     /// Asks the bots that are due, one after the other. The person uses the computer when the screen is open.
     pub(crate) fn ask_due_bots(&'static self) -> Result<()> {
-        let due = due(&self.db, now())?;
-        if due.is_empty() || self.is_away() {
+        let ready = || -> Result<Vec<String>> { Ok(due(&self.db, now())?.into_iter().filter(|bot| !self.queue.is_working(bot)).collect()) };
+        if ready()?.is_empty() || self.is_away() || matches!(self.rounds.try_lock(), Err(TryLockError::WouldBlock)) {
             return Ok(());
         }
         // A round can take minutes, and the routines must not wait for it.
         thread::spawn(move || {
-            let Ok(_rounds) = self.rounds.try_lock() else { return };
-            for bot in due.iter().filter(|bot| !self.queue.is_working(bot)) {
+            let _rounds = self.rounds.lock().unwrap_or_else(PoisonError::into_inner);
+            // Another round can end while this one waits for the lock.
+            for bot in &ready().unwrap_or_default() {
                 if let Err(error) = self.run_round(bot) {
                     let result = format!("failed: {error}");
                     let event = audit::Event { bot, tool: SUGGEST, kind: "result", input: "", result: &result, who: "Crewdy" };
@@ -231,7 +237,7 @@ impl Crewdy {
         if !bots(&self.db)?.iter().any(|id| id == bot) {
             return Err("Turn on Suggest work first".into());
         }
-        let _rounds = self.rounds.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _rounds = self.rounds.lock().unwrap_or_else(PoisonError::into_inner);
         self.run_round(bot)
     }
 
@@ -261,12 +267,33 @@ impl Crewdy {
             session: None,
             gateway: Some(&gateway),
             walls: &Walls::default(),
+            only_reads: true,
         };
-        let ran = harness.run(&turn, &round, &self.quiet);
+        let ran = self.run_for(TIME_LIMIT, |stop| harness.run(&turn, &round, stop));
         self.gateway.close(&gateway);
         self.changed();
         ran.map_err(harness::Halt::reason)?;
         count_after(&self.db, id, after)
+    }
+
+    /// Runs a turn that ends when Crewdy quits, or at the time limit.
+    fn run_for(&self, limit: Duration, run: impl FnOnce(&Stop) -> std::result::Result<(), harness::Halt>) -> std::result::Result<(), harness::Halt> {
+        let (stop, start, done) = (Stop::default(), Instant::now(), AtomicBool::new(false));
+        let late = || start.elapsed() >= limit;
+        let ran = thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    if late() || self.quiet.is_stopped() {
+                        return stop.stop();
+                    }
+                    thread::sleep(TICK);
+                }
+            });
+            let ran = run(&stop);
+            done.store(true, Ordering::Relaxed);
+            ran
+        });
+        if ran.is_err() && late() { Err(harness::Halt::Failed(format!("The agent took longer than {} minutes", limit.as_secs() / 60))) } else { ran }
     }
 
     /// Sends the prompt of an idea to its bot. Returns the turn.
@@ -301,7 +328,11 @@ mod tests {
         assert!(add(after, "one!").unwrap_err().to_string().contains("before"));
         add(after, "Four").unwrap();
         assert_eq!(open(&db).unwrap().iter().map(|idea| idea.title.as_str()).collect::<Vec<_>>(), ["Four", "Three", "Two"]);
+        assert!(super::add(&db, "b2", 0, "Hi\u{e0041}", "now\u{202e}", "Do\u{e0101} it\u{200b}").is_ok());
+        let hidden = &open(&db).unwrap()[0];
+        assert_eq!((hidden.title.as_str(), hidden.why.as_str(), hidden.prompt.as_str()), ("Hi", "now", "Do it"));
         delete_of(&db, "b1").unwrap();
+        delete_of(&db, "b2").unwrap();
         assert!(open(&db).unwrap().is_empty());
     }
 
