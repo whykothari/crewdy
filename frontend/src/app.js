@@ -634,7 +634,7 @@ function approvalCard(assistant, approval, after) {
     element("pre", { className: "approval-detail", tabIndex: 0, ariaLabel: "The exact action" }, approvalDetail(approval)),
     approval.has_file ? showFileButton(approval) : "",
     ...(approval.sensitive ? [element("p", { className: "approval-why" }, SENSITIVE[approval.sensitive] ?? "Crewdy asks you each time for this.")] : []),
-    approval.warnings.length ? element("div", { className: "approval-warnings", role: "note" }, element("p", {}, "Private details in this message"),
+    approval.warnings.length ? element("div", { className: "approval-warnings", role: "note" }, element("p", {}, "Check this before you answer"),
       element("ul", {}, ...approval.warnings.map((text) => element("li", {}, text)))) : "",
     element("div", { className: "buttons" },
       button("refuse", "Refuse", ""),

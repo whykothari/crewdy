@@ -93,6 +93,7 @@ await test("a card warns when a filled form is not the one that the person said 
     writeFileSync(filled, other);
     await call(server, "send_prompt", { bot: nova, text: tool("notes__add_note", { text: filled }) });
     await page.waitForSelector(".approval >> text=is not the form that you said yes to");
+    assert.equal(await page.isVisible("text=Always allow this"), false);
     await shot(page, "forms-changed");
     await allow(server, "refuse");
     await last(server, nova);
