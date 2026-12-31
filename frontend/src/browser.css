@@ -12,7 +12,7 @@
 .computer-page img { display: block; width: 100%; aspect-ratio: 16 / 10; }
 .computer-page:focus { border-color: var(--focus); outline: none; }
 #computer-note { margin-top: 10px; font-size: 12px; }
-#computer-steps:not(:empty) { margin: 8px 0 6px; font-weight: 500; }
+#computer-steps:not(:empty) { margin: 8px 0 14px; font-weight: 500; }
 
 .login-bar svg { width: 17px; height: 17px; flex: none; fill: none; stroke: var(--wait); stroke-width: var(--stroke); stroke-linecap: round; stroke-linejoin: round; }
 .login-site { margin: 0 0 10px; padding: 8px 10px; border-radius: var(--r-sm); background: var(--hover); font: 13px/18px ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }

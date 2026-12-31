@@ -57,7 +57,7 @@
 .check.is-ready svg { stroke: var(--ok); }
 .check .text { flex: 1; min-width: 0; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .check-name { font-weight: 500; }
-.check .muted, .check-fix { font-size: 12px; }
+.check .muted, .check-state { font-size: 12px; }
 .check .push { flex: none; align-self: center; padding: 4px 12px; }
 .welcome .welcome-acts { display: flex; gap: 8px; }
 

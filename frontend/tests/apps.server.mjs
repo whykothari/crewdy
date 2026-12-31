@@ -57,7 +57,7 @@ await test("a person signs in to a web app in the window, and a bot asks before 
     assert.deepEqual(notes.app.notes, ["Buy milk", "Tea"]);
     await openPane(page, "Apps");
     await page.click("#settings .app-row:has-text('Notes')");
-    await page.click("#apps >> text=Remove…");
+    await page.click(".app-foot >> text=Remove");
     await page.click("#confirm-ok");
     await status(page, "Notes is removed.");
     assert.deepEqual((await call(server, "list_apps")).connected, []);

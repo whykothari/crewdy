@@ -628,7 +628,7 @@ function appParts(app) {
     ...appKeys(app),
     element("footer", { className: "app-foot" },
       element("p", { className: "muted" }, `${appSource(app)}. ${app.local ? "It runs on this computer" : "Crewdy contacts"}: `, element("code", {}, app.place)),
-      element("div", { className: "buttons left" }, again, appsButton("Remove…", () => removeApp(app), "danger-text")))];
+      element("div", { className: "buttons left" }, again, appsButton(`Remove ${app.name}…`, () => removeApp(app), "danger-text")))];
 }
 
 // Add an app by its address or its command.
@@ -787,7 +787,7 @@ function outsidePane() {
   add.ariaLabel = "Add an outside agent";
   add.dataset.key = "add-outside";
   return [
-    setting("Outside agents", add, "Let another agent on this computer, such as Claude Code in a terminal, talk to your bots. It reaches only the bots that you choose."),
+    setting("Agents on this computer", add, "Let another agent on this computer, such as Claude Code in a terminal, talk to your bots. It reaches only the bots that you choose."),
     ...(list?.length ? list.map(outsideRow) : [element("p", { className: "muted log-empty" }, list ? "No outside agents yet" : "Loading…")]),
     element("p", { className: "setting muted" }, "What an outside agent asks never counts as your word. Approvals still come to you, and the activity log shows each call.")];
 }

@@ -5,7 +5,8 @@
 .apps-body { display: flex; flex: 1 0 auto; flex-direction: column; gap: 10px; }
 .apps-body > *, .app-start > * { flex: none; }
 .apps > .status-line { position: sticky; bottom: -14px; flex: none; margin: 10px -32px -14px; padding: 8px 32px 10px; background: var(--card); }
-.apps > .status-line::before { content: ""; position: absolute; bottom: 100%; left: 0; right: 0; height: 20px; background: linear-gradient(transparent, var(--card)); pointer-events: none; }
+.apps > .status-line:not(:empty) { padding: 10px 32px 12px; border-top: 1px solid var(--line); }
+.apps > .status-line:empty::before { content: ""; position: absolute; bottom: 100%; left: 0; right: 0; height: 20px; background: linear-gradient(transparent, var(--card)); pointer-events: none; }
 .apps h2 { outline: none; }
 .apps h3, .outside h3 { margin: 0; font-size: 13px; font-weight: 600; }
 .apps-head .back-link { margin-bottom: 4px; }

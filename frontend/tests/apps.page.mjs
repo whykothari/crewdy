@@ -276,11 +276,11 @@ await test("a problem has plain words and a next step, and Remove asks first", a
   await page.waitForSelector("text=The app took too long to answer. Try again in a moment.");
   await page.click("[data-key=connect]");
   await status(page, "Notes is connected.");
-  await page.click("#apps >> text=Remove…");
+  await page.click(".app-foot >> text=Remove");
   assert.match(await page.textContent("#confirm-text"), /its keys and its sign-in from this computer\. Nova cannot use it any more/);
   await page.click("#confirm button[value=cancel]");
   assert.equal((await invoked(page, "remove_connection")).length, 0);
-  await page.click("#apps >> text=Remove…");
+  await page.click(".app-foot >> text=Remove");
   await page.click("#confirm-ok");
   await status(page, "Notes is removed.");
   await heading(page, "Connect apps");

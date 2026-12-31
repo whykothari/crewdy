@@ -383,8 +383,8 @@ function checkLine(check, sign) {
   const button = label ? element("button", { type: "button", className: "push", ariaLabel: `${label}: ${check.name}`, dataset: { key: `fix-${check.id}` } }, label) : "";
   if (run) button.addEventListener("click", run);
   return element("li", { className: `check is-${check.status}` }, icon(sign),
-    element("span", { className: "text" }, element("p", { className: "check-name" }, check.name), element("p", { className: "muted" }, check.detail),
-      check.fix ? element("p", { className: "check-fix" }, check.fix) : ""), button);
+    element("span", { className: "text" }, element("p", { className: "check-name" }, check.name), element("p", { className: check.fix ? "check-state" : "muted" }, check.detail),
+      check.fix ? element("p", { className: "muted" }, check.fix) : ""), button);
 }
 
 function renderSetup() {

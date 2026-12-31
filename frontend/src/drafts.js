@@ -71,7 +71,7 @@ function draftFields(approval) {
   const fixed = approval.fields.filter((field) => field.fixed);
   return element("div", { className: "draft" }, // What the person cannot change comes last.
     ...approval.fields.filter((field) => !field.fixed).map((field) => draftField(approval, field)),
-    ...(fixed.length && fixed.length < approval.fields.length ? [element("p", { className: "draft-also" }, "Also in this message")] : []),
+    ...(fixed.length && fixed.length < approval.fields.length ? [element("p", { className: "draft-also" }, "Other details that the app sends")] : []),
     ...fixed.map((field) => draftField(approval, field)),
     error ? element("p", { className: "field-error", role: "alert" }, error) : "");
 }
