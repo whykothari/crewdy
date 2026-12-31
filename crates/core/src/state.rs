@@ -1,6 +1,7 @@
 //! The bots, their wake words, and the voice print, in state.json. Code loads the file at each use and saves it after
 //! each change. There is no copy in memory, so the app and the `add` command can share the file.
 
+use crate::speech::{SENTENCE_MATCH, cosine};
 use crate::{Result, harness};
 use crewdy_protocol::Sandbox;
 use serde::{Deserialize, Serialize};
@@ -138,8 +139,15 @@ pub struct State {
     pub bots: Vec<Bot>,
     #[serde(default)]
     pub words: Vec<Word>,
+    /// The voice print from the wake names.
     #[serde(default)]
     pub voice: Vec<f32>,
+    /// The voice print from the sentence that the person read once.
+    #[serde(default)]
+    pub sentence: Vec<f32>,
+    /// The voice model that made both prints. 0 in a file from before Crewdy wrote it down.
+    #[serde(default)]
+    pub voice_model: u64,
     #[serde(default)]
     pub sent: Vec<u64>,
     /// The bot page that the window showed last.
@@ -244,10 +252,10 @@ impl State {
     }
 
     /// Gives a bot a new name and the wake word that was trained for it.
-    pub fn rename(&mut self, id: &str, name: &str, word: Word, voice: Vec<f32>) -> Result<()> {
+    pub fn rename(&mut self, id: &str, name: &str, word: Word, voice: Vec<f32>, model: u64) -> Result<()> {
         let old = std::mem::replace(&mut self.bot_mut(id)?.name, name.into());
         self.forget_word(&old);
-        self.add_word(word, voice);
+        self.add_word(word, voice, model);
         Ok(())
     }
 
@@ -303,7 +311,52 @@ impl State {
             .unwrap_or_default()
     }
 
-    pub fn add_word(&mut self, word: Word, voice: Vec<f32>) {
+    /// True when a voice print is here and `model` made it.
+    pub fn knows_voice(&self, model: u64) -> bool {
+        !(self.voice.is_empty() && self.sentence.is_empty()) && [0, model].contains(&self.voice_model)
+    }
+
+    /// What Crewdy compares a voice with: the names and the sentence, with the same weight. Empty with no print of this model.
+    pub fn voice_print(&self, model: u64) -> Vec<f32> {
+        if !self.knows_voice(model) {
+            return Vec::new();
+        }
+        let unit = |print: &[f32]| {
+            let length = print.iter().map(|x| x * x).sum::<f32>().sqrt().max(f32::EPSILON);
+            print.iter().map(|x| x / length).collect::<Vec<_>>()
+        };
+        match (unit(&self.voice), unit(&self.sentence)) {
+            (names, sentence) if names.len() == sentence.len() => names.iter().zip(&sentence).map(|(a, b)| a + b).collect(),
+            (names, sentence) => if names.is_empty() { sentence } else { names },
+        }
+    }
+
+    /// Prints of two models do not compare, so one of another model goes.
+    fn use_model(&mut self, model: u64) {
+        if !self.knows_voice(model) {
+            (self.voice, self.sentence) = (Vec::new(), Vec::new());
+        }
+        self.voice_model = model;
+    }
+
+    /// Another person at the window must not get in the voice print, so the sentence must sound like the wake names.
+    pub fn set_sentence(&mut self, print: Vec<f32>, model: u64) -> Result<()> {
+        self.use_model(model);
+        if !self.voice.is_empty() && cosine(&print, &self.voice) < SENTENCE_MATCH {
+            return Err("This did not sound like the voice of your wake names. Read it again in the same voice, or teach a wake name again first.".into());
+        }
+        self.sentence = print;
+        Ok(())
+    }
+
+    /// Forgets how the person sounds, and the wake names that they recorded. The bots and the chats stay.
+    pub fn forget_voice(&mut self) {
+        (self.voice, self.sentence, self.voice_model) = (Vec::new(), Vec::new(), 0);
+        self.words.clear();
+    }
+
+    pub fn add_word(&mut self, word: Word, voice: Vec<f32>, model: u64) {
+        self.use_model(model);
         self.words.retain(|old| old.name != word.name);
         self.words.push(word);
         self.voice = if self.voice.len() == voice.len() {
@@ -410,12 +463,32 @@ mod tests {
     fn a_rename_moves_the_wake_word_and_keeps_the_id() {
         let mut state = with(&["Nova"]);
         let id = state.bots[0].id.clone();
-        state.add_word(word("NOVA"), vec![1.0]);
-        state.rename(&id, "Atlas", word("ATLAS"), vec![3.0]).unwrap();
+        state.add_word(word("NOVA"), vec![1.0], 7);
+        state.rename(&id, "Atlas", word("ATLAS"), vec![3.0], 7).unwrap();
         let bot = state.bot_for_word("ATLAS").unwrap();
         assert_eq!((bot.id.as_str(), bot.name.as_str()), (id.as_str(), "Atlas"));
         assert_eq!(state.words, vec![word("ATLAS")]);
         assert_eq!(state.voice, vec![2.0]);
+    }
+
+    #[test]
+    fn prints_of_two_voice_models_never_mix() {
+        let mut state = with(&["Nova"]);
+        // A file from before Crewdy wrote the model down still works.
+        state.voice = vec![0.0, 2.0];
+        assert_eq!(state.voice_print(7), [0.0, 1.0]);
+        assert!(state.set_sentence(vec![3.0, 0.0], 7).is_err() && state.sentence.is_empty(), "another voice");
+        state.set_sentence(vec![4.0, 3.0], 7).unwrap();
+        assert_eq!((state.voice_print(7), state.voice_model), (vec![0.8, 1.6], 7));
+        assert!(!state.knows_voice(8) && state.voice_print(8).is_empty());
+        state.add_word(word("NOVA"), vec![0.0, 4.0], 8);
+        assert_eq!((&state.voice[..], state.sentence.is_empty(), state.voice_model), (&[0.0, 4.0][..], true, 8));
+        state.add_word(word("REX"), vec![0.0, 2.0], 8);
+        assert_eq!(state.voice, [0.0, 3.0]);
+        state.forget_voice();
+        assert!(state.words.is_empty() && !state.knows_voice(8) && state.bots.len() == 1);
+        state.set_sentence(vec![1.0, 0.0], 8).unwrap();
+        assert_eq!(state.voice_print(8), [1.0, 0.0]);
     }
 
     #[test]

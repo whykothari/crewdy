@@ -4,7 +4,7 @@
 use crate::api::{Crewdy, file_name};
 use crate::redact::redact;
 use crate::{Result, history, personal};
-use crewdy_protocol::{Exchange, ShareDetail, SharePreview};
+use crewdy_protocol::{Exchange, ShareDetail, SharePreview, SharedTurn};
 use serde_json::Value;
 
 const HEAD: &str = r#"<!doctype html>
@@ -30,47 +30,58 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-/// The messages as another person will see them.
-fn clean(turns: Vec<Exchange>, tools: bool) -> Vec<Exchange> {
-    let shown = turns.into_iter().filter(|turn| turn.status != "note" && !(turn.prompt.is_empty() && turn.answer.is_empty()));
-    shown
-        .map(|mut turn| {
-            turn.prompt = redact(&turn.prompt);
-            turn.answer = redact(&turn.answer);
-            turn.error = String::new();
-            turn.calls = if tools { std::mem::take(&mut turn.calls) } else { Vec::new() };
-            for call in &mut turn.calls {
-                call.input = redact(&call.input);
-                call.output = redact(&call.output);
-            }
-            turn
+/// The messages as another person will see them. One that a bot still works on can change after the person saw it, so it
+/// stays out.
+fn clean(turns: Vec<Exchange>, name_of: impl Fn(&str) -> String) -> Vec<SharedTurn> {
+    turns
+        .into_iter()
+        .filter(|turn| !matches!(turn.status.as_str(), "note" | "queued" | "running" | "waiting") && !(turn.prompt.is_empty() && turn.answer.is_empty()))
+        .map(|turn| SharedTurn {
+            id: turn.id,
+            author: history::sender(&turn.origin, "Person", &name_of),
+            prompt: redact(&turn.prompt),
+            bot: name_of(&turn.bot),
+            calls: turn.calls.iter().map(|call| {
+                let end = if call.output.is_empty() { String::new() } else { format!("\n\n{}", redact(&call.output)) };
+                format!("{}: {}{end}", call.name, redact(&call.input))
+            }).collect(),
+            answer: redact(&turn.answer),
         })
         .collect()
 }
 
-/// What names a person in the messages and in the names, each text once.
-fn details(turns: &[Exchange], names: &[String], home: &str) -> Vec<ShareDetail> {
+/// What names a person in the messages and in the name of the chat, each text once.
+fn details(turns: &[SharedTurn], name: &str, home: &str) -> Vec<ShareDetail> {
     let mut found: Vec<ShareDetail> = Vec::new();
-    let texts = turns.iter().flat_map(|turn| {
-        let calls = turn.calls.iter().flat_map(|call| [&call.input, &call.output]);
-        [&turn.prompt, &turn.answer].into_iter().chain(calls)
-    });
-    for text in texts.chain(names) {
+    let mut look = |text: &str, id: i64, tool: bool| {
         personal::hide(text, home, |kind, text, mark| {
-            if !found.iter().any(|detail| detail.text == text) {
-                found.push(ShareDetail { kind: kind.into(), text: text.into(), mark: mark.into() });
+            let at = found.iter().position(|detail| detail.text == text).unwrap_or_else(|| {
+                found.push(ShareDetail { kind: kind.into(), text: text.into(), mark: mark.into(), ..ShareDetail::default() });
+                found.len() - 1
+            });
+            let places = if tool { &mut found[at].tools } else { &mut found[at].turns };
+            if places.last() != Some(&id) {
+                places.push(id);
             }
             true
         });
+    };
+    for turn in turns {
+        // The name of the chat is in the file with each message.
+        for text in [&turn.prompt, &turn.answer, &turn.author, &turn.bot, name] {
+            look(text, turn.id, false);
+        }
+        for text in &turn.calls {
+            look(text, turn.id, true);
+        }
     }
     found
 }
 
-/// Runs `hidden` over each text of the messages that the page shows. The origin can hold the name of an outside agent.
-fn conceal(turns: &mut [Exchange], hidden: impl Fn(&str) -> String) {
+/// Runs `hidden` over each text of the messages.
+fn conceal(turns: &mut [SharedTurn], hidden: impl Fn(&str) -> String) {
     for turn in turns {
-        let calls = turn.calls.iter_mut().flat_map(|call| [&mut call.input, &mut call.output]);
-        for text in [&mut turn.prompt, &mut turn.answer, &mut turn.origin].into_iter().chain(calls) {
+        for text in [&mut turn.author, &mut turn.prompt, &mut turn.bot, &mut turn.answer].into_iter().chain(&mut turn.calls) {
             *text = hidden(text);
         }
     }
@@ -80,53 +91,46 @@ fn section(class: &str, author: &str, body: &str) -> String {
     format!("<section class=\"{class}\"><h2>{}</h2>{body}</section>\n", escape(author))
 }
 
-fn page(name: &str, turns: &[Exchange], name_of: impl Fn(&str) -> String) -> String {
+fn page(name: &str, turns: &[SharedTurn], tools: bool) -> String {
     let name = escape(name);
     let mut out = format!("{HEAD}<title>{name}</title>\n</head>\n<body>\n<h1>{name}</h1>\n<small>A read-only copy of a Crewdy chat</small>\n");
     for turn in turns {
         if !turn.prompt.is_empty() {
-            let author = history::sender(&turn.origin, "Person", &name_of);
-            out += &section("me", &author, &format!("<p>{}</p>", escape(&turn.prompt)));
+            out += &section("me", &turn.author, &format!("<p>{}</p>", escape(&turn.prompt)));
         }
-        let mut body = String::new();
-        for call in &turn.calls {
-            let end = if call.output.is_empty() { String::new() } else { format!("\n\n{}", call.output) };
-            body += &format!("<pre>{}</pre>", escape(&format!("{}: {}{end}", call.name, call.input)));
-        }
-        if !turn.answer.is_empty() {
-            body += &format!("<p>{}</p>", escape(&turn.answer));
-        }
+        let calls = turn.calls.iter().filter(|_| tools).map(|call| format!("<pre>{}</pre>", escape(call)));
+        let answer = Some(&turn.answer).filter(|answer| !answer.is_empty()).map(|answer| format!("<p>{}</p>", escape(answer)));
+        let body: String = calls.chain(answer).collect();
         if !body.is_empty() {
-            out += &section("bot", &name_of(&turn.bot), &body);
+            out += &section("bot", &turn.bot, &body);
         }
     }
     out + "</body>\n</html>\n"
 }
 
 impl Crewdy {
-    pub(crate) fn share_preview(&self, chat: &str) -> Result<SharePreview> {
-        let turns = clean(history::all(&self.db, chat)?, true);
+    /// The texts of the file, without the details in `hide`. No `hide` takes out each detail.
+    pub(crate) fn share_preview(&self, chat: &str, hide: Option<&[String]>) -> Result<SharePreview> {
+        let name_of = |id: &str| Some(self.name_of(id)).filter(|name| name != id).unwrap_or_else(|| "Deleted bot".into());
+        let mut turns = clean(history::all(&self.db, chat)?, name_of);
         if turns.is_empty() {
-            return Err("This chat is empty".into());
+            return Err("This chat has no finished message".into());
         }
-        let name_of = |id: &str| self.name_of(id);
-        let authors = turns.iter().flat_map(|turn| [name_of(&turn.bot), history::sender(&turn.origin, "", name_of)]);
-        let names: Vec<String> = authors.chain([name_of(chat)]).collect();
-        Ok(SharePreview { details: details(&turns, &names, &personal::home()), turns })
+        let (name, home) = (self.name_of(chat), personal::home());
+        let details = details(&turns, &name, &home);
+        let hidden = |text: &str| personal::hide(text, &home, |_, text, _| hide.is_none_or(|hide| hide.iter().any(|hidden| hidden == text)));
+        conceal(&mut turns, hidden);
+        Ok(SharePreview { name: hidden(&name), turns, details })
     }
 
     /// Writes the picked messages to a file, and returns its path. `hide` has texts from the details of the preview.
     pub(crate) fn share_chat(&self, chat: &str, picked: &[i64], tools: bool, hide: &[String]) -> Result<Value> {
-        let mut turns = clean(history::all(&self.db, chat)?, tools);
+        let SharePreview { name, mut turns, .. } = self.share_preview(chat, Some(hide))?;
         turns.retain(|turn| picked.contains(&turn.id));
         if turns.is_empty() {
             return Err("Pick one message or more".into());
         }
-        let home = personal::home();
-        let hidden = |text: &str| personal::hide(text, &home, |_, text, _| hide.iter().any(|hidden| hidden == text));
-        conceal(&mut turns, hidden);
-        let name = hidden(&self.name_of(chat));
-        self.export(&file_name(&name, " chat.html"), &page(&name, &turns, |bot| hidden(&self.name_of(bot))))
+        self.export(&file_name(&name, " chat.html"), &page(&name, &turns, tools))
     }
 }
 
@@ -144,40 +148,40 @@ mod tests {
             ..Exchange::default()
         };
         let note = Exchange { status: "note".into(), answer: "Switched".into(), ..Exchange::default() };
-        let page_with = |tools| page("Ada & Co", &clean(vec![turn.clone(), note.clone()], tools), |_| "Ada".into());
+        let open = Exchange { status: "running".into(), answer: "Half".into(), ..turn.clone() };
+        let turns = clean(vec![turn, note, open], |_| "Ada".into());
+        let page_with = |tools| page("Ada & Co", &turns, tools);
         let full = page_with(true);
-        assert!(full.contains("&lt;script&gt;alert(1)") && !full.contains("<script") && !full.contains(&key) && !full.contains("Switched"));
+        assert!(full.contains("&lt;script&gt;alert(1)") && !full.contains("<script") && !full.contains(&key) && !full.contains("Switched") && !full.contains("Half"));
         assert!(full.contains("<title>Ada &amp; Co</title>") && full.contains("Shell: ls\n\na&quot;b") && !page_with(false).contains("Shell"));
         assert!(!full.contains("http://") && !full.contains("https://"));
     }
 
     #[test]
     fn the_person_picks_which_details_go() {
-        let turn = Exchange {
-            prompt: "Mail sam@example.com and lee@example.com".into(), answer: "Saved in /Users/samlee/notes. Bye, Samlee".into(), origin: "outside:Samlee".into(),
-            calls: vec![ToolCall { input: "call 416-555-0199".into(), output: "sam@example.com".into(), ..ToolCall::default() }],
-            ..Exchange::default()
+        let turn = SharedTurn {
+            id: 7, author: "Samlee (outside Crewdy)".into(), prompt: "Mail sam@example.com and lee@example.com".into(), bot: "Ada".into(),
+            calls: vec!["Shell: call 416-555-0199\n\nsam@example.com".into()], answer: "Saved in /Users/samlee/notes, not in /Users/samleeson/notes. Bye, Samlee".into(),
         };
-        let found = details(std::slice::from_ref(&turn), &["Samlee".into(), "Ada".into()], "/Users/samlee");
-        let shown: Vec<_> = found.iter().map(|detail| (detail.kind.as_str(), detail.text.as_str(), detail.mark.as_str())).collect();
+        let found = details(std::slice::from_ref(&turn), "Ada", "/Users/samlee");
+        let shown: Vec<_> = found.iter().map(|detail| (detail.kind.as_str(), detail.text.as_str(), detail.mark.as_str(), detail.turns.len(), detail.tools.len())).collect();
         let wanted = [
-            ("email", "sam@example.com", "[email]"), ("email", "lee@example.com", "[email]"), ("folder", "/Users/samlee", "~"), ("name", "Samlee", "[name]"),
-            ("phone", "416-555-0199", "[phone]"),
+            ("email", "sam@example.com", "[email]", 1, 1), ("email", "lee@example.com", "[email]", 1, 0), ("folder", "/Users/samlee", "~", 1, 0),
+            ("name", "Samlee", "[name]", 1, 0), ("phone", "416-555-0199", "[phone]", 0, 1),
         ];
         assert_eq!(shown, wanted);
-        let mut turns = vec![turn];
+        let mut turns = [turn];
         conceal(&mut turns, |text| personal::hide(text, "/Users/samlee", |_, text, _| ["sam@example.com", "/Users/samlee", "Samlee", "and"].contains(&text)));
-        assert_eq!((turns[0].prompt.as_str(), turns[0].answer.as_str()), ("Mail [email] and lee@example.com", "Saved in ~/notes. Bye, [name]"));
-        assert_eq!((turns[0].calls[0].input.as_str(), turns[0].calls[0].output.as_str()), ("call 416-555-0199", "[email]"));
-        assert_eq!(turns[0].origin, "outside:[name]");
+        let [turn] = turns;
+        assert_eq!((turn.author.as_str(), turn.prompt.as_str()), ("[name] (outside Crewdy)", "Mail [email] and lee@example.com"));
+        assert_eq!((turn.calls[0].as_str(), turn.answer.as_str()), ("Shell: call 416-555-0199\n\n[email]", "Saved in ~/notes, not in /Users/samleeson/notes. Bye, [name]"));
     }
 
     #[test]
     fn a_prompt_names_who_wrote_it() {
         let author = |origin: &str| {
             let turn = Exchange { prompt: "Hi".into(), status: "done".into(), origin: origin.into(), ..Exchange::default() };
-            let page = page("x", &[turn], |id| if id == "b2" { "Rex".into() } else { "Ada".into() });
-            page.split("<h2>").nth(1).and_then(|rest| rest.split("</h2>").next()).unwrap().to_string()
+            clean(vec![turn], |id| if id == "b2" { "Rex".into() } else { "Ada".into() }).remove(0).author
         };
         assert_eq!(["user", "routine:4", "bot:b2", "outside:Desk"].map(author), ["Person", "Routine", "Rex", "Desk (outside Crewdy)"]);
     }

@@ -16,7 +16,12 @@ const VAD_RATE: i32 = 16_000;
 /// Speech starts before the gate opens, so the wake model also gets this much audio from before.
 const PRE_ROLL_SECONDS: f32 = 0.6;
 const HANGOVER_SECONDS: f32 = 0.5;
-const VOICE_MODEL: &str = "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx";
+pub const VOICE_MODEL: &str = "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx";
+/// The size of the published voice model. One from before 19 November 2026 has another size, and with it Crewdy cannot tell
+/// one voice from another.
+pub const VOICE_MODEL_SIZE: u64 = 29_596_979;
+/// What the person reads for the voice print.
+pub const SENTENCE: &str = "The quick brown fox jumps over the lazy dog, and then the team reviews the plan for next week.";
 const THRESHOLDS: [f32; 8] = [0.6, 0.5, 0.4, 0.3, 0.25, 0.2, 0.15, 0.1];
 const WAKE_AUDIO_SECONDS: f32 = 2.0;
 /// After a near miss, a second loose hit on the same name wakes for this long, as "Hey Siri" does.
@@ -25,9 +30,12 @@ const SECOND_CHANCE_SECONDS: f32 = 6.0;
 const NAME_TAIL_SECONDS: f32 = 0.1;
 const QUIET_FRAME_RATIO: f32 = 0.1;
 pub const VOICE_MATCH: f32 = 0.45;
-/// The voice match for an answer with no wake name. It is higher, because an answer does not hold the name that the voice
-/// print comes from, and the microphone opens for it with no name. `answers_need_the_own_voice` in `tests/flow.rs` prints the numbers.
+/// The voice match for an answer with no wake name. It is higher, because an answer has no name in it, and the microphone
+/// opens for it with no name. `answers_need_the_own_voice` in `tests/flow.rs` prints the numbers.
 pub const ANSWER_MATCH: f32 = 0.5;
+/// The sentence joins the voice print only when it sounds like the wake names. The limit is low, because a print of one short
+/// name knows its own person less well. `a_sentence_needs_the_voice_of_the_names` in `tests/flow.rs` checks it.
+pub const SENTENCE_MATCH: f32 = 0.4;
 
 pub struct Engine {
     dir: std::path::PathBuf,
@@ -35,6 +43,8 @@ pub struct Engine {
     bpe: Bpe,
     speech: OnlineRecognizer,
     voice: SpeakerEmbeddingExtractor,
+    /// The model that makes the voice prints, as `voice_model` gives it.
+    pub voice_model: u64,
 }
 
 #[derive(Debug, PartialEq)]
@@ -62,6 +72,11 @@ fn loud_frames(rate: i32, samples: &[f32]) -> Vec<f32> {
         .flatten()
         .copied()
         .collect()
+}
+
+/// The size of the voice model, which tells one version from another. 0 when it is not here.
+pub fn voice_model(models: &Path) -> u64 {
+    models.join(VOICE_MODEL).metadata().map_or(0, |file| file.len())
 }
 
 fn model_path(dir: &Path, name: &str) -> Option<String> {
@@ -99,6 +114,7 @@ impl Engine {
             num_threads: 1,
             ..Default::default()
         };
+        let voice_model = voice_model(models);
         let voice = SpeakerEmbeddingExtractorConfig {
             model: model_path(models, VOICE_MODEL),
             ..Default::default()
@@ -108,6 +124,7 @@ impl Engine {
             speech: OnlineRecognizer::create(&config).ok_or("cannot load the speech model")?,
             voice: SpeakerEmbeddingExtractor::create(&voice)
                 .ok_or("cannot load the voice model")?,
+            voice_model,
             dir,
             vad,
         })
@@ -152,6 +169,27 @@ impl Engine {
         self.voice
             .compute(&stream)
             .ok_or_else(|| "voice match failed".into())
+    }
+
+    /// The voice print of a person who read `SENTENCE`. Without the words, the print would come from the room.
+    pub fn read_sentence(&self, rate: i32, audio: &[f32]) -> Result<Vec<f32>> {
+        let stream = self.speech.create_stream();
+        stream.accept_waveform(rate, &vec![0.0; rate as usize / 2]);
+        stream.accept_waveform(rate, audio);
+        stream.accept_waveform(rate, &vec![0.0; rate as usize]);
+        stream.input_finished();
+        while self.speech.is_ready(&stream) {
+            self.speech.decode(&stream);
+        }
+        let heard = self.speech.get_result(&stream).map_or(String::new(), |result| result.text.to_lowercase());
+        let wanted = SENTENCE.split(|c: char| !c.is_alphabetic()).filter(|word| !word.is_empty());
+        let (all, found) = wanted.fold((0, 0), |(all, found), word| {
+            (all + 1, found + usize::from(heard.split_whitespace().any(|heard| heard == word.to_lowercase())))
+        });
+        if found * 2 < all {
+            return Err("Crewdy did not hear the sentence. Read it again after the tone.".into());
+        }
+        self.embedding(rate, audio)
     }
 
     /// Picks one step below the strictest limit that hears all takes but one, so a tired voice still passes.

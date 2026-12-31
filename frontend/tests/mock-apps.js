@@ -58,7 +58,7 @@ Object.assign(commands, {
     return appView(openApp(app));
   }),
   remove_connection: ({ app: id }) => { mockApp(id); appStore.connected = appStore.connected.filter((app) => app.id !== id); },
-  set_app_bot: ({ app: id, bot: who, on }) => { if (window.mockAppError) throw window.mockAppError; mockApp(id).bots = [...mockApp(id).bots.filter((item) => item !== who), ...(on ? [who] : [])]; },
+  set_app_bot: async ({ app: id, bot: who, on }) => { if (window.mockAppError) throw window.mockAppError; await window.mockBotWait; mockApp(id).bots = [...mockApp(id).bots.filter((item) => item !== who), ...(on ? [who] : [])]; },
   set_bot_tool: ({ app, tool, bot: who, on }) => { const found = mockApp(app).tools.find((item) => item.name === tool); found.off_for = [...found.off_for.filter((item) => item !== who), ...(on ? [] : [who])]; },
   set_tool_class: ({ app, tool, class: level }) => { if (!["read", "write"].includes(level)) throw "Use read or write"; mockApp(app).tools.find((item) => item.name === tool).class = level; },
   add_app_source: ({ place }) => slowly(() => {

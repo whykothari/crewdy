@@ -361,7 +361,7 @@ function doneStep() {
 // Share: the person picks the messages and sees the exact file. Crewdy saves it on this computer and sends nothing.
 const MASK = "••••••";
 const DETAIL_KINDS = { email: "Email", phone: "Phone number", folder: "Folder with your user name", name: "Name" };
-const sharing = { chat: null, turns: [], details: [], picked: new Set(), kept: new Set(), tools: false, busy: false, error: "", path: "" };
+const sharing = { chat: null, name: "", turns: [], details: [], picked: new Set(), kept: new Set(), shown: [], asked: 0, tools: false, busy: false, error: "", path: "" };
 
 const shareSheet = () => flowSheet("share-chat", () => shareSheet().close());
 
@@ -369,55 +369,63 @@ async function openShare(chat) {
   let found;
   try { found = await invoke("share_preview", { chat: chat.id }); } catch (error) { return toast(String(error)); }
   if (shareSheet().open) return;
-  Object.assign(sharing, { chat, turns: found.turns, details: found.details, picked: new Set(found.turns.map((turn) => turn.id)), kept: new Set(), tools: false, busy: false, error: "", path: "" });
+  Object.assign(sharing, { chat, ...found, picked: new Set(found.turns.map((turn) => turn.id)), kept: new Set(), shown: [], asked: sharing.asked + 1, tools: false, busy: false, error: "", path: "" });
   drawShare();
   shareSheet().showModal();
   startStep(shareSheet());
 }
 
-// The same change that the core makes in the file: each detail becomes its mark, the longest one first.
-const takenOut = () => sharing.details.filter((detail) => !sharing.kept.has(detail.text));
-function sharedText(text) {
-  return takenOut().sort((a, b) => b.text.length - a.text.length).reduce((out, { text: found, mark }) => out.replaceAll(found, mark), text);
+const takenOut = () => sharing.details.filter((detail) => !sharing.kept.has(detail.text)).map((detail) => detail.text);
+// The core writes the file, so each text here comes from it.
+async function keepDetail(text, keep) {
+  if (keep) sharing.kept.add(text); else sharing.kept.delete(text);
+  const [asked, kept] = [sharing.asked + 1, [...sharing.kept]];
+  Object.assign(sharing, { asked, busy: true, error: "" });
+  drawShare();
+  let found;
+  try {
+    const { name, turns } = await invoke("share_preview", { chat: sharing.chat.id, hide: takenOut() });
+    found = { name, turns, shown: kept };
+  } catch (error) {
+    // The choices go back to the ones that the preview shows.
+    found = { kept: new Set(sharing.shown), error: String(error) };
+  }
+  // After a newer choice, or for another chat, this answer is old.
+  if (asked !== sharing.asked) return;
+  Object.assign(sharing, found);
+  sharing.busy = false;
+  drawShare();
 }
 
-const callText = ({ name, input, output }) => `${name}: ${input}${output ? `\n\n${output}` : ""}`;
-// What can go in the file, before a detail is taken out.
-const partsOf = (turn) => [turn.prompt, ...(sharing.tools ? turn.calls.map(callText) : []), turn.answer].filter(Boolean);
+// What goes in the file.
+const partsOf = (turn) => [turn.prompt, ...(sharing.tools ? turn.calls : []), turn.answer].filter(Boolean);
 const pickedTurns = () => sharing.turns.filter((turn) => sharing.picked.has(turn.id));
-
-// The names in the file, from the origin of the turn.
-function authorOf({ origin }) {
-  if (origin.startsWith(ASKED)) return nameOf(origin.slice(ASKED.length));
-  if (origin.startsWith(OUTSIDE)) return `${origin.slice(OUTSIDE.length)} (outside Crewdy)`;
-  return origin.startsWith(ROUTINE) ? "Routine" : "Person";
-}
 
 function shareTurn(turn, index) {
   const { turns, picked, tools } = sharing;
   const on = picked.has(turn.id);
-  const line = firstLine(sharedText(turn.prompt || turn.answer));
+  const line = firstLine(turn.prompt || turn.answer);
   const pick = tick(`turn-${turn.id}`, `Message ${index + 1} of ${turns.length}: ${line.slice(0, 80)}`, on, (yes) => { if (yes) picked.add(turn.id); else picked.delete(turn.id); drawShare(); });
   const from = linkButton("Start here", () => { sharing.picked = new Set(turns.slice(index).map((item) => item.id)); drawShare(); }, `Start at message ${index + 1}`);
   from.dataset.key = `start-${turn.id}`;
   const part = (className, author, ...nodes) => element("div", { className }, element("p", { className: "share-author" }, author), ...nodes);
-  const bot = [...(tools ? turn.calls.map((call) => element("pre", {}, sharedText(callText(call)))) : []), turn.answer ? element("p", { className: "share-words" }, sharedText(turn.answer)) : ""].filter(Boolean);
+  const bot = [...(tools ? turn.calls.map((call) => element("pre", {}, call)) : []), turn.answer ? element("p", { className: "share-words" }, turn.answer) : ""].filter(Boolean);
   return element("article", { className: `share-turn${on ? "" : " is-out"}` }, pick,
     on ? element("div", { className: "share-parts" },
-      turn.prompt ? part("share-me", authorOf(turn), element("p", { className: "share-words" }, sharedText(turn.prompt))) : "",
-      bot.length ? part("share-bot", pageOf(turn.bot)?.name ?? "Deleted bot", ...bot) : "")
+      turn.prompt ? part("share-me", turn.author, element("p", { className: "share-words" }, turn.prompt)) : "",
+      bot.length ? part("share-bot", turn.bot, ...bot) : "")
       : element("p", { className: "share-short muted" }, line),
     index ? from : "");
 }
 
 function detailsCard() {
   const texts = pickedTurns().flatMap(partsOf);
-  const shown = sharing.details.filter(({ text }) => texts.some((part) => part.includes(text)));
+  const shown = sharing.details.filter((detail) => [...detail.turns, ...(sharing.tools ? detail.tools : [])].some((id) => sharing.picked.has(id)));
   const keys = texts.reduce((sum, text) => sum + text.split(MASK).length - 1, 0);
   const rows = shown.map((detail) => {
     const out = !sharing.kept.has(detail.text);
     return element("label", { className: "pick" },
-      tick(`detail-${detail.text}`, `Take out ${detail.text}`, out, (yes) => { if (yes) sharing.kept.delete(detail.text); else sharing.kept.add(detail.text); drawShare(); }),
+      tick(`detail-${detail.text}`, `Take out ${detail.text}`, out, (yes) => keepDetail(detail.text, !yes)),
       element("span", { className: "label" }, element("span", { className: out ? "share-gone" : "" }, detail.text), element("span", { className: "muted" }, `${DETAIL_KINDS[detail.kind] ?? "Private detail"} · ${out ? "taken out" : "stays in the file"}`)));
   });
   return [
@@ -427,7 +435,7 @@ function detailsCard() {
 }
 
 function shareStep() {
-  const { chat, turns, picked, tools, busy, error } = sharing;
+  const { chat, name, turns, picked, tools, busy, error } = sharing;
   const count = picked.size;
   const all = tick("share-all", "All messages", count === turns.length, (yes) => { sharing.picked = new Set(yes ? turns.map((turn) => turn.id) : []); drawShare(); });
   all.indeterminate = count > 0 && count < turns.length;
@@ -447,7 +455,7 @@ function shareStep() {
         element("h3", {}, "Private details"),
         ...detailsCard()),
       element("section", { className: "share-file", ariaLabel: "The file", tabIndex: 0 },
-        element("p", { className: "share-name" }, sharedText(chat.name)), element("p", { className: "muted" }, "A read-only copy of a Crewdy chat"), ...turns.map(shareTurn))],
+        element("p", { className: "share-name" }, name), element("p", { className: "muted" }, "A read-only copy of a Crewdy chat"), ...turns.map(shareTurn))],
     note: "Anyone who gets the file can read it, and you cannot take it back.",
     error,
     buttons: [flowButton("Cancel", () => shareSheet().close()), flowButton("Save File", saveShare, "default", busy || !count)],
@@ -480,7 +488,7 @@ async function saveShare() {
   Object.assign(sharing, { busy: true, error: "" });
   drawShare();
   try {
-    sharing.path = await invoke("share_chat", { chat: chat.id, turns: pickedTurns().map((turn) => turn.id), tools, hide: takenOut().map((detail) => detail.text) });
+    sharing.path = await invoke("share_chat", { chat: chat.id, turns: pickedTurns().map((turn) => turn.id), tools, hide: takenOut() });
   } catch (error) {
     sharing.error = String(error);
   }

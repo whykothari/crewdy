@@ -1182,10 +1182,11 @@ function renderComposer(assistant, changedBot) {
   const voice = document.getElementById("voice");
   // As in Grok: the round button is voice until there is text, then it sends.
   voice.classList.toggle("send", hasText);
-  voice.classList.toggle("paused", !hasText && !view.listening);
+  const hears = view.listening && view.models;
+  voice.classList.toggle("paused", !hasText && !hears);
   voice.disabled = sending;
-  voice.ariaPressed = hasText ? null : String(view.listening);
-  const label = hasText ? "Send (Return)" : view.listening ? "Crewdy listens for wake names. Click to pause." : "Wake names are paused. Click to listen again.";
+  voice.ariaPressed = hasText ? null : String(hears);
+  const label = hasText ? "Send (Return)" : !view.models ? NO_MODELS : view.listening ? "Crewdy listens for wake names. Click to pause." : "Wake names are paused. Click to listen again.";
   voice.title = label;
   voice.ariaLabel = hasText ? "Send" : "Listening";
   const turn = lastTurn(assistant);
@@ -1890,6 +1891,7 @@ async function loadList(command, id, args) {
   const asked = (entry.asked += 1);
   try {
     const list = await invoke(command, args);
+    if (press) await press;
     const json = JSON.stringify(list);
     // An answer to an older question is of no use, and the same answer needs no redraw.
     if (asked !== entry.asked || json === entry.json) return true;
@@ -2465,11 +2467,13 @@ const sheet = {
   dialog: document.getElementById("teach"),
   assistant: null,
   name: "",
+  // The sentence to read, in place of a name.
+  sentence: "",
   running: false,
 };
 
 function drawTakes(current) {
-  document.getElementById("teach-takes").replaceChildren(...Array.from({ length: TAKES }, (_, index) => {
+  document.getElementById("teach-takes").replaceChildren(...Array.from({ length: sheet.sentence ? 1 : TAKES }, (_, index) => {
     const take = index + 1;
     const state = take < current ? "done" : take === current ? "now" : "";
     return element("li", { className: state, ariaLabel: `Take ${take}` });
@@ -2483,14 +2487,27 @@ function sheetStatus(text, tone = "") {
 }
 
 function openTeach(assistant, name) {
-  Object.assign(sheet, { assistant, name, running: false });
+  Object.assign(sheet, { assistant, name, sentence: "", running: false });
   const say = `Say “${name}” after each tone, 5 times, in your normal voice.`;
   // The name is also the wake word, so a rename saves only after the 5 takes.
   const [title, text] = name.toLowerCase() === assistant.name.toLowerCase()
     ? [`Teach “${name}”`, `${say} Crewdy then wakes ${name} when it hears the name.`]
     : [`Rename to “${name}”`, `${say} Crewdy uses the new name after the 5 takes. Until then, the name stays “${assistant.name}”.`];
+  showTeach(title, text, "Cancel");
+}
+
+// One sentence for the voice print of the person. It comes after the takes of a name, or from the Setup Checklist.
+function openSentence(taught = "") {
+  Object.assign(sheet, { sentence: view.sentence, running: false });
+  const before = taught ? `Crewdy now wakes ${taught} when you say “${taught}”. ` : "";
+  showTeach("Read one sentence", `${before}Read this aloud after the tone, in your normal voice. It helps Crewdy tell your voice from others. You do it once for all bots.`, taught ? "Skip" : "Cancel");
+}
+
+function showTeach(title, text, leave) {
   document.getElementById("teach-title").textContent = title;
   document.getElementById("teach-text").textContent = text;
+  document.getElementById("teach-cancel").textContent = leave;
+  Object.assign(document.getElementById("teach-sentence"), { textContent: sheet.sentence, hidden: !sheet.sentence });
   drawTakes(0);
   sheetStatus("");
   const start = document.getElementById("teach-start");
@@ -2508,11 +2525,12 @@ async function runTeach() {
   drawTakes(1);
   sheetStatus("Get ready");
   try {
-    const name = await invoke("teach_wake_name", { bot: sheet.assistant.id, name: sheet.name });
+    const name = sheet.sentence ? await invoke("record_sentence", {}) : await invoke("teach_wake_name", { bot: sheet.assistant.id, name: sheet.name });
     drawTakes(TAKES + 1);
-    sheetStatus(`Crewdy now wakes ${name} when you say “${name}”`, "ok");
+    sheetStatus(name ? `Crewdy now wakes ${name} when you say “${name}”` : "Crewdy knows your voice better now", "ok");
     start.textContent = "Done";
     await refresh();
+    if (name && view.sentence && !view.sentence_read && sheet.dialog.open) openSentence(name);
   } catch (error) {
     if (!sheet.dialog.open) return;
     sheetStatus(String(error), "no");
@@ -2526,7 +2544,8 @@ async function runTeach() {
 listen("training", ({ payload }) => {
   if (!sheet.running) return;
   drawTakes(payload);
-  sheetStatus(payload > TAKES ? "Checking the takes…" : `Say “${sheet.name}” now, ${payload} of ${TAKES}`);
+  if (sheet.sentence) sheetStatus(payload > 1 ? "Checking…" : "Read it aloud now");
+  else sheetStatus(payload > TAKES ? "Checking the takes…" : `Say “${sheet.name}” now, ${payload} of ${TAKES}`);
 });
 
 async function closeTeach() {
@@ -2900,9 +2919,33 @@ function choosePrimary(current) {
   });
 }
 
+// A click counts only when the mouse goes up on the node where it went down. So a redraw from new data waits for the end of
+// a press, and at most for PRESS_MS, because a drag of a scroll bar can end with no event.
+const PRESS_MS = 1000;
+let press = null;
+let resume = null;
+let pressTimer = 0;
+function endPress() {
+  clearTimeout(pressTimer);
+  // What waited goes on after the work of the click.
+  if (resume) setTimeout(resume);
+  press = resume = null;
+}
+document.addEventListener("pointerdown", () => {
+  endPress();
+  press = new Promise((resolve) => { resume = resolve; });
+  pressTimer = setTimeout(endPress, PRESS_MS);
+}, true);
+// The browser knows the node of the click by now, so what the click starts can draw at once.
+document.addEventListener("click", endPress, true);
+// A press with no click, as at the end of a drag.
+for (const end of ["pointerup", "pointercancel"]) document.addEventListener(end, () => setTimeout(endPress), true);
+
 async function readView() {
   const before = view?.page;
-  view = await invoke("view");
+  const now = await invoke("view");
+  if (press) return press.then(readView);
+  view = now;
   // A wake name or a new bot opens its chat over Tasks and Pages.
   if (before !== undefined && view.page !== before) screen = "";
   mergeLog();
@@ -2925,11 +2968,14 @@ function refresh() {
   return (readNext ??= reading.catch(() => {}).then(() => { readNext = null; return refresh(); }));
 }
 
+const NO_MODELS = "Crewdy hears no wake names without the speech models. Click to open the Setup Checklist.";
+
 function renderListenPill() {
   const pill = document.getElementById("listen-toggle");
-  pill.ariaPressed = String(view.listening);
-  pill.querySelector(".label").textContent = view.listening ? "Listening" : "Paused";
-  pill.title = view.listening
+  pill.ariaPressed = String(view.listening && view.models);
+  pill.querySelector(".label").textContent = !view.models ? "No speech models" : view.listening ? "Listening" : "Paused";
+  pill.title = !view.models ? NO_MODELS
+    : view.listening
     ? "Crewdy listens for wake names. Click to pause and turn the microphone off."
     : "Wake names are paused and the microphone is off. Click to listen again.";
   pill.ariaLabel = pill.title;
@@ -3695,6 +3741,7 @@ function stepBot(step) {
 }
 
 async function toggleListening() {
+  if (!view.models) return openSetup();
   try {
     const settings = await invoke("settings");
     await invoke("set_settings", { settings: { ...settings, listening: !settings.listening } });

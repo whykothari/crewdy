@@ -3,7 +3,7 @@
 use crate::api::Crewdy;
 use crate::history::cut;
 use crate::redact::redact;
-use crate::speech::Engine;
+use crate::speech::{Engine, VOICE_MODEL_SIZE, voice_model};
 use crate::state::{State, now};
 use crate::{Result, apps, browser, harness, models_dir, platform, state_path};
 use crewdy_protocol::{Check, Harness, Usage};
@@ -50,6 +50,23 @@ fn git_line() -> Check {
     }
 }
 
+/// How well Crewdy knows the voice of the person. Nothing before the first wake name.
+fn voice_line(state: &State, model: u64) -> Option<Check> {
+    if model != VOICE_MODEL_SIZE {
+        return Some(line("voice-model", "Voice match", NEEDS, "The voice model on this computer is old. With it, voice match is weak: other people can talk to your bots.", ""));
+    }
+    let nothing = state.words.is_empty() && state.voice.is_empty() && state.sentence.is_empty();
+    (!nothing).then(|| {
+        if !state.knows_voice(model) {
+            line("voice", "Voice match", NEEDS, "Your recordings come from another voice model, so Crewdy does not know your voice", "Teach the wake name of a bot again on its page.")
+        } else if state.sentence.is_empty() {
+            line("sentence", "Voice match", OPTIONAL, "Crewdy knows your voice only from the wake names. Read one sentence aloud, and it knows you better.", "")
+        } else {
+            line("voice", "Voice match", READY, "Crewdy knows your voice from the wake names and one sentence", "")
+        }
+    })
+}
+
 impl Crewdy {
     /// Checks everything that Crewdy needs, with the real thing each time. It is slow.
     pub(crate) fn run_checks(&'static self) -> Result<Vec<Check>> {
@@ -66,11 +83,14 @@ impl Crewdy {
                 line("microphone", "Microphone", NEEDS, &error.to_string(), fix)
             }
         });
-        lines.push(if Engine::models_installed(&models_dir()) {
+        let state = State::load(&state_path())?;
+        let installed = Engine::models_installed(&models_dir());
+        lines.push(if installed {
             line("models", "Speech models", READY, "On this computer", "")
         } else {
             line("models", "Speech models", NEEDS, "Crewdy cannot hear wake names without them", "Run crewdy fetch-models in a terminal.")
         });
+        lines.extend(voice_line(&state, voice_model(&models_dir())).filter(|_| installed));
         lines.push(if self.voices().is_empty() {
             line("speech", "Reply voice", OPTIONAL, "Crewdy found no voice", "Install Speech Dispatcher (spd-say) with your package manager.")
         } else {
@@ -92,7 +112,6 @@ impl Crewdy {
                 _ => line(&id, &app.name, NEEDS, if app.problem.is_empty() { "Not connected" } else { &app.problem }, "Open Connect Apps."),
             });
         }
-        let state = State::load(&state_path())?;
         for bot in state.sidebar_order() {
             let agent = agents.iter().find(|agent| agent.id == bot.harness);
             let id = format!("bot:{}", bot.id);
@@ -138,6 +157,21 @@ impl Crewdy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_checklist_says_how_well_crewdy_knows_the_voice() {
+        let mut state = State::default();
+        let of = |state: &State, model| voice_line(state, model).map(|line| (line.id, line.status));
+        let line = |id: &str, status: &str| Some((id.to_string(), status.to_string()));
+        assert_eq!(of(&state, VOICE_MODEL_SIZE), None);
+        assert_eq!(of(&state, VOICE_MODEL_SIZE - 1), line("voice-model", NEEDS));
+        state.voice = vec![1.0];
+        assert_eq!(of(&state, VOICE_MODEL_SIZE), line("sentence", OPTIONAL));
+        state.set_sentence(vec![1.0], VOICE_MODEL_SIZE).unwrap();
+        assert_eq!(of(&state, VOICE_MODEL_SIZE), line("voice", READY));
+        state.voice_model = 1;
+        assert_eq!(of(&state, VOICE_MODEL_SIZE), line("voice", NEEDS));
+    }
 
     fn agent(id: &str, status: &str, problem: &str) -> Harness {
         Harness { id: id.into(), name: id.into(), status: status.into(), problem: problem.into(), ..Harness::default() }

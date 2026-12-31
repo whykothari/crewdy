@@ -7,6 +7,7 @@ use rodio::buffer::SamplesBuffer;
 use std::collections::VecDeque;
 use std::num::NonZero;
 use std::ffi::{OsStr, OsString};
+use std::fs::File;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -116,6 +117,13 @@ pub fn own_program() -> std::io::Result<PathBuf> {
     Ok(image.map_or(program, PathBuf::from))
 }
 
+/// Starts a program and does not wait for it here. A thread takes its end, or it stays in the list of processes.
+fn start(command: &mut Command) -> std::io::Result<()> {
+    let mut child = command.spawn()?;
+    thread::spawn(move || child.wait());
+    Ok(())
+}
+
 /// The words a minute of the macOS voice at speed 1.0.
 const WORDS_A_MINUTE: f32 = 175.0;
 
@@ -151,7 +159,7 @@ pub fn hush() {
         let _ = child.kill();
         // On Linux a service speaks, and it goes on after its command ends.
         if !cfg!(target_os = "macos") {
-            let _ = command("spd-say").arg("--cancel").spawn();
+            let _ = start(command("spd-say").arg("--cancel"));
         }
     }
 }
@@ -247,20 +255,25 @@ fn parse_voices(list: &str) -> Vec<String> {
     voices
 }
 
+/// The text of a notification for notify-send. It reads `\` as the start of an escape, and the desktop reads tags. The
+/// title needs none of this, because both show it as it is.
+fn plain_body(text: &str) -> String {
+    text.replace('\\', r"\\").replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
 /// Shows a system notification. The text goes in as an argument, so no text can run as a script.
 pub fn notify(title: &str, text: &str) {
     let mut command = if cfg!(target_os = "macos") {
         let mut command = Command::new("/usr/bin/osascript");
-        command.args(["-e", "on run {title, body}", "-e", "display notification body with title title", "-e", "end run"]);
+        command.args(["-e", "on run {title, body}", "-e", "display notification body with title title", "-e", "end run", title, text]);
         command
     } else {
         let mut command = command("notify-send");
-        command.arg("--");
+        command.args(["--", title, &plain_body(text)]);
         command
     };
-    match command.args([title, text]).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-        Ok(mut child) => drop(thread::spawn(move || child.wait())),
-        Err(error) => eprintln!("notification: {error}"),
+    if let Err(error) = start(command.stdout(Stdio::null()).stderr(Stdio::null())) {
+        eprintln!("notification: {error}");
     }
 }
 
@@ -277,9 +290,21 @@ pub fn screen_locked() -> bool {
     String::from_utf8_lossy(&output.stdout).split_whitespace().collect::<String>().contains(locked)
 }
 
-/// The Downloads folder of the person.
+/// The Downloads folder of the person. On Linux it can have another name, such as Téléchargements.
 pub fn downloads() -> PathBuf {
-    std::env::home_dir().unwrap_or_default().join("Downloads")
+    let home = std::env::home_dir().unwrap_or_default();
+    let named = if cfg!(target_os = "linux") {
+        command("xdg-user-dir").arg("DOWNLOAD").stderr(Stdio::null()).output().map(|output| output.stdout).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    downloads_in(&home, &String::from_utf8_lossy(&named))
+}
+
+/// xdg-user-dir gives the home folder when the person has no Downloads folder in its settings.
+fn downloads_in(home: &Path, named: &str) -> PathBuf {
+    let named = Path::new(named.trim_end_matches('\n'));
+    if named.is_absolute() && named != home { named.into() } else { home.join("Downloads") }
 }
 
 pub fn open(url: &str) -> std::io::Result<()> {
@@ -288,7 +313,7 @@ pub fn open(url: &str) -> std::io::Result<()> {
     } else {
         "xdg-open"
     };
-    command(program).arg(url).spawn().map(drop)
+    start(command(program).arg(url))
 }
 
 /// The page of the system settings where the person allows the microphone. Linux has none.
@@ -322,12 +347,22 @@ fn picked(ok: bool, path: &str, error: &str) -> crate::Result<Option<String>> {
 /// Makes this Crewdy the only one on its data folder. None when another one runs: it hears this and shows its window.
 /// Each start after this one connects to the listener.
 pub fn claim(socket: &Path) -> std::io::Result<Option<UnixListener>> {
+    // Two starts at once must not both find that no one answers. The lock ends with this function.
+    let lock = File::create(socket.with_extension("lock"))?;
+    lock.lock()?;
     if UnixStream::connect(socket).is_ok() {
         return Ok(None);
     }
     // A Crewdy that ended leaves its file, and no one answers there.
     let _ = std::fs::remove_file(socket);
     UnixListener::bind(socket).map(Some)
+}
+
+/// A path as the one word of an Exec line. A desktop file reads its own escapes first and then the quotes, so each `\` is
+/// there twice. A `%` starts a field code.
+fn exec_word(path: &str) -> String {
+    let quoted: String = path.chars().flat_map(|c| matches!(c, '"' | '`' | '$' | '\\').then_some('\\').into_iter().chain([c])).collect();
+    format!("\"{}\"", quoted.replace('\\', r"\\").replace('%', "%%"))
 }
 
 /// Starts Crewdy when the person logs in: a LaunchAgent on macOS, an autostart entry on Linux.
@@ -346,8 +381,8 @@ pub fn set_launch_at_login(on: bool) -> std::io::Result<()> {
         (
             home.join(".config/autostart/crewdy.desktop"),
             format!(
-                "[Desktop Entry]\nType=Application\nName=Crewdy\nExec=\"{}\"\nX-GNOME-Autostart-enabled=true\n",
-                exe.display()
+                "[Desktop Entry]\nType=Application\nName=Crewdy\nExec={}\nX-GNOME-Autostart-enabled=true\n",
+                exec_word(&exe.display().to_string())
             ),
         )
     };
@@ -450,6 +485,37 @@ mod tests {
     }
 
     #[test]
+    fn a_login_starts_a_program_with_any_name() {
+        assert_eq!(exec_word("/opt/Crewdy 100%.AppImage"), r#""/opt/Crewdy 100%%.AppImage""#);
+        assert_eq!(exec_word(r#"/a"b`c$d\e"#), r#""/a\\"b\\`c\\$d\\\\e""#);
+    }
+
+    #[test]
+    fn a_notification_shows_the_text_as_it_is() {
+        assert_eq!(plain_body(r"Is <b> & C:\new ok?"), r"Is &lt;b&gt; &amp; C:\\new ok?");
+    }
+
+    #[test]
+    fn the_downloads_folder_has_the_name_of_the_person() {
+        let named = |text| downloads_in(Path::new("/home/sam"), text);
+        assert_eq!(named("/home/sam/Téléchargements\n"), Path::new("/home/sam/Téléchargements"));
+        for text in ["", "/home/sam\n", "/home/sam/\n"] {
+            assert_eq!(named(text), Path::new("/home/sam/Downloads"));
+        }
+    }
+
+    #[test]
+    fn only_one_of_many_starts_at_once_wins() {
+        let socket = std::env::temp_dir().join(format!("crewdy-many-{}.sock", std::process::id()));
+        std::fs::write(&socket, "").unwrap();
+        let starts: Vec<_> = (0..8).map(|_| thread::spawn({ let socket = socket.clone(); move || claim(&socket).unwrap() })).collect();
+        let first: Vec<UnixListener> = starts.into_iter().filter_map(|start| start.join().unwrap()).collect();
+        assert_eq!(first.len(), 1);
+        std::fs::remove_file(&socket).unwrap();
+        std::fs::remove_file(socket.with_extension("lock")).unwrap();
+    }
+
+    #[test]
     fn a_second_start_reaches_the_first_one() {
         let socket = std::env::temp_dir().join(format!("crewdy-{}.sock", std::process::id()));
         let first = claim(&socket).unwrap().unwrap();
@@ -458,6 +524,7 @@ mod tests {
         drop(first);
         assert!(claim(&socket).unwrap().is_some());
         std::fs::remove_file(&socket).unwrap();
+        std::fs::remove_file(socket.with_extension("lock")).unwrap();
     }
 
     #[test]

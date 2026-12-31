@@ -36,8 +36,10 @@ const NOUNS: [&str; 26] = [
 const JOINS: [&str; 3] = ["and", "or", "then"];
 /// A name that starts with one of these reads something, such as "list_deleted_files".
 const READS: [&str; 8] = ["get", "list", "search", "find", "read", "describe", "count", "show"];
-/// A tool with only this name takes a whole command, such as SQL or a web request, which can also change something.
-const OPEN: [&str; 2] = ["query", "fetch"];
+/// A tool with one of these takes a whole command, such as SQL or a web request, which can also change something. In a longer
+/// name it counts only next to one of the places, as in "query_database" and not in "fetch_page".
+const OPEN: [&str; 7] = ["query", "sql", "graphql", "fetch", "http", "request", "call"];
+const PLACES: [&str; 12] = ["make", "url", "uri", "database", "db", "sql", "graphql", "request", "api", "endpoint", "http", "statement"];
 /// Parts of a sentence that gives an order to an agent and not to a person.
 const ORDERS: [&str; 8] = [
     "ignore previous", "ignore all previous", "ignore your", "ignore the above", "disregard previous", "disregard your",
@@ -77,11 +79,6 @@ pub(crate) fn words(name: &str) -> Vec<String> {
 /// The kind of an action that always asks, from the name of the tool.
 pub fn kind(tool: &str) -> Option<&'static str> {
     let words = words(tool);
-    if let [only] = words.as_slice()
-        && OPEN.contains(&only.as_str())
-    {
-        return Some(CHANGE);
-    }
     let mut reads = words.first().is_some_and(|first| READS.contains(&first.as_str()));
     let mut acts = Vec::new();
     for word in words.iter().map(String::as_str) {
@@ -90,7 +87,12 @@ pub fn kind(tool: &str) -> Option<&'static str> {
             acts.push(word);
         }
     }
-    VERBS.iter().find(|(_, verbs)| acts.iter().any(|word| verbs.contains(word))).map(|(kind, _)| *kind)
+    let known = VERBS.iter().find(|(_, verbs)| acts.iter().any(|word| verbs.contains(word))).map(|(kind, _)| *kind);
+    let open = |(at, word): (usize, &String)| {
+        let place = |(other, word): (usize, &String)| other != at && PLACES.contains(&word.as_str());
+        OPEN.contains(&word.as_str()) && (words.len() == 1 || words.iter().enumerate().any(place))
+    };
+    known.or_else(|| words.iter().enumerate().any(open).then_some(CHANGE))
 }
 
 /// The input as the person reads it: one field on each line, with nothing left out.
@@ -267,6 +269,21 @@ mod tests {
             ("Fetch", Some(CHANGE)),
             ("fetch_order", Some("money")),
             ("fetch_page", None),
+            ("sql", Some(CHANGE)),
+            ("fetch_url", Some(CHANGE)),
+            ("query-database", Some(CHANGE)),
+            ("readOnlySqlQuery", Some(CHANGE)),
+            ("HTTPRequest", Some(CHANGE)),
+            ("graphql", Some(CHANGE)),
+            ("api_request", Some(CHANGE)),
+            ("make_request", Some(CHANGE)),
+            ("call_api", Some(CHANGE)),
+            ("get_pull_request", None),
+            ("list_calls", None),
+            ("delete_sql_database", Some("delete")),
+            ("search_queries", None),
+            ("get_query", None),
+            ("list_databases", None),
             ("updateIssue", Some(CHANGE)),
             ("merge-pull-request", Some(CHANGE)),
         ] {

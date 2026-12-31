@@ -31,7 +31,9 @@ const access = {
   problems: new Map(),
   tests: new Map(),
   asked: new Set(),
-  saving: false,
+  // How many changes are not saved yet. Each one waits for the one before it.
+  saving: 0,
+  last: Promise.resolve(),
 };
 const accessOf = (id) => listOf("sandbox", id);
 const draftOf = (id) => {
@@ -61,19 +63,25 @@ function confirmAccess(id, lines) {
   return new Promise((resolve) => dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true }));
 }
 
-// wanted is null when the bot follows the choice for all bots. from is the box that the change came from, if any.
-async function saveAccess(id, wanted, from = "") {
-  if (access.saving) return;
-  access.saving = true;
+// change makes the new choice from the one that holds when its turn comes. It is null when the bot follows the choice for
+// all bots. from is the box that the change came from, if any.
+function saveAccess(id, change, from = "") {
+  const typed = from && draftOf(id)[from];
+  access.saving += 1;
+  access.last = access.last.then(() => saveNow(id, change, from, typed));
+}
+
+async function saveNow(id, change, from, typed) {
   access.problems.delete(id);
-  const args = { bot: id || null, sandbox: wanted };
   try {
+    const { own, all } = accessOf(id);
+    const args = { bot: id || null, sandbox: change && change(own ?? all) };
     const opened = await invoke("set_sandbox", args);
     if (opened.length) {
       if (!await confirmAccess(id, opened)) return;
       await invoke("set_sandbox", { ...args, yes: true });
     }
-    if (from) draftOf(id)[from] = "";
+    if (from && draftOf(id)[from] === typed) draftOf(id)[from] = "";
     access.tests.clear();
     await Promise.all([refresh(), ...[...access.asked].map(loadAccess)]);
     // The other settings save all values at once, so they must not bring the old choice back.
@@ -81,7 +89,7 @@ async function saveAccess(id, wanted, from = "") {
   } catch (error) {
     access.problems.set(id, { from, text: String(error) });
   } finally {
-    access.saving = false;
+    access.saving -= 1;
     drawAccess();
   }
 }
@@ -114,26 +122,26 @@ function removeButton(label, run) {
 }
 
 function siteList(id, sandbox) {
-  const save = (sites, from) => saveAccess(id, { ...sandbox, sites }, from);
+  const save = (change, from) => saveAccess(id, (now) => ({ ...now, sites: change(now.sites) }), from);
   return [
     element("p", { className: "access-head" }, "Web sites for commands"),
     element("div", { className: "access-sites", role: "group", ariaLabel: "Web sites for commands" }, ...(sandbox.sites.length
-      ? sandbox.sites.map((site) => element("span", { className: "chip" }, element("span", { className: "chip-name", title: site }, site), removeButton(site, () => save(sandbox.sites.filter((other) => other !== site)))))
+      ? sandbox.sites.map((site) => element("span", { className: "chip" }, element("span", { className: "chip-name", title: site }, site), removeButton(site, () => save((sites) => sites.filter((other) => other !== site)))))
       : [element("span", { className: "muted" }, "No web sites, so commands reach none")])),
-    addLine(id, "site", "Add a web site", "example.com or *.example.com", (site) => save([...sandbox.sites, site], "site"))];
+    addLine(id, "site", "Add a web site", "example.com or *.example.com", (site) => save((sites) => [...sites, site], "site"))];
 }
 
 function folderList(id, sandbox) {
-  const save = (folders, from) => saveAccess(id, { ...sandbox, folders }, from);
+  const save = (change, from) => saveAccess(id, (now) => ({ ...now, folders: change(now.folders) }), from);
   const line = (folder) => element("div", { className: "access-folder", dataset: { key: `folder-${folder.path}` } },
     element("span", { className: "access-path", title: folder.path }, element("bdi", {}, folder.path)),
     popup(`What the bot can do in ${folder.path}`, FOLDER_CHOICES, folder.write ? "write" : "read",
-      (value) => save(sandbox.folders.map((other) => (other === folder ? { ...folder, write: value === "write" } : other)))),
-    removeButton(folder.path, () => save(sandbox.folders.filter((other) => other !== folder))));
+      (value) => save((folders) => folders.map((other) => (other.path === folder.path ? { ...other, write: value === "write" } : other)))),
+    removeButton(folder.path, () => save((folders) => folders.filter((other) => other.path !== folder.path))));
   const choose = linkButton("Choose a folder…", async () => {
     try {
       const path = await invoke("pick_folder", {});
-      if (path) save([...sandbox.folders, { path, write: false }], "folder");
+      if (path) save((folders) => [...folders, { path, write: false }], "folder");
     } catch (error) {
       access.problems.set(id, { from: "folder", text: String(error) });
       drawAccess();
@@ -142,7 +150,7 @@ function folderList(id, sandbox) {
   return [
     element("div", { className: "access-top" }, element("p", { className: "access-head" }, "Your folders"), choose),
     sandbox.folders.length ? element("div", { className: "access-folders" }, ...sandbox.folders.map(line)) : element("p", { className: "muted" }, "None. A bot works in its own folder."),
-    addLine(id, "folder", "Add a folder", "~/Documents/Notes", (path) => save([...sandbox.folders, { path, write: false }], "folder"))];
+    addLine(id, "folder", "Add a folder", "~/Documents/Notes", (path) => save((folders) => [...folders, { path, write: false }], "folder"))];
 }
 
 // The levels as radio buttons, then the lists that belong to the chosen level.
@@ -159,7 +167,7 @@ function accessEditor(id) {
   return [
     element("div", { className: "card", role: "radiogroup", ariaLabel: id ? `What ${nameOf(id)} can reach` : "What your bots can reach" },
       id ? line("same", "Same as all bots", `Now ${levelName(all.preset)}. You choose it in Settings, Access.`, null) : "",
-      ...ACCESS_LEVELS.map(([preset, name, text]) => line(preset, name, text, { ...(sandbox ?? all), preset }))),
+      ...ACCESS_LEVELS.map(([preset, name, text]) => line(preset, name, text, (now) => ({ ...now, preset })))),
     accessProblem(id, ""),
     ...(sandbox?.preset === "standard" ? siteList(id, sandbox) : []),
     ...(sandbox ? folderList(id, sandbox) : [])];
@@ -318,7 +326,7 @@ async function runChecks() {
 
 // The one thing that Crewdy can do for a line, or none. The words of the core name the command or the page.
 function fixFor({ id, status, fix }) {
-  if (status === "ready") return null;
+  if (status === "ready") return id === "voice" && view.sentence ? ["Read the sentence again…", () => openSentence()] : null;
   const setupSheet = document.getElementById("setup");
   const leave = (run) => () => { setupSheet.close(); run(); };
   if (id === "first-bot") return ["Add a bot", leave(() => openAddBot())];
@@ -333,14 +341,24 @@ function fixFor({ id, status, fix }) {
   const command = fix.match(/^Run (.+?) in (?:a terminal|the Crewdy folder)/)?.[1];
   if (command) return ["Copy the command", () => copyText(command).then((copied) => copied && toast(`Copied: ${command}`))];
   if (id === "models") return [view.models_fetch?.problem ? "Try again" : "Get the speech models", () => invoke("fetch_models", {}).then(refresh).catch((error) => toast(String(error)))];
+  if (id === "voice-model") return ["Get the new model…", replaceVoiceModel];
+  if (id === "sentence") return ["Record one sentence…", () => openSentence()];
   if (id === "microphone" && MAC) return ["Open settings", () => invoke("open_link", { name: "microphone" }).catch((error) => toast(String(error)))];
   const site = fix.match(/ from ([a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/[a-z0-9-]+)*)/)?.[1];
   return site ? ["Open the page", () => MARKDOWN_ACTIONS.open(`https://${site}`)] : null;
 }
 
+// The recordings of the old model do not work with the new one, so the person says yes before anything changes.
+async function replaceVoiceModel() {
+  const yes = await confirmSheet("Get the new voice model?",
+    "Crewdy downloads 30 MB. Then it forgets your voice and all wake names, because the new model cannot use the old recordings. Record each wake name again after that. Your bots, chats, and avatars stay.",
+    "Get It and Forget My Voice");
+  if (yes) invoke("replace_voice_model", {}).then(refresh).catch((error) => toast(String(error)));
+}
+
 const megabytes = (bytes) => Math.round(bytes / 1_000_000);
 
-// The speech models while they come to this computer, or why they did not.
+// The speech models, or only the voice model, while they come to this computer, or why they did not.
 function fetchLine(check, sign) {
   const { done, total, problem } = view.models_fetch;
   if (problem) return checkLine({ ...check, detail: problem, fix: "" }, sign);
@@ -381,7 +399,7 @@ function renderSetup() {
   const shown = checks.list ? CHECK_GROUPS.map(([status, title, sign]) => [title, sign, list.filter((check) => check.status === status)]).filter(([, , items]) => items.length) : [];
   keepFocus(box, () => box.replaceChildren(...shown.map(([title, sign, items]) => element("section", { ariaLabel: title },
     element("p", { className: "check-head" }, title, element("span", { className: "muted" }, String(items.length))),
-    element("ul", { className: "card checks" }, ...items.map((check) => (check.id === "models" && check.status !== "ready" && view.models_fetch ? fetchLine : checkLine)(check, sign)))))));
+    element("ul", { className: "card checks" }, ...items.map((check) => (["models", "voice-model"].includes(check.id) && check.status !== "ready" && view.models_fetch ? fetchLine : checkLine)(check, sign)))))));
 }
 
 function openSetup() {
@@ -389,6 +407,9 @@ function openSetup() {
   document.getElementById("setup").showModal();
   runChecks();
 }
+
+// A sentence that the person read from the checklist changes a line of it.
+document.getElementById("teach").addEventListener("close", () => { if (document.getElementById("setup").open) runChecks(); });
 
 // The voice extras: how long an answer needs no wake name, and speech over a bot.
 const ANSWER_SECONDS = [0, 5, 8, 12, 20, 30];

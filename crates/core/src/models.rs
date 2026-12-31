@@ -3,9 +3,10 @@
 
 use crate::api::Crewdy;
 use crate::harness::{self, find_program, signal};
-use crate::speech::{Engine, SPEECH_MODEL};
+use crate::speech::{Engine, SPEECH_MODEL, VOICE_MODEL, VOICE_MODEL_SIZE, voice_model};
 use crate::{Result, models_dir, platform};
 use crewdy_protocol::ModelsFetch;
+use std::fs::DirEntry;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -15,24 +16,33 @@ use std::time::Duration;
 const SCRIPT: &str = include_str!("../../../scripts/fetch-models.sh");
 /// The download sizes at the addresses in the script: the archive of the speech model, and all three files.
 const ARCHIVE: u64 = 310_414_022;
-const TOTAL: u64 = ARCHIVE + 643_854 + 29_596_979;
+const TOTAL: u64 = ARCHIVE + 643_854 + VOICE_MODEL_SIZE;
 const LOOK: Duration = Duration::from_millis(250);
 
-fn command(folder: &Path) -> Result<Command> {
+/// The download to `folder`. A file `again` comes also when one with this name is there, and replaces it only when it is right.
+fn command(folder: &Path, again: &str) -> Result<Command> {
     let mut command = platform::command(find_program("bash").ok_or("Crewdy needs bash to get the speech models")?);
-    command.args(["-c", SCRIPT, "crewdy"]).arg(folder);
+    command.args(["-c", SCRIPT, "crewdy"]).arg(folder).arg(again);
     Ok(command)
 }
 
-/// The bytes that are here so far. The script downloads to a folder `.new.…` and moves each part out of it at its end.
-fn done(models: &Path) -> u64 {
-    let files = |folder: &Path| std::fs::read_dir(folder).into_iter().flatten().flatten().collect::<Vec<_>>();
-    let size = |folder: &Path| -> u64 {
-        files(folder).iter().filter_map(|file| file.metadata().ok()).filter(|file| file.is_file()).map(|file| file.len()).sum()
-    };
+fn files(folder: &Path) -> Vec<DirEntry> {
+    std::fs::read_dir(folder).into_iter().flatten().flatten().collect()
+}
+
+fn size(folder: &Path) -> u64 {
+    files(folder).iter().filter_map(|file| file.metadata().ok()).filter(|file| file.is_file()).map(|file| file.len()).sum()
+}
+
+/// The bytes on their way. The script downloads to a folder `.new.…` and moves each part out of it at its end.
+fn coming(models: &Path) -> u64 {
     let new = files(models).into_iter().filter(|file| file.file_name().to_string_lossy().starts_with(".new."));
-    let archive = if models.join(SPEECH_MODEL).exists() { ARCHIVE } else { 0 };
-    size(models) + archive + new.map(|folder| size(&folder.path())).sum::<u64>()
+    new.map(|folder| size(&folder.path())).sum()
+}
+
+/// The bytes that are here so far.
+fn done(models: &Path) -> u64 {
+    size(models) + coming(models) + if models.join(SPEECH_MODEL).exists() { ARCHIVE } else { 0 }
 }
 
 /// Runs the download to its end. It ends early when `stopped` says so.
@@ -64,7 +74,7 @@ fn fetch(mut command: Command, stopped: impl Fn() -> bool, look: impl Fn()) -> R
 /// `crewdy fetch-models`: the same download in a terminal.
 pub fn fetch_in_terminal() -> Result<()> {
     println!("Getting the speech models, about {} MB…", TOTAL / 1_000_000);
-    if command(&models_dir())?.status()?.success() { Ok(()) } else { Err("The download stopped. Try again.".into()) }
+    if command(&models_dir(), "")?.status()?.success() { Ok(()) } else { Err("The download stopped. Try again.".into()) }
 }
 
 impl Crewdy {
@@ -77,18 +87,42 @@ impl Crewdy {
         if Engine::models_installed(&folder) || self.fetches_models() {
             return Ok(());
         }
-        let command = command(&folder)?;
-        self.set_models_fetch(Some(ModelsFetch { total: TOTAL, ..ModelsFetch::default() }));
+        self.download(command(&folder, "")?, TOTAL, move || done(&folder), || Ok(()));
+        Ok(())
+    }
+
+    /// Gets the published voice model in place of an old one, then forgets the recordings that the old one made. The window
+    /// asks the person first.
+    pub(crate) fn replace_voice_model(&'static self) -> Result<()> {
+        if harness::testing() {
+            return Err("Test mode gets no speech models".into());
+        }
+        let folder = models_dir();
+        if voice_model(&folder) == VOICE_MODEL_SIZE || self.fetches_models() {
+            return Ok(());
+        }
+        let command = command(&folder, VOICE_MODEL)?;
+        self.download(command, VOICE_MODEL_SIZE, move || coming(&folder), || {
+            self.change_state(|state| {
+                state.forget_voice();
+                Ok(())
+            })
+        });
+        Ok(())
+    }
+
+    /// Runs a download in the background. `after` runs only when all of it came.
+    fn download(&'static self, command: Command, total: u64, done: impl Fn() -> u64 + Send + 'static, after: impl FnOnce() -> Result<()> + Send + 'static) {
+        self.set_models_fetch(Some(ModelsFetch { total, ..ModelsFetch::default() }));
         thread::spawn(move || {
             let look = || {
                 // The archive goes before the model is in its place, so the bar must not go back.
                 let before = self.models_fetch.lock().unwrap().as_ref().map_or(0, |fetch| fetch.done);
-                self.set_models_fetch(Some(ModelsFetch { done: done(&folder).clamp(before, TOTAL), total: TOTAL, ..ModelsFetch::default() }));
+                self.set_models_fetch(Some(ModelsFetch { done: done().clamp(before, total), total, ..ModelsFetch::default() }));
             };
-            let result = fetch(command, || self.quiet.is_stopped(), look);
+            let result = fetch(command, || self.quiet.is_stopped(), look).and_then(|()| after());
             self.set_models_fetch(result.err().map(|error| ModelsFetch { problem: error.to_string(), ..ModelsFetch::default() }));
         });
-        Ok(())
     }
 
     pub(crate) fn fetches_models(&self) -> bool {
@@ -128,13 +162,41 @@ mod tests {
     }
 
     #[test]
+    fn a_wrong_file_does_not_replace_the_old_voice_model() {
+        use std::os::unix::fs::PermissionsExt;
+        let top = std::env::temp_dir().join(format!("crewdy-replace-{}", std::process::id()));
+        let (models, bin) = (top.join("models"), top.join("bin"));
+        std::fs::create_dir_all(models.join(SPEECH_MODEL)).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        for file in ["silero_vad.onnx", VOICE_MODEL] {
+            std::fs::write(models.join(file), "old").unwrap();
+        }
+        // A curl that writes another file and keeps the address that it got.
+        let curl = bin.join("curl");
+        std::fs::write(&curl, "#!/bin/sh\necho \"$2\" >> \"$(dirname \"$0\")/asked\"\necho wrong > \"$4\"\n").unwrap();
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let get = |again| {
+            let mut command = command(&models, again).unwrap();
+            command.env("PATH", format!("{}:/usr/bin:/bin:/sbin", bin.display()));
+            fetch(command, || false, || ())
+        };
+        get("").unwrap();
+        assert!(!bin.join("asked").exists());
+        assert!(get(VOICE_MODEL).unwrap_err().to_string().contains("was not installed"));
+        assert_eq!(std::fs::read_to_string(models.join(VOICE_MODEL)).unwrap(), "old");
+        let asked = std::fs::read_to_string(bin.join("asked")).unwrap();
+        assert!(asked.lines().count() == 1 && asked.trim().ends_with(VOICE_MODEL), "{asked}");
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
     fn the_size_counts_the_download_and_not_the_unpacked_model() {
         let folder = std::env::temp_dir().join(format!("crewdy-models-{}", std::process::id()));
         std::fs::create_dir_all(folder.join(".new.a1/unpacked")).unwrap();
         for (file, size) in [("silero_vad.onnx", 5), (".new.a1/speech.tar.bz2", 7), (".new.a1/unpacked/big.onnx", 100)] {
             std::fs::write(folder.join(file), vec![0; size]).unwrap();
         }
-        assert_eq!(done(&folder), 12);
+        assert_eq!((done(&folder), coming(&folder)), (12, 7));
         std::fs::create_dir_all(folder.join(SPEECH_MODEL)).unwrap();
         assert_eq!(done(&folder), 12 + ARCHIVE);
         assert_eq!(done(&folder.join("none")), 0);

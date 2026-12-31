@@ -15,6 +15,8 @@ const views = {
     { id: "antigravity", name: "Antigravity", status: "missing", fix: "Install Antigravity from antigravity.google, then check again.", version: "" }],
   models: true,
   voice: true,
+  sentence: null,
+  sentence_read: false,
   listening: true,
   lines: ["Waiting for Nova", "Nova: What is on my calendar today", "No reply yet", "3 prompts this week"],
   history: { NOVA: [
@@ -265,6 +267,17 @@ const commands = {
     Object.assign(bot(id), { harness, harness_name: found.name });
   },
   teach_wake_name: teach,
+  record_sentence: async () => {
+    const run = (training = { cancelled: false });
+    for (const take of [1, 2]) {
+      mockEmit("training", take);
+      await wait(window.mockTakeMs ?? 40);
+      if (run.cancelled) throw "Cancelled";
+    }
+    if (window.mockSentenceError) throw window.mockSentenceError;
+    views.sentence_read = true;
+    return null;
+  },
   stop_teaching: () => { if (training) training.cancelled = true; },
   set_avatar: ({ bot: id, png }) => { images[id] = `data:image/png;base64,${png}`; bot(id).avatar = Date.now(); },
   remove_avatar: ({ bot: id }) => { delete images[id]; bot(id).avatar = null; },

@@ -11,6 +11,7 @@ use crewdy_protocol::{Check, Sandbox};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 pub const STRICT: &str = "strict";
 pub const STANDARD: &str = "standard";
@@ -46,6 +47,9 @@ const PROGRAM_PLACES: [&str; 11] = [
 /// Places outside the home folder that hold the person's files: other disks, and the folder that all users share.
 const SHARED_PLACES: [&str; 5] = ["/Volumes", "/Users/Shared", "/mnt", "/media", "/run/media"];
 const LIST_LIMIT: usize = 100;
+/// How deep, and for how long, Crewdy looks for git folders in the added folders before a turn.
+const GIT_DEPTH: usize = 4;
+const GIT_TIME: Duration = Duration::from_millis(200);
 
 /// The limits of one bot, ready for its agent.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -107,6 +111,12 @@ pub fn check(wanted: &Sandbox) -> Result<Sandbox> {
     for wanted in &mut clean.folders {
         wanted.path = folder(&wanted.path, &home, &data_dir())?.display().to_string();
     }
+    let mut seen = Vec::new();
+    clean.folders.retain(|folder| {
+        let new = !seen.contains(&folder.path);
+        seen.push(folder.path.clone());
+        new
+    });
     Ok(clean)
 }
 
@@ -174,6 +184,16 @@ impl Walls {
         names
     }
 
+    fn writes(&self) -> impl Iterator<Item = &PathBuf> {
+        self.folders.iter().filter(|(_, write)| *write).map(|(place, _)| place)
+    }
+
+    /// The git files in the added folders that a command must not change.
+    fn traps(&self) -> Vec<PathBuf> {
+        let end = Instant::now() + GIT_TIME;
+        self.writes().flat_map(|place| git_traps(place).into_iter().chain(deep_traps(place, end))).collect()
+    }
+
     /// The settings for the sandbox of Claude Code.
     pub fn for_claude(&self, folder: &Path) -> Value {
         let home = std::env::home_dir().unwrap_or_default();
@@ -188,8 +208,8 @@ impl Walls {
             closed.extend(SHARED_PLACES.map(PathBuf::from));
             open.extend(in_home(&PROGRAM_PLACES));
         }
-        let writes: Vec<&PathBuf> = self.folders.iter().filter(|(_, write)| *write).map(|(place, _)| place).collect();
-        let traps: Vec<PathBuf> = writes.iter().flat_map(|place| git_traps(place)).collect();
+        let writes: Vec<&PathBuf> = self.writes().collect();
+        let traps = self.traps();
         json!({"sandbox": {
             "enabled": true,
             // With no working sandbox a turn fails. A command outside it asks the person each time, in the adapter.
@@ -224,8 +244,8 @@ impl Walls {
         files.extend(around(&data, &[folder]).into_iter().chain(own).map(|place| (place.display().to_string(), json!("deny"))));
         for (place, write) in &self.folders {
             files.insert(place.display().to_string(), json!(if *write { "write" } else { "read" }));
-            files.extend(git_traps(place).into_iter().filter(|_| *write).map(|trap| (trap.display().to_string(), json!("read"))));
         }
+        files.extend(self.traps().into_iter().map(|trap| (trap.display().to_string(), json!("read"))));
         files.insert(":workspace_roots".into(), json!({".": "write"}));
         let sites: serde_json::Map<String, Value> = self.sites.iter().map(|site| (site.clone(), json!("allow"))).collect();
         json!({"extends": ":workspace", "filesystem": files, "network": {"enabled": !sites.is_empty(), "domains": sites}})
@@ -265,6 +285,30 @@ fn all_but(place: &Path, keep: &[&Path]) -> Vec<PathBuf> {
 /// The files of a git folder that run programs. A bot could leave one there for the person to start.
 fn git_traps(folder: &Path) -> [PathBuf; 2] {
     [folder.join(".git/hooks"), folder.join(".git/config")]
+}
+
+/// The same files of each project below `top`, the nearest ones first. A large folder can have more than the time allows.
+fn deep_traps(top: &Path, end: Instant) -> Vec<PathBuf> {
+    let (mut found, mut level) = (Vec::new(), vec![top.to_path_buf()]);
+    for depth in 0..=GIT_DEPTH {
+        let mut next = Vec::new();
+        for folder in &level {
+            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                if Instant::now() > end {
+                    return found;
+                }
+                let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+                if entry.file_name() != ".git" {
+                    next.extend(is_folder.then(|| entry.path()));
+                } else if depth > 0 {
+                    // In a worktree or a submodule it is a file that names the real git folder.
+                    found.extend(if is_folder { git_traps(folder).into() } else { vec![entry.path()] });
+                }
+            }
+        }
+        level = next;
+    }
+    found
 }
 
 fn absolute(path: &str) -> bool {
@@ -398,6 +442,9 @@ mod tests {
             assert!(check(&sandbox(STANDARD, &[site])).is_err(), "{site}");
         }
         assert!(check(&sandbox("none", &[])).is_err());
+        let twice = [("/usr/lib", true), ("/usr/lib/", false)].map(|(path, write)| Folder { path: path.into(), write });
+        let twice = check(&Sandbox { folders: twice.into(), ..sandbox(STRICT, &[]) }).unwrap();
+        assert!(twice.folders.len() == 1 && twice.folders[0].write);
         let home = std::env::temp_dir().join(format!("crewdy-sandbox-{}", std::process::id()));
         for place in ["work/notes", ".ssh/keys", "data"] {
             std::fs::create_dir_all(home.join(place)).unwrap();
@@ -502,6 +549,24 @@ mod tests {
         let files = &walls.for_codex(Path::new("/data/files"))["filesystem"];
         assert_eq!((&files["/none/work/.git/hooks"], &files["/none/work/.git/config"]), (&json!("read"), &json!("read")));
         assert_eq!((&files["/none/work"], &files["/none/read/.git/hooks"]), (&json!("write"), &Value::Null));
+    }
+
+    #[test]
+    fn the_git_folders_deeper_in_an_added_folder_are_closed_too() {
+        let top = std::env::temp_dir().join(format!("crewdy-deep-{}", std::process::id()));
+        for place in [".git", "a/.git", "a/b/c/d/.git", "a/b/c/d/e/.git", "tree"] {
+            std::fs::create_dir_all(top.join(place)).unwrap();
+        }
+        std::fs::write(top.join("tree/.git"), "gitdir: x").unwrap();
+        std::os::unix::fs::symlink(&top, top.join("loop")).unwrap();
+        let mut found = deep_traps(&top, Instant::now() + Duration::from_secs(20));
+        found.sort();
+        let wanted = ["a/.git/config", "a/.git/hooks", "a/b/c/d/.git/config", "a/b/c/d/.git/hooks", "tree/.git"];
+        assert_eq!(found, wanted.map(|place| top.join(place)));
+        assert!(deep_traps(&top, Instant::now() - Duration::from_secs(1)).is_empty());
+        let walls = Walls { folders: vec![(top.clone(), true)], ..Walls::default() };
+        assert_eq!(walls.for_codex(Path::new("/data/files"))["filesystem"][top.join("a/.git/hooks").display().to_string()], "read");
+        std::fs::remove_dir_all(&top).unwrap();
     }
 
     #[test]
