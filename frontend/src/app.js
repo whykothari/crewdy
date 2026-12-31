@@ -27,15 +27,6 @@ const OPEN_STATES = ["queued", "working", "waiting", "paused"];
 let view = null;
 let shown = "";
 
-function element(tag, props = {}, ...children) {
-  const { dataset, ...rest } = props;
-  const node = Object.assign(document.createElement(tag), rest);
-  // dataset is read-only on a node, so its keys go in one by one.
-  if (dataset) Object.assign(node.dataset, dataset);
-  node.append(...children);
-  return node;
-}
-
 // An avatar loads once for each change, then stays in memory. avatar is the time of the last change.
 const photos = new Map();
 
@@ -1377,6 +1368,7 @@ document.addEventListener("pointerdown", (event) => {
 });
 document.getElementById("attach").addEventListener("click", () => { setPlusMenu(false); document.getElementById("attach-file").click(); });
 document.getElementById("attach-file").addEventListener("change", (event) => { attachFiles([...event.target.files]); event.target.value = ""; });
+document.getElementById("pick-screen").addEventListener("click", () => { setPlusMenu(false); pickScreen(); });
 document.getElementById("teach-task").addEventListener("click", async () => {
   setPlusMenu(false);
   const assistant = currentChat();
@@ -2568,7 +2560,7 @@ async function closeTeach() {
 }
 
 // The bot name at the top of the chat opens its details, as the contact name does in Messages.
-document.getElementById("title").addEventListener("click", () => setCollapsed("details", false));
+document.getElementById("title").addEventListener("click", () => { if (QUICK) chooseChat(); else setCollapsed("details", false); });
 document.getElementById("teach-start").addEventListener("click", runTeach);
 document.getElementById("teach-cancel").addEventListener("click", closeTeach);
 sheet.dialog.addEventListener("cancel", (event) => { event.preventDefault(); closeTeach(); });
@@ -2965,6 +2957,7 @@ async function readView() {
   mergeLog();
   for (const turns of Object.values(view.history)) for (const turn of turns) if (!isOpen(turn)) live.delete(turn.id);
   follow(screen || view.page);
+  takePicture();
   // Draw again only on change, so hover and clicks are not lost every few seconds.
   const json = JSON.stringify(view);
   if (json === shown) return;
@@ -3214,7 +3207,7 @@ const COMMANDS = {
   "zoom-out": () => stepZoom(-1),
   "zoom-reset": () => setZoom(1),
   fullscreen: toggleFullscreen,
-  palette: () => openPalette(),
+  palette: () => (QUICK ? chooseChat() : openPalette()),
   "copy-reply": copyLastReply,
 };
 
@@ -3375,7 +3368,7 @@ add.name.addEventListener("input", () => addError(""));
 
 // Settings, in the sections that the Claude, Codex, and Grok desktop apps use and that apply to Crewdy.
 // Each other file adds its panes as { name: { body, load } }. load is optional, and runs when the pane opens.
-const PANES = { ...APPS_PANES, ...SETUP_PANES };
+const PANES = { ...APPS_PANES, ...SETUP_PANES, ...DESK_PANES };
 const SECTIONS = ["General", "Appearance", "Voice", "Listening", "Notices", "Skills", ...Object.keys(PANES), "Rules", "Activity log", "Privacy"];
 const settingsSheet = { dialog: document.getElementById("settings"), section: "General", values: null };
 
@@ -3825,7 +3818,7 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   const command = commandFor(event);
-  if (!command) return;
+  if (!command || (QUICK && !QUICK_COMMANDS.includes(command))) return;
   event.preventDefault();
   COMMANDS[command]();
 });
@@ -3990,7 +3983,7 @@ document.getElementById("chat-menu").addEventListener("click", (event) => { cons
 
 listen("stream", ({ payload }) => showStream(payload));
 listen("notice", ({ payload }) => showNotice(payload));
-listen("menu", (event) => COMMANDS[event.payload]?.());
+listen("menu", (event) => { if (!QUICK) COMMANDS[event.payload]?.(); });
 if (zoom !== 1) setZoom(zoom);
 listen("changed", () => { refresh(); loadTab(); });
 setInterval(refresh, REFRESH_MS);

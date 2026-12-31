@@ -1,6 +1,6 @@
 //! Reads and writes settings.json in the data folder. The type is `crewdy_protocol::Settings`.
 
-use crate::{Result, data_dir};
+use crate::{Result, data_dir, desk};
 pub use crewdy_protocol::Settings;
 use std::path::PathBuf;
 
@@ -42,6 +42,12 @@ pub fn check(settings: &Settings) -> Result<()> {
     }
     if settings.follow_up_seconds > FOLLOW_UP_LIMIT {
         return Err(format!("Use {FOLLOW_UP_LIMIT} seconds or fewer for an answer").into());
+    }
+    if !settings.quick_keys.is_empty() && !desk::QUICK_KEYS.contains(&settings.quick_keys.as_str()) {
+        return Err("Crewdy does not know these keys for the quick chat".into());
+    }
+    if !settings.hold_key.is_empty() && !desk::HOLD_KEYS.contains(&settings.hold_key.as_str()) {
+        return Err("Crewdy does not know this key to hold".into());
     }
     if settings.audit_days == 0 {
         return Err("Keep the activity log for 1 day or more".into());

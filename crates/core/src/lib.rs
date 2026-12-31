@@ -15,6 +15,7 @@ mod checks;
 mod connect;
 mod db;
 mod delegate;
+pub mod desk;
 mod fetch;
 pub mod gateway;
 mod harness;

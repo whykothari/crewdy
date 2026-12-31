@@ -173,6 +173,14 @@ Say the name of the bot, then your prompt. Stop talking to send it. To stop a pr
 
 After a bot speaks, a soft tone says that it listens. Answer it with no name. Say "thanks" or "stop" to end the talk. Change the time to answer in Settings, or turn it off. Crewdy sends an answer only when the voice matches yours.
 
+### Use Crewdy from any app
+
+On macOS, click the menu bar icon or press ⌃⌥Space for a small chat. Press ⌃⌥⇧Space to pick a part of the screen first, and ask about it. On Linux, add a keyboard shortcut for the command `crewdy quick`.
+
+On macOS, a bot that works or needs you also shows at the notch, or at the top of a screen with no notch. Move the mouse there to see all bots.
+
+To type by voice in any app, open Settings, then Desktop, and choose a key to hold. Hold it, speak, and let go. macOS asks you once to allow it. Speech-to-text runs on your computer, and Crewdy keeps neither the sound nor the text.
+
 ### Put bots in a group
 
 Click the plus button, then New Group. A prompt with no `@name` goes to the lead bot. A channel is the same for one subject, with a purpose that each bot in it knows.

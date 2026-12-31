@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use std::num::NonZero;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
+use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -142,6 +143,7 @@ struct Speaker {
 
 static SPEAKER: Mutex<Speaker> = Mutex::new(Speaker { waiting: VecDeque::new(), now: None });
 const MIC_CHECK: Duration = Duration::from_secs(2);
+const WISH_WAIT: Duration = Duration::from_millis(500);
 const SPEECH_TICK: Duration = Duration::from_millis(20);
 
 /// The text that Crewdy reads aloud now. The listener ignores Crewdy's own voice.
@@ -344,18 +346,81 @@ fn picked(ok: bool, path: &str, error: &str) -> crate::Result<Option<String>> {
     }
 }
 
-/// Makes this Crewdy the only one on its data folder. None when another one runs: it hears this and shows its window.
-/// Each start after this one connects to the listener.
-pub fn claim(socket: &Path) -> std::io::Result<Option<UnixListener>> {
+/// The programs on Linux that let the person pick a part of the screen, for each kind of desktop. `slurp` picks the part for
+/// `grim`, so that pair goes through the shell.
+const SCREEN_PROGRAMS: [(&str, &[&str]); 5] = [
+    ("gnome-screenshot", &["--area", "--file"]),
+    ("spectacle", &["--region", "--background", "--nonotify", "--output"]),
+    ("flameshot", &["gui", "--raw", "--path"]),
+    ("grim", &[]),
+    ("scrot", &["--select", "--overwrite"]),
+];
+
+/// The person picks a part of the screen. Returns it as PNG, or None when they cancel it.
+pub fn pick_screen() -> crate::Result<Option<Vec<u8>>> {
+    let folder = std::env::temp_dir().join(format!("crewdy-screen-{}", crate::new_token()?));
+    std::fs::create_dir(&folder)?;
+    crate::only_mine(&folder)?;
+    let file = folder.join("screen.png");
+    let run = screen_command(&file).and_then(|mut command| Ok(command.stdin(Stdio::null()).output()?));
+    let png = std::fs::read(&file).ok().filter(|png| !png.is_empty());
+    let _ = std::fs::remove_file(&file);
+    let _ = std::fs::remove_dir(&folder);
+    let output = run?;
+    let error = String::from_utf8_lossy(&output.stderr);
+    // Each program ends in its own way after Cancel, and macOS writes a line only when it cannot take a picture.
+    match png {
+        None if cfg!(target_os = "macos") && error.contains("could not create image") => Err(error.trim().into()),
+        png => Ok(png),
+    }
+}
+
+fn screen_command(file: &Path) -> crate::Result<Command> {
+    if cfg!(target_os = "macos") {
+        let mut command = Command::new("/usr/sbin/screencapture");
+        command.args(["-i", "-x", "-t", "png"]).arg(file);
+        return Ok(command);
+    }
+    let found = SCREEN_PROGRAMS.iter().find_map(|(name, args)| {
+        (*name != "grim" || find_program("slurp").is_some()).then(|| find_program(name)).flatten().map(|program| (*name, program, *args))
+    });
+    let (name, program, args) = found.ok_or("Crewdy found no program for screen pictures. Install gnome-screenshot, Spectacle, or grim and slurp.")?;
+    let mut taker = command(if name == "grim" { Path::new("/bin/sh") } else { &program });
+    if name == "grim" {
+        taker.args(["-c", r#"part=$(slurp) && exec grim -g "$part" "$1""#, "sh"]);
+    } else {
+        taker.args(args);
+    }
+    taker.arg(file);
+    Ok(taker)
+}
+
+/// What `crewdy quick` sends to the Crewdy that runs.
+const QUICK: &[u8] = b"quick";
+
+/// Makes this Crewdy the only one on its data folder. None when another one runs: it hears this and shows its window, or the
+/// quick chat. Each start after this one connects to the listener.
+pub fn claim(socket: &Path, quick: bool) -> std::io::Result<Option<UnixListener>> {
     // Two starts at once must not both find that no one answers. The lock ends with this function.
     let lock = File::create(socket.with_extension("lock"))?;
     lock.lock()?;
-    if UnixStream::connect(socket).is_ok() {
+    if let Ok(mut other) = UnixStream::connect(socket) {
+        if quick {
+            let _ = other.write_all(QUICK);
+        }
         return Ok(None);
     }
     // A Crewdy that ended leaves its file, and no one answers there.
     let _ = std::fs::remove_file(socket);
     UnixListener::bind(socket).map(Some)
+}
+
+/// Whether the other start of Crewdy wants the quick chat.
+pub fn wants_quick(other: UnixStream) -> bool {
+    let mut text = Vec::new();
+    let _ = other.set_read_timeout(Some(WISH_WAIT));
+    let _ = other.take(QUICK.len() as u64).read_to_end(&mut text);
+    text == QUICK
 }
 
 /// A path as the one word of an Exec line. A desktop file reads its own escapes first and then the quotes, so each `\` is
@@ -508,7 +573,7 @@ mod tests {
     fn only_one_of_many_starts_at_once_wins() {
         let socket = std::env::temp_dir().join(format!("crewdy-many-{}.sock", std::process::id()));
         std::fs::write(&socket, "").unwrap();
-        let starts: Vec<_> = (0..8).map(|_| thread::spawn({ let socket = socket.clone(); move || claim(&socket).unwrap() })).collect();
+        let starts: Vec<_> = (0..8).map(|_| thread::spawn({ let socket = socket.clone(); move || claim(&socket, false).unwrap() })).collect();
         let first: Vec<UnixListener> = starts.into_iter().filter_map(|start| start.join().unwrap()).collect();
         assert_eq!(first.len(), 1);
         std::fs::remove_file(&socket).unwrap();
@@ -518,11 +583,13 @@ mod tests {
     #[test]
     fn a_second_start_reaches_the_first_one() {
         let socket = std::env::temp_dir().join(format!("crewdy-{}.sock", std::process::id()));
-        let first = claim(&socket).unwrap().unwrap();
-        assert!(claim(&socket).unwrap().is_none());
-        assert!(first.accept().is_ok());
+        let first = claim(&socket, false).unwrap().unwrap();
+        for quick in [false, true] {
+            assert!(claim(&socket, quick).unwrap().is_none());
+            assert_eq!(wants_quick(first.accept().unwrap().0), quick);
+        }
         drop(first);
-        assert!(claim(&socket).unwrap().is_some());
+        assert!(claim(&socket, false).unwrap().is_some());
         std::fs::remove_file(&socket).unwrap();
         std::fs::remove_file(socket.with_extension("lock")).unwrap();
     }
