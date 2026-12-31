@@ -617,7 +617,12 @@ pub fn changed(folder: &Path, input: &str) -> Vec<String> {
         // A bot can make a file as large as it wants, so only one with the right size is read.
         copies.iter().any(|copy| size(copy) == size(form) && sum(copy).is_some_and(|known| Some(known) == sum(form)))
     };
-    let other = forms.iter().filter(|(place, copies)| input.contains(&plain(&file_name(place))) && !is_same(&folder.join(place), copies));
+    // A form that is gone goes nowhere, and a new one can get its name.
+    let is_there = |form: &Path| form.symlink_metadata().is_ok();
+    let other = forms.iter().filter(|(place, copies)| {
+        let form = folder.join(place);
+        input.contains(&plain(&file_name(place))) && is_there(&form) && !is_same(&form, copies)
+    });
     other.map(|(place, _)| format!("“{}” is not the form that you said yes to. It changed after that.", file_name(place))).collect()
 }
 
@@ -850,7 +855,7 @@ pub mod tests {
             assert_eq!(lines.each_ref().map(known), [1, 1, 1]);
         }
         fs::remove_file(&place).unwrap();
-        assert_eq!((known(&lines[0]), known(&"rent.pdf".into())), (1, 0));
+        assert_eq!((known(&lines[0]), known(&"rent.pdf".into())), (0, 0));
         fs::remove_dir_all(bot).unwrap();
     }
 

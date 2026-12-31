@@ -314,7 +314,10 @@ impl Approvals {
         let leaves = kind == Some("message") || can_send(&ask.tool, ask.own);
         let detail = redact(&ask.input);
         let mut warnings = if leaves { outgoing::warnings(&ask.input, folder) } else { Vec::new() };
-        warnings.extend(forms::changed(folder, &ask.input));
+        let changed = forms::changed(folder, &ask.input);
+        // A rule does not hold for a changed form, so the card offers none.
+        let can_rule = kind.is_none() && changed.is_empty();
+        warnings.extend(changed);
         if ask.file.is_some() && detail != ask.input {
             warnings.push("A value here looks like a secret, so Crewdy hides it. Read it in the file.".into());
         }
@@ -329,7 +332,7 @@ impl Approvals {
             detail: if leaves { outgoing::mask(&detail) } else { detail },
             has_file: ask.file.is_some(),
             sensitive: kind.map(Into::into),
-            rule: rule_name(ask).filter(|_| kind.is_none()),
+            rule: rule_name(ask).filter(|_| can_rule),
             warnings,
             glance: false,
             created: now(),
