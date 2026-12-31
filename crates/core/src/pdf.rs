@@ -18,7 +18,7 @@ fn load(bytes: &[u8]) -> Option<Document> {
 }
 
 /// Runs a read on its own thread, because a broken PDF can crash the reader or hold it for minutes.
-fn guarded<T: Send + 'static>(bytes: &[u8], read: impl FnOnce(Document) -> T + Send + 'static) -> Option<T> {
+pub fn guarded<T: Send + 'static>(bytes: &[u8], read: impl FnOnce(Document) -> T + Send + 'static) -> Option<T> {
     let (sender, result) = channel();
     let bytes = bytes.to_vec();
     thread::spawn(move || sender.send(load(&bytes).map(read)));

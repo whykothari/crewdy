@@ -744,9 +744,10 @@ impl Crewdy {
         self.ask_on_phone(job.turn, &bot.name, approval.sensitive.as_deref());
         if job.lane != Lane::Background && !self.is_from_phone(job.turn) {
             self.host.play(Sound::Wake);
-            let answer = match approval.sensitive {
-                Some(_) => "Click to decide.".into(),
-                None => format!("Say {}, allow it. Or say refuse.", self.name_of(&job.chat)),
+            let answer = if approval.sensitive.is_some() || approval.has_file {
+                "Click to decide.".into()
+            } else {
+                format!("Say {}, allow it. Or say refuse.", self.name_of(&job.chat))
             };
             self.say(bot, &job.chat, &format!("{line}. {answer}"), Some(&approval.id));
         }

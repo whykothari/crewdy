@@ -194,6 +194,10 @@ Click the plus button in the chat box, drop files on the chat, or paste a pictur
 
 The files that a bot makes or changes show below its answer, and the newest ones are in Files in its details. Click one to see it, to find it in its folder, or to save a copy. Crewdy never opens a file of a bot, because it can be a program.
 
+### Let a bot fill in a PDF form
+
+Give a bot a form and tell it what to put in. A card shows each value first, with a link to the filled file. After your yes, the copy is in the folder of the bot with "(filled)" in its name, and your form stays as it was. When a bot sends a filled form that is not the file you said yes to, the card warns you. Crewdy does not fill in a password field, a signed form, or a form that only Adobe can open.
+
 ### Put bots in a group
 
 Click the plus button, then New Group. A prompt with no `@name` goes to the lead bot. A channel is the same for one subject, with a purpose that each bot in it knows.
@@ -253,6 +257,7 @@ Crewdy keeps all data on your computer, in one folder:
 | `crewdy.db` | The chats, the tools that bots used, the memories, the routines, the groups, the tasks, the pages and your comments, the ideas, the skills, the apps, the outside agents, the rules, and the activity log |
 | `bots/<id>/` | The instructions of a bot, and `files/`, the folder where it works. `files/attached/` has the files that you gave it. They go when you delete the chat |
 | `drafts/` | The files that you add to a prompt, until it goes |
+| `bots/<id>/forms/` | A copy of each filled form that you said yes to |
 | `bots/<id>/browser/` | The browser of a bot: its cookies, history, and the accounts it is signed in to. Reset in the Computer section deletes it |
 | `skills/<name>/SKILL.md` | Skills that you put there yourself. Crewdy finds them, and they stay off until you turn them on |
 | `app-sources/` | A copy of each app source that is a Git repository |

@@ -22,7 +22,7 @@ use crate::memory::{self, New};
 use crate::outside::{self, Limits};
 use crate::phone::{self, PhoneLine};
 use crate::{
-    Result, audit, avatars_dir, bot_dir, browser, bugs, catalog, chats, comments, data_dir, harness, history, ideas, mascot, models_dir, only_mine, pages, profile,
+    Result, audit, avatars_dir, bot_dir, browser, bugs, catalog, chats, comments, data_dir, forms, harness, history, ideas, mascot, models_dir, only_mine, pages, profile,
     routines, sandbox, settings, setup, skills, state_path, tasks,
 };
 use crewdy_protocol::{
@@ -338,6 +338,7 @@ impl Crewdy {
             eprintln!("Crewdy could not read the old chats: {error}");
         }
         harness::clean_up();
+        forms::clean_up();
         routines::look_again(&db, None)?;
         let cut_off = phone::open_turns(&db)?;
         let interrupted = history::interrupt_open(&db)?;
@@ -716,6 +717,11 @@ impl Crewdy {
             "view_file" => Ok(serde_json::to_value(self.view_file(&arg::<String>(args, "bot")?, &arg::<String>(args, "path")?)?)?),
             "show_file" => self.show_file(&arg::<String>(args, "bot")?, &arg::<String>(args, "path")?).and_then(|()| done()),
             "save_file" => Ok(json!(self.save_file(&arg::<String>(args, "bot")?, &arg::<String>(args, "path")?)?)),
+            "show_approval_file" => {
+                let file = self.approvals.file(&arg::<String>(args, "id")?).ok_or("This question is gone")?;
+                self.host.show_in_folder(&file)?;
+                done()
+            }
             "dictate" => self.dictate(arg(args, "bot")?, arg::<Option<bool>>(args, "task")?.unwrap_or(false)).and_then(|()| done()),
             "copy_chat" => self.host.copy(self.transcript(&arg::<String>(args, "bot")?)?).and_then(|()| done()),
             "voices" => Ok(json!(self.voices())),
@@ -1512,8 +1518,8 @@ impl Crewdy {
     /// A spoken decision. `sure` says that the voice is the person's own. Without it only "refuse" counts.
     fn decide_aloud(&self, approval: &Approval, text: &str, sure: bool) -> Result<()> {
         match talk::decision(text) {
-            // Speech that is near can say "allow", so an action that matters needs a click.
-            Some("once") if approval.sensitive.is_some() => Err("Click to allow this one".into()),
+            // Speech that is near can say "allow", so an action that matters, or one with a file to look at, needs a click.
+            Some("once") if approval.sensitive.is_some() || approval.has_file => Err("Click to allow this one".into()),
             Some("once") if !sure => Err(format!("Say {}, allow it. Or click.", self.name_of(&approval.chat)).into()),
             Some(decision) => {
                 self.approvals.decide(&approval.id, decision, false)?;

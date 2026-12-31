@@ -120,21 +120,23 @@ pub fn redact(text: &str) -> String {
     out
 }
 
+/// True for a character that a screen does not show.
+pub fn is_hidden(c: char) -> bool {
+    (c.is_control() && c != '\n' && c != '\t')
+        || matches!(
+            c,
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}' | '\u{200e}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}'
+        )
+}
+
 /// The text of a bot with no secrets and no characters that a screen does not show, for a text that the person must see in full
 /// before a yes. The joiner inside an emoji stays, and the sign that makes a symbol an emoji.
 pub fn visible(text: &str) -> String {
-    let hidden = |c: char| {
-        (c.is_control() && c != '\n' && c != '\t')
-            || matches!(
-                c,
-                '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}' | '\u{200e}'..='\u{200f}'
-                    | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}'
-            )
-    };
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         let after_symbol = c == '\u{fe0f}' && out.chars().next_back().is_some_and(|last| last >= '\u{2000}' && last != '\u{fe0f}');
-        if !hidden(c) || after_symbol {
+        if !is_hidden(c) || after_symbol {
             out.push(c);
         }
     }

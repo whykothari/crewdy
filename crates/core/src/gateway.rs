@@ -209,6 +209,16 @@ fn tools() -> Vec<Value> {
             ],
             &["name", "url", "condition", "schedule"],
         ),
+        tool("pdf_fields", "Read the fields of a PDF form in your folder: their names, what they take, and their values.", &[("file", "string", "The PDF, from your folder.")], &["file"]),
+        tool(
+            "pdf_fill",
+            "Fill in a copy of a PDF form. The person sees each value and the filled file, and says yes first. Take the answers from your memories and from the person. Ask the person for each answer that you do not have. Never guess, and never sign for them.",
+            &[
+                ("file", "string", "The PDF, from your folder."),
+                ("values", "object", "The new value for each field, by the name that pdf_fields gives. Leave out the fields that stay as they are."),
+            ],
+            &["file", "values"],
+        ),
         tool(
             "create_task",
             "Show work of more than a few steps in the person's task list. Returns the number of the task.",
@@ -491,6 +501,8 @@ impl Crewdy {
                     ..Routine::default()
                 })
             }
+            "pdf_fields" => self.read_form(job, text(input, "file")),
+            "pdf_fill" => self.fill_form(job, text(input, "file"), &input["values"], WAIT),
             "create_task" => {
                 let id = tasks::add(&self.db, &job.bot, &job.chat, job.turn, text(input, "title"))?;
                 Ok(format!("Made task {id}. It shows as working until you change it or your turn ends."))

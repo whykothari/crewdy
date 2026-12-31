@@ -21,6 +21,7 @@ mod delegate;
 pub mod desk;
 mod fetch;
 mod files;
+mod forms;
 pub mod gateway;
 mod harness;
 mod hash;

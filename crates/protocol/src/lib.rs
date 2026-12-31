@@ -322,6 +322,8 @@ pub struct Approval {
     pub title: String,
     /// The exact input, after secrets are masked.
     pub detail: String,
+    /// The person can look at the file that the action makes.
+    pub has_file: bool,
     /// "delete", "message", "money", or "password". These need a click each time and cannot get a rule.
     pub sensitive: Option<String>,
     /// The rule that "Always allow" makes. None when no rule can hold this action.
