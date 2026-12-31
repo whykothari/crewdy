@@ -14,6 +14,7 @@ use crewdy_protocol::{BotFile, FileView};
 use rusqlite::{Connection, params};
 use std::fs::File;
 use std::io::Read;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -89,6 +90,17 @@ pub fn inside(folder: &Path, path: &str) -> Result<PathBuf> {
     Ok(real)
 }
 
+/// Opens a file of a work folder. A program of the bot can put a link in the path after the check, so a second check is on the
+/// open file.
+pub fn open(folder: &Path, path: &str) -> Result<File> {
+    let file = File::open(inside(folder, path)?)?;
+    let (own, now) = (file.metadata()?, inside(folder, path)?.metadata()?);
+    if (own.dev(), own.ino()) != (now.dev(), now.ino()) {
+        return Err("The file changed. Try again.".into());
+    }
+    Ok(file)
+}
+
 /// What the window shows about the file `path` of a work folder.
 pub fn describe(folder: &Path, path: &str) -> Result<BotFile> {
     let real = inside(folder, path)?;
@@ -124,12 +136,12 @@ pub fn of_turn(conn: &Connection, turn: i64) -> Result<(Vec<BotFile>, Vec<BotFil
 }
 
 /// The start of a text file, and whether there is more.
-fn start_of(path: &Path) -> Result<(String, bool)> {
+fn start_of(file: &File) -> Result<(String, bool)> {
     let mut bytes = Vec::new();
-    File::open(path)?.take(PREVIEW_BYTES).read_to_end(&mut bytes)?;
+    file.take(PREVIEW_BYTES).read_to_end(&mut bytes)?;
     let text = String::from_utf8_lossy(&bytes);
     let end = text.char_indices().nth(PREVIEW).map_or(text.len(), |(end, _)| end);
-    Ok((text[..end].into(), end < text.len() || path.metadata()?.len() > PREVIEW_BYTES))
+    Ok((text[..end].into(), end < text.len() || file.metadata()?.len() > PREVIEW_BYTES))
 }
 
 /// A path in `folder` that no file has: "report.md", then "report-2.md".
@@ -160,16 +172,17 @@ impl Crewdy {
 
     /// A picture as a data URL, or the start of a text. The page policy lets the window load no other address.
     pub(crate) fn view_file(&self, bot: &str, path: &str) -> Result<FileView> {
-        let (folder, real) = self.file_of(bot, path)?;
-        let file = describe(&folder, path)?;
+        let folder = self.file_of(bot, path)?.0;
+        let (open, file) = (open(&folder, path)?, describe(&folder, path)?);
         let mut view = FileView { file, ..FileView::default() };
         match view.file.kind.as_str() {
             PICTURE if view.file.size <= PICTURE_LIMIT => {
-                let bytes = std::fs::read(real)?;
+                let mut bytes = Vec::new();
+                open.take(PICTURE_LIMIT).read_to_end(&mut bytes)?;
                 let media = type_of(&bytes).ok_or("The file changed. Try again.")?.media;
                 view.data = format!("data:{media};base64,{}", BASE64_STANDARD.encode(bytes));
             }
-            TEXT => (view.text, view.cut) = start_of(&real)?,
+            TEXT => (view.text, view.cut) = start_of(&open)?,
             _ => {}
         }
         Ok(view)
@@ -181,12 +194,12 @@ impl Crewdy {
 
     /// Copies a file to the export folder, and returns the path of the copy. The copy is never a program that runs.
     pub(crate) fn save_file(&self, bot: &str, path: &str) -> Result<String> {
-        let real = self.file_of(bot, path)?.1;
+        let mut file = open(&self.file_of(bot, path)?.0, path)?;
         let folder = self.host.export_folder();
         std::fs::create_dir_all(&folder)?;
         let name = Path::new(path).file_name().ok_or("This file has no name")?.to_string_lossy().into_owned();
         let copy = free_name(&folder, &name);
-        std::io::copy(&mut File::open(real)?, &mut File::create_new(&copy)?)?;
+        std::io::copy(&mut file, &mut File::create_new(&copy)?)?;
         only_mine(&copy)?;
         Ok(copy.display().to_string())
     }

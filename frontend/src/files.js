@@ -157,6 +157,8 @@ function initDrop() {
 const thumbs = new Map();
 const thumbQueue = [];
 let thumbLoads = 0;
+// The most that a person can attach. A larger picture of a bot shows only in the preview.
+const THUMB_BYTES = 10 * 1024 * 1024;
 const thumbKey = (bot, file) => `${bot}|${file.path}|${file.time}`;
 
 function loadThumbs() {
@@ -210,7 +212,7 @@ function fileChip(bot, file) {
 
 // The pictures first, then the other files.
 function fileRow(bot, files) {
-  const isPicture = (file) => file.kind === "picture";
+  const isPicture = (file) => file.kind === "picture" && file.size <= THUMB_BYTES;
   const line = (name, nodes) => (nodes.length ? element("div", { className: name }, ...nodes) : "");
   return element("div", { className: "file-row" },
     line("thumbs", files.filter(isPicture).map((file) => thumbNode(bot, file))),

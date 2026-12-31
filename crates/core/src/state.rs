@@ -97,8 +97,8 @@ impl From<StoredBot> for Bot {
                 .harness
                 .filter(|id| harness::find(id).is_some())
                 .unwrap_or_else(|| harness::DEFAULT.into()),
-            model: stored.model,
-            effort: stored.effort,
+            model: Some(stored.model).filter(|model| harness::is_name(model)).unwrap_or_default(),
+            effort: Some(stored.effort).filter(|effort| harness::is_name(effort)).unwrap_or_default(),
             role: stored.role,
             color: stored.color,
             avatar: stored.avatar,

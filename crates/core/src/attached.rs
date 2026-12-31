@@ -11,7 +11,7 @@ use base64::prelude::BASE64_STANDARD;
 use crewdy_protocol::{BotFile, Draft, Exchange};
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -67,6 +67,10 @@ fn safe_name(name: &str, ends: &[&str]) -> String {
     if end.is_empty() { stem.into() } else { format!("{stem}.{end}") }
 }
 
+fn few(count: usize) -> Result<()> {
+    if count > COUNT { Err(format!("Attach up to {COUNT} files to one prompt").into()) } else { Ok(()) }
+}
+
 impl Drafts {
     /// Checks a file from its bytes, and keeps it for the next prompt.
     pub fn add(&self, name: &str, data: &str) -> Result<Draft> {
@@ -95,9 +99,7 @@ impl Drafts {
 
     /// The file and the name of each draft. An ID from the window counts only when it is in the list.
     pub fn get(&self, ids: &[String]) -> Result<Vec<Waiting>> {
-        if ids.len() > COUNT {
-            return Err(format!("Attach up to {COUNT} files to one prompt").into());
-        }
+        few(ids.len())?;
         let drafts = self.0.lock().unwrap();
         let find = |id: &String| Ok((drafts_dir().join(id), drafts.get(id).ok_or("Attach the file again")?.clone()));
         ids.iter().map(find).collect()
@@ -127,6 +129,7 @@ pub fn put(folder: &Path, drafts: &[Waiting]) -> Result<Vec<BotFile>> {
     if drafts.is_empty() {
         return Ok(Vec::new());
     }
+    few(drafts.len())?;
     std::fs::create_dir_all(folder.join(FOLDER))?;
     let place = folder.join(FOLDER).canonicalize()?;
     // The bot can put a link here, and Crewdy must not write through it.
@@ -135,7 +138,12 @@ pub fn put(folder: &Path, drafts: &[Waiting]) -> Result<Vec<BotFile>> {
     }
     let copy = |(from, name): &Waiting| {
         let path = files::free_name(&place, name);
-        std::io::copy(&mut File::open(from)?, &mut File::create_new(&path)?)?;
+        let from = File::open(from)?;
+        // An old file that goes again is in the folder of a bot, which can make it larger.
+        if from.metadata()?.len() > SIZE_LIMIT as u64 {
+            return Err(format!("{name} is larger than 10 MB").into());
+        }
+        std::io::copy(&mut from.take(SIZE_LIMIT as u64), &mut File::create_new(&path)?)?;
         only_mine(&path)?;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         files::describe(folder, &format!("{FOLDER}/{name}"))
@@ -160,9 +168,14 @@ pub fn for_agent(folder: &Path, files: &[BotFile], harness: &dyn Harness) -> (Ve
     for file in files {
         let path = &file.path;
         // The bot could change the file since the person attached it, so the type comes from the bytes again.
-        let read = inside(folder, path).and_then(|real| Ok((std::fs::read(&real)?, real)));
-        let Some((bytes, real, found)) = read.ok().and_then(|(bytes, real)| type_of(&bytes).map(|found| (bytes, real, found))) else {
+        let mut bytes = Vec::new();
+        let read = files::open(folder, path).and_then(|open| Ok(open.take(SIZE_LIMIT as u64 + 1).read_to_end(&mut bytes)?));
+        if read.is_err() {
             lines.push(format!("- {path} (this file is gone)"));
+            continue;
+        }
+        let Some(found) = type_of(&bytes).filter(|_| bytes.len() <= SIZE_LIMIT) else {
+            lines.push(format!("- {path} (this file changed after the person attached it)"));
             continue;
         };
         let fits = total + bytes.len() <= ALL_BYTES
@@ -177,13 +190,13 @@ pub fn for_agent(folder: &Path, files: &[BotFile], harness: &dyn Harness) -> (Ve
             PDF if fits => format!("- {path} (a PDF, and you have it with this message)"),
             PDF => match write_text(folder, file, &bytes) {
                 Some(text) => format!("- {path} (a PDF, and its text is in {text})"),
-                None => format!("- {path} (a PDF. Crewdy could not read any text in it. It can be a scan. Say so when you cannot read it.)"),
+                None => format!("- {path} (a PDF. Crewdy could not read any text in it. It can be a scan, or it can need a password. Say so when you cannot read it.)"),
             },
             _ => format!("- {path} (a text file, open it to read it)"),
         });
         if fits {
             total += bytes.len();
-            taken.push(Attachment { path: real, kind: found.kind, media: found.media, data: BASE64_STANDARD.encode(bytes) });
+            taken.push(Attachment { path: folder.join(path), kind: found.kind, media: found.media, data: BASE64_STANDARD.encode(bytes) });
         }
     }
     if lines.is_empty() {
@@ -208,17 +221,23 @@ pub fn with_copies(db: &Db, delete: impl FnOnce() -> Result<()>) -> Result<()> {
     delete()?;
     let left = all(db)?;
     for (bot, path) in before.iter().filter(|file| !left.contains(file)) {
-        let Ok(folder) = files::folder_of(bot) else {
-            continue;
-        };
-        let text = path.ends_with(".pdf").then(|| format!("{path}{TEXT_END}"));
-        for path in std::iter::once(path).chain(&text) {
-            if let Ok(real) = inside(&folder, path) {
-                std::fs::remove_file(real)?;
-            }
+        if let Ok(folder) = files::folder_of(bot) {
+            remove(&folder, path);
         }
     }
     Ok(())
+}
+
+/// Deletes a copy, and the text that Crewdy took from it. The turns are gone, so a file that stays must not keep the others.
+fn remove(folder: &Path, path: &str) {
+    let text = path.to_lowercase().ends_with(".pdf").then(|| format!("{path}{TEXT_END}"));
+    for path in std::iter::once(path).chain(text.as_deref()) {
+        if let Ok(real) = inside(folder, path)
+            && let Err(error) = std::fs::remove_file(real)
+        {
+            eprintln!("Crewdy could not delete the attached file {path}: {error}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -285,6 +304,7 @@ mod tests {
         let folder = folder();
         let files = waiting(&folder, &[("a.png", PNG), ("a.png", PNG), ("notes.md", b"hi")]);
         let put = put(&folder, &files).unwrap();
+        assert!(super::put(&folder, &vec![files[0].clone(); COUNT + 1]).unwrap_err().to_string().contains("up to 8"));
         assert_eq!(put.iter().map(|file| (file.path.as_str(), file.kind.as_str())).collect::<Vec<_>>(), [
             ("attached/a.png", PICTURE), ("attached/a-2.png", PICTURE), ("attached/notes.md", TEXT)
         ]);
@@ -309,6 +329,13 @@ mod tests {
         let (pdf, scan) = (sample(&["Ship on Friday"]), sample(&[""]));
         let files = put(&folder, &waiting(&folder, &[("a.png", PNG), ("big.png", &large), ("plan.pdf", &pdf), ("scan.pdf", &scan), ("notes.md", b"hi"), ("gone.md", b"x")])).unwrap();
         std::fs::remove_file(folder.join("attached/gone.md")).unwrap();
+        // A bot can make a file as large as it wants, with no bytes on the disk.
+        let huge = put(&folder, &waiting(&folder, &[("huge.png", PNG)])).unwrap();
+        File::options().write(true).open(folder.join("attached/huge.png")).unwrap().set_len(1 << 40).unwrap();
+        let (taken, note) = for_agent(&folder, &huge, agent("claude"));
+        assert!(taken.is_empty() && note.contains("attached/huge.png (this file changed"), "{note}");
+        let again = put(&folder, &[(folder.join("attached/huge.png"), "huge.png".into())]).unwrap_err().to_string();
+        assert_eq!(again, "huge.png is larger than 10 MB");
 
         let (taken, note) = for_agent(&folder, &files, agent("codex"));
         assert_eq!(taken.iter().map(|file| (file.media, file.path.clone())).collect::<Vec<_>>(), [("image/png", folder.join("attached/a.png"))]);
@@ -337,6 +364,20 @@ mod tests {
         for_agent(&folder, &files, agent("codex"));
         assert_eq!(std::fs::read_to_string(folder.join("own.md")).unwrap(), "mine");
         assert!(std::fs::read_to_string(folder.join("attached/plan.pdf.txt")).unwrap().contains("Hello"));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_text_of_a_pdf_goes_with_it() {
+        let folder = folder();
+        std::fs::create_dir(folder.join(FOLDER)).unwrap();
+        for name in ["Scan.PDF", "Scan.PDF.txt", "notes.md", "notes.md.txt"] {
+            std::fs::write(folder.join(FOLDER).join(name), "x").unwrap();
+        }
+        remove(&folder, "attached/Scan.PDF");
+        remove(&folder, "attached/notes.md");
+        let left: Vec<_> = std::fs::read_dir(folder.join(FOLDER)).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(left, ["notes.md.txt"]);
         std::fs::remove_dir_all(folder).unwrap();
     }
 

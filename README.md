@@ -225,6 +225,7 @@ Crewdy keeps all data on your computer, in one folder:
 | `state.json` | Bots, wake words, voice print, primary bot, and sidebar flags |
 | `crewdy.db` | The chats, the tools that bots used, the memories, the routines, the groups, the tasks, the pages, the skills, the apps, the outside agents, the rules, and the activity log |
 | `bots/<id>/` | The instructions of a bot, and `files/`, the folder where it works. `files/attached/` has the files that you gave it. They go when you delete the chat |
+| `drafts/` | The files that you add to a prompt, until it goes |
 | `bots/<id>/browser/` | The browser of a bot: its cookies, history, and the accounts it is signed in to. Reset in the Computer section deletes it |
 | `skills/<name>/SKILL.md` | Skills that you put there yourself. Crewdy finds them, and they stay off until you turn them on |
 | `app-sources/` | A copy of each app source that is a Git repository |
