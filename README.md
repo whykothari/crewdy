@@ -46,6 +46,7 @@ Wake words, speech-to-text, and voice match run on your computer. Crewdy keeps a
 - **On-device speech.** Wake words, speech-to-text, and voice match use local models. No audio leaves your computer.
 - **Low CPU in a quiet room.** A small voice detector runs first, and the wake word model runs only when someone talks.
 - **Type or talk.** Every bot also has a normal chat box.
+- **From any app.** Open a small chat with a key, ask about a part of your screen, or hold a key and speak to type. On macOS, your bots show at the notch while they work.
 - **Replies read aloud.** Each bot can have its own system voice and speed.
 - **Bring your own agent.** Each bot runs on Claude Code, Codex, or Antigravity, with your own plan. Change the agent of a bot at any time, and the chat goes on.
 - **A mascot for each bot.** A bot is the first letter of its name, in one of 16 colors. You can use a photo instead.
