@@ -127,6 +127,19 @@ await test("a reminder that a bot made has Undo in the chat, and comes as a mess
   await page.waitForSelector(".turn:last-child .routine-line >> text=Reminder");
 });
 
+await test("a card shows who gets the message at the top, also when the person cannot change it", async (page) => {
+  await mail(page);
+  await page.evaluate(() => {
+    Object.assign(mockState().approvals[0].fields[0], { value: '[{"email":"sam@example.com"}]', fixed: true });
+    mockEmit("changed");
+  });
+  const card = page.locator(".approval");
+  await card.locator(".draft-fixed >> text=sam@example.com").waitFor();
+  assert.deepEqual(await card.locator(".field > span").allTextContents(), ["To", "Subject", "Body", "Priority"]);
+  assert.equal(await card.locator(".is-short").count(), 1, "only the priority is small");
+  assert.equal(await card.locator(".default").count(), 0, "a step that sends something has no button that stands out");
+});
+
 await test("the person changes a message on its card, and Send sends only what is different", async (page) => {
   await mail(page);
   const card = page.locator(".approval");

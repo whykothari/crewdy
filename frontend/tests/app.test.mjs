@@ -153,8 +153,35 @@ await test("Add bot shows a name error under the field and keeps the sheet open"
   assert.equal(await page.locator("nav .row").count(), 2);
 });
 
+await test("the line at the foot shows what Crewdy hears, then what needs the person, then what works", async (page) => {
+  const line = (text) => page.evaluate((words) => { mockState().lines[0] = words; mockEmit("changed"); }, text);
+  await ask(page, "Tidy the folder");
+  await page.waitForSelector(".reply.waiting");
+  await line("Nova is working");
+  await page.evaluate(() => mockAsk("NOVA", "touch notes.txt"));
+  await page.waitForFunction(() => document.getElementById("status").textContent === "Nova needs you");
+  for (const heard of ["Listening for Grok", "The microphone is not there"]) {
+    await line(heard);
+    await page.waitForFunction((words) => document.getElementById("status").textContent === words, heard);
+  }
+  await line("Nova asks: run a command");
+  await page.waitForFunction(() => document.getElementById("status").textContent === "Nova needs you");
+});
+
+await test("a toast stays in view above an open sheet", async (page) => {
+  await page.keyboard.press("ControlOrMeta+,");
+  await page.waitForSelector("#settings[open]");
+  await page.evaluate(() => toast("Copied"));
+  assert.ok(await page.evaluate(() => document.getElementById("toast").matches(":popover-open")), "it is in the top layer");
+  assert.ok((await page.locator("#toast").boundingBox()).y < 20);
+  await shot(page, "toast-sheet");
+});
+
 await test("the details panel lists the agents with their state, and a click changes the agent", async (page) => {
   assert.equal(await page.textContent("#profile .agent-now"), "Claude CodeReadyChange…");
+  await page.click("[data-key=agent-change]");
+  await page.click("#profile .agents >> text=Cancel");
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.key), "agent-change");
   await page.click("[data-key=agent-change]");
   assert.equal(await page.evaluate(() => document.activeElement.value), "claude");
   assert.deepEqual(await page.$$eval("#profile .agent", (n) => n.map((o) => o.textContent)), ["Claude CodeReady",
@@ -1138,8 +1165,13 @@ await test("a failed turn shows the error and its fix, and Try again sends it ag
   assert.equal(await page.textContent(".turn-error"), "Codex is signed outRun codex login in a terminal, then check again.Already done: Command (open the site).Copy the commandTry again");
   await page.fill("#prompt", "My draft");
   await shot(page, "failed");
-  await page.click(".turn-error >> text=Try again");
+  // A redraw between two fast clicks makes a new button.
+  await page.evaluate(() => {
+    const again = () => document.querySelector(".turn-error [data-key^=again]")?.click();
+    again(); mockState().harnesses[0].version = "9"; redraw(); again();
+  });
   await page.waitForSelector(".reply.waiting");
+  assert.equal((await invoked(page, "retry")).length, 1);
   assert.equal(await page.locator(".turn-error >> text=Try again").count(), 0, "a new turn is on its way");
   assert.equal(await page.inputValue("#prompt"), "My draft", "the draft stays");
   assert.equal(await page.locator(".bubble.you").last().textContent(), "Book a table");

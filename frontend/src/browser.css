@@ -10,7 +10,8 @@
 .computer-bar input { flex: 1; min-width: 0; padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg); color: var(--text); font: 13px var(--font); user-select: text; -webkit-user-select: text; }
 .computer-page { overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-sm); background: #ffffff; }
 .computer-page img { display: block; width: 100%; aspect-ratio: 16 / 10; }
-.computer-page:focus { border-color: var(--focus); outline: none; }
+/* The page takes each key that the person types, so its ring is a strong one. */
+.computer-page:focus { outline: 3px solid var(--focus); }
 #computer-note { margin-top: 10px; font-size: 12px; }
 #computer-steps:not(:empty) { margin: 8px 0 14px; font-weight: 500; }
 

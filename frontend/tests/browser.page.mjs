@@ -217,7 +217,9 @@ const teach = async (page) => {
 
 await test("Cancel ends the lesson and keeps no step", async (page) => {
   await teach(page);
+  await page.waitForSelector("#computer-steps >> text=Step 1");
   await page.click("#computer-cancel");
+  await page.click("dialog[open] >> text=Throw away >> nth=-1");
   await page.waitForFunction(() => !document.getElementById("computer").open);
   assert.equal((await invoked(page, "end_lesson")).length, 1);
   assert.equal(await page.isVisible("#routine"), false);

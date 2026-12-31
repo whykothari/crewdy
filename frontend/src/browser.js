@@ -160,7 +160,11 @@ function steeringSheet() {
     const text = event.clipboardData.getData("text/plain");
     if (text) steer({ kind: "text", text });
   });
-  cancel.addEventListener("click", () => endLesson(false));
+  cancel.addEventListener("click", async () => {
+    // The person did these steps by hand, so a wrong click must not lose them.
+    if (document.getElementById("computer-steps").textContent && !await confirmSheet("Throw away these steps?", "Crewdy does not save what you showed. You cannot undo this.", "Throw away")) return;
+    if (dialog.open) endLesson(false);
+  });
   done.addEventListener("click", () => (isTeaching() ? endLesson() : dialog.close()));
   dialog.addEventListener("cancel", (event) => { if (isTeaching()) { event.preventDefault(); endLesson(); } });
   // Each way out of the sheet gives the control back, so no bot waits for a sheet that is gone.
@@ -197,6 +201,7 @@ async function drawSteering() {
     steering.ended = true;
     document.getElementById("computer-note").textContent = "Your control ended, because this browser closed or was given back.";
     document.getElementById("computer-done").textContent = "Close";
+    document.getElementById("computer-cancel").hidden = true;
     return;
   }
   if (document.activeElement !== steering.address) steering.address.value = now.url;

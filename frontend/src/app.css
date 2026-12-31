@@ -236,7 +236,7 @@ nav .name { flex: 1; min-width: 0; font-size: 13px; font-weight: 500; white-spac
 nav .age { flex: none; color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
 /* The title leads. The preview sits one step quieter, and brightens on hover and on the open bot. */
 nav .preview { color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-nav button:hover .preview, nav button[aria-current="page"] .preview { color: var(--muted); }
+nav button:hover .preview, nav button[aria-current="page"] :is(.preview, .age) { color: var(--muted); }
 /* The three-dot button takes the place of the age on hover and on the open bot. It opens the same menu as a right-click. */
 nav .row { position: relative; padding: 6px 8px; }
 nav .row .more { position: absolute; top: 5px; right: 6px; display: grid; place-items: center; width: 24px; height: 22px; border-radius: 6px; color: var(--muted); opacity: 0; }
@@ -797,7 +797,7 @@ body.on-screen .needs-bar { margin-top: 8px; }
 .who h1 { font-size: 16px; font-weight: 600; margin: 8px 0 0; }
 /* The agents that a bot can run on. */
 .agents { display: flex; flex-direction: column; padding: 0 12px; }
-.card.agents > .link-button { align-self: flex-start; margin: 8px 0; }
+.agent-acts { display: flex; gap: 6px; margin: 8px 0; }
 .agent { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 9px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .agent-name { font-weight: 500; }
 .agent .ok, .agent .no, .agent .muted { font-size: 12px; }
@@ -882,6 +882,7 @@ code { font: 12px ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace;
   overflow-wrap: anywhere;
 }
 body.on-screen .toast { bottom: 20px; }
+.toast:popover-open { position: fixed; inset: 10px auto auto 50%; margin: 0; border: 0; }
 
 /* Avatar and name edit, in the details panel. */
 .avatar img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
@@ -1161,9 +1162,9 @@ input:where([type="checkbox"], [type="radio"]):focus-visible { outline-offset: 2
 .popover .chevron { margin-left: auto; color: var(--muted); font-size: 15px; line-height: 1; }
 .popover [aria-expanded="true"] { background: var(--hover); }
 
-/* Sheets for Add Bot, Setup checklist, Settings, shortcuts, and About. */
+/* Sheets for Add a bot, Setup checklist, Settings, shortcuts, and About. */
 .sheet.wide { width: 840px; padding: 0; }
-/* Add Bot: the name ideas sit under the name field, and an error shows between them. */
+/* Add a bot: the name ideas sit under the name field, and an error shows between them. */
 .name-ideas.start { justify-content: flex-start; max-width: none; margin-top: 8px; }
 .field-error { margin-top: 6px; color: var(--danger); font-size: 12px; }
 

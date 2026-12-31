@@ -8,6 +8,7 @@ const TOAST_MS = 2500;
 // A line with a file path takes longer to read.
 const TOAST_PATH_MS = 7000;
 const STATUS = 0;
+const IDLE_LINES = ["Say a bot’s name to talk", "Wake names paused"];
 const CHAT_MIN = 360;
 const KEY_STEP = 16;
 // Drag a panel below this width and it collapses, like the side panels in Grok, Claude, and Codex.
@@ -154,6 +155,9 @@ function toast(text, ms = TOAST_MS) {
   const node = document.getElementById("toast");
   node.textContent = text;
   node.hidden = false;
+  // An open sheet covers the chat column, so the toast goes above the sheet.
+  node.popover = node.showPopover && document.querySelector("dialog:modal") ? "manual" : null;
+  if (node.popover) node.showPopover();
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => { node.hidden = true; }, ms);
 }
@@ -262,12 +266,15 @@ function renderSidebar() {
   renderPlaces();
 }
 
-// What needs the person comes first, then what works, then the last line of the app.
+// What Crewdy hears and an error of its own stay in view. Else what needs the person comes first, then what works.
 function statusText() {
+  const line = view.lines[STATUS];
+  const isOfBot = view.bots.some(({ name }) => [" is working", " asks: ", ": "].some((end) => line.startsWith(name + end)));
+  if (!isOfBot && !IDLE_LINES.includes(line)) return line;
   const [asks] = view.approvals;
   if (asks) return `${nameOf(asks.bot)} needs you`;
   const busy = [...view.bots, ...view.chats].find(isBusy);
-  return busy ? `${busy.name} is working` : view.lines[STATUS];
+  return busy ? `${busy.name} is working` : line;
 }
 
 // Tasks and Pages, above the bots.
@@ -704,8 +711,8 @@ function approvalCard(assistant, approval, after) {
     element("div", { className: "buttons" },
       button("refuse", "Refuse", ""),
       ...(approval.rule ? [button("always", alwaysLabel(approval), "", `Allow ${appRule(approval.rule) || approval.rule}. You can change it in Rules.`)] : []),
-      // The yes is the main button on each card, and it is red when it deletes something.
-      button("once", approval.fields.length ? "Send" : "Allow once", approval.sensitive === "delete" ? "danger" : "default")),
+      // A step with a high price gets no button that stands out, so nobody clicks it out of habit.
+      button("once", approval.fields.length ? "Send" : "Allow once", approval.sensitive === "delete" ? "danger" : approval.sensitive ? "" : "default")),
     spokenHint(approval));
   return card;
 }
@@ -737,18 +744,24 @@ function routineLine(turn) {
   return element("p", { className: "routine-line" }, button);
 }
 
+// The turns that start again now. A redraw makes a new button, and it must not send the prompt a second time.
+const retrying = new Set();
+
 // `retry` starts the turn again. Only the last turn has it.
 function errorNode(assistant, turn, retry) {
   const fix = turn.status === "failed" ? agentFix(assistant) : "";
   const command = commandIn(fix);
   const again = retry ? action("Try again", async () => {
+    retrying.add(turn.id);
     again.disabled = true;
     // The person can have signed in since the last look at the agent.
     if (agentFix(assistant)) await checkAgents();
-    try { await invoke("retry", { turn: turn.id }); } catch (error) { toast(String(error)); again.disabled = false; }
+    try { await invoke("retry", { turn: turn.id }); } catch (error) { toast(String(error)); }
+    retrying.delete(turn.id);
+    for (const button of document.querySelectorAll(`[data-key="again-${turn.id}"]`)) button.disabled = false;
     await retry();
   }) : "";
-  if (again) again.dataset.key = `again-${turn.id}`;
+  if (again) Object.assign(again, { disabled: retrying.has(turn.id) }).dataset.key = `again-${turn.id}`;
   return element("div", { className: `turn-error${fix ? " is-wait" : ""}` }, icon("alert"),
     element("div", {}, element("p", {}, turn.error || (turn.status === "interrupted" ? "This turn stopped before the end." : `${assistant.name} could not answer.`)),
       fix && fix !== turn.error ? element("p", { className: "muted" }, fix) : "",
@@ -908,12 +921,12 @@ function patchThread(box, assistant) {
 }
 
 const MEMORIES_OK = "Sounds right";
+const isReadBack = (last) => Boolean(last && !isOpen(last) && last.choices?.includes(MEMORIES_OK));
 
 // What the bot wants to remember from this chat, below the last turn.
 function patchProposals(box, assistant, last) {
   // One question of the interview covers all of its memories.
-  const asked = last && !isOpen(last) && last.choices?.includes(MEMORIES_OK);
-  const open = asked ? [] : view.proposals.filter((memory) => memory.source === assistant.id);
+  const open = isReadBack(last) ? [] : view.proposals.filter((memory) => memory.source === assistant.id);
   const old = box.querySelector(":scope > .proposals");
   const signature = JSON.stringify(open);
   if ((old?.dataset.signature ?? "[]") === signature) return false;
@@ -1685,7 +1698,7 @@ function drawAgents() {
 }
 
 // The agents as radio buttons, with the state of each one, and what to do when it is not ready.
-function agentList(name, chosen, pick, extra = []) {
+function agentList(name, chosen, pick, extra = [], close = "") {
   const line = (harness) => {
     const [text, tone] = AGENT_STATUS[harness.status] ?? ["", "muted"];
     const input = element("input", { type: "radio", name, value: harness.id, checked: harness.id === chosen, dataset: { key: `${name}-${harness.id}` } });
@@ -1697,7 +1710,7 @@ function agentList(name, chosen, pick, extra = []) {
   };
   const again = element("button", { type: "button", className: "link-button", disabled: Boolean(checking), dataset: { key: `${name}-check` } }, checking ? "Checking…" : "Check again");
   again.addEventListener("click", checkAgents);
-  return element("div", { className: "card agents", role: "radiogroup", ariaLabel: "Agent" }, ...[...extra, ...view.harnesses].map(line), again);
+  return element("div", { className: "card agents", role: "radiogroup", ariaLabel: "Agent" }, ...[...extra, ...view.harnesses].map(line), element("div", { className: "agent-acts" }, again, close));
 }
 
 // The bot whose list of agents the person opened.
@@ -1707,7 +1720,9 @@ let choosingAgent = "";
 // An old bot can have an agent that this list does not have. It stays on the list, so the choice is clear.
 function harnessCard(assistant) {
   const known = view.harnesses.find((harness) => harness.id === assistant.harness);
-  if (known && !["missing", "signed_out"].includes(known.status) && choosingAgent !== assistant.id) {
+  const isUsable = known && !["missing", "signed_out"].includes(known.status);
+  const toLine = () => document.querySelector("[data-key=agent-change]")?.focus();
+  if (isUsable && choosingAgent !== assistant.id) {
     const change = linkButton("Change…", () => { choosingAgent = assistant.id; redraw(); document.querySelector(`[data-key="agent-${assistant.harness}"]`)?.focus(); }, `Change the agent of ${assistant.name}`);
     change.dataset.key = "agent-change";
     const [text, tone] = AGENT_STATUS[known.status];
@@ -1716,9 +1731,10 @@ function harnessCard(assistant) {
   }
   return agentList("agent", assistant.harness,
     (harness) => invoke("set_harness", { bot: assistant.id, harness })
-      .then(() => { choosingAgent = ""; return refresh(); }).then(() => document.querySelector("[data-key=agent-change]")?.focus())
+      .then(() => { choosingAgent = ""; return refresh(); }).then(toLine)
       .catch((error) => { toast(String(error)); redraw(); }),
-    known ? [] : [{ id: assistant.harness, name: assistant.harness_name, status: "", fix: "Choose an agent, so this bot can answer." }]);
+    known ? [] : [{ id: assistant.harness, name: assistant.harness_name, status: "", fix: "Choose an agent, so this bot can answer." }],
+    isUsable ? linkButton("Cancel", () => { choosingAgent = ""; redraw(); toLine(); }, "Keep the agent") : "");
 }
 
 function voiceCard(assistant) {
@@ -2144,12 +2160,14 @@ function memoryParts(assistant) {
   // In the order of the chat, the oldest first.
   const open = list.filter((memory) => !memory.confirmed).sort((one, two) => one.id - two.id);
   const known = list.filter((memory) => memory.confirmed);
-  // The chat asks about its own ones, so here they are one line that goes there.
-  const asked = open.filter((memory) => memory.source === assistant.id).length;
+  // The chat asks about its own ones, so here they are one line that goes there. The end of an interview asks about all of
+  // them with one question, so then each one has its card here.
+  const isAsked = (memory) => memory.source === assistant.id && !isReadBack(lastTurn(assistant));
+  const asked = open.filter(isAsked).length;
   const goThere = lineButton("asked-in-chat", icon("note"), asked === 1 ? "1 memory waits for your approval" : `${asked} memories wait for your approval`, "In the chat", focusProposals);
   return [
     asked ? element("div", { className: "card lines" }, goThere) : "",
-    ...(open.length > asked ? [element("p", { className: "section" }, `Can ${assistant.name} remember this?`), ...open.filter((memory) => memory.source !== assistant.id).map((memory) => proposalCard(memory, toNewMemory))] : []),
+    ...(open.length > asked ? [element("p", { className: "section" }, `Can ${assistant.name} remember this?`), ...open.filter((memory) => !isAsked(memory)).map((memory) => proposalCard(memory, toNewMemory))] : []),
     ...(known.length ? [element("p", { className: "section" }, `What ${assistant.name} can use`), ...known.map((memory) => memoryCard(assistant, memory))] : [])];
 }
 
@@ -3835,10 +3853,12 @@ function clearButton() {
   return button;
 }
 
+const settingsToTop = () => { document.getElementById("settings-scroll").scrollTop = 0; };
+
 function renderSettings() {
   const nav = SECTIONS.flatMap((names) => [element("hr", { role: "presentation" }), ...names.map((name) => {
     const tab = element("button", { type: "button", role: "tab", ariaSelected: String(name === settingsSheet.section) }, name);
-    tab.addEventListener("click", () => { settingsSheet.section = name; settingsStatus(""); renderSettings(); loadSection(); });
+    tab.addEventListener("click", () => { settingsSheet.section = name; settingsStatus(""); renderSettings(); settingsToTop(); loadSection(); });
     return tab;
   })]).slice(1);
   document.getElementById("settings-nav").replaceChildren(...nav);
@@ -3867,6 +3887,7 @@ async function openSettings(section) {
   renderSettings();
   loadSection();
   if (!settingsSheet.dialog.open) settingsSheet.dialog.showModal();
+  settingsToTop();
 }
 
 // Keyboard shortcuts and About.

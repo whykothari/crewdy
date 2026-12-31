@@ -451,7 +451,7 @@ function approvePanel(app) {
     element("p", { className: "muted" }, "It runs with your rights, so it can read and change the files on this computer. Allow it only when you trust the people who made it."),
     element("div", { className: "buttons" }, appsButton("Not now", backApps),
       // As in an approval: a step with a high price gets no button that stands out.
-      busyButton("connect", "Allow and start", "Starting…", () => connectWith("approve_app", { app: app.id, place: app.place }), "default")));
+      busyButton("connect", "Allow and start", "Starting…", () => connectWith("approve_app", { app: app.id, place: app.place }))));
 }
 
 function keyForm(app, names, label) {

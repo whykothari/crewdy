@@ -164,7 +164,7 @@ The packages do not have the speech models. Get them in the Setup checklist, or 
 
 Install and sign in to at least one agent first: [Claude Code](https://claude.com/claude-code), [Codex](https://openai.com/codex), or [Antigravity](https://antigravity.google). Crewdy shows which ones are ready.
 
-Click Add Bot, then give a name and choose the agent. A name has 2 to 20 English letters or spaces, and two bots cannot have the same name.
+Click Add a bot, then give a name and choose the agent. A name has 2 to 20 English letters or spaces, and two bots cannot have the same name.
 
 Crewdy then asks you to teach the wake name. Say the name after each tone, 5 times. These takes also update your voice print. The first time, Crewdy also asks you to read one sentence aloud, which makes voice match much better. You can skip it, and do it later from the Setup checklist. Crewdy saves the name only when it hears it in at least 4 of the 5 takes.
 
@@ -192,7 +192,7 @@ To type by voice in any app, open Settings, then Desktop, and choose a key to ho
 
 ### Ask on the side
 
-Type `/btw` and a question, or open the chat menu and choose Ask on the Side. The bot knows the main chat so far, and answers also while it works. It can read your files there, but it changes none. Nothing of a side chat goes in the main chat or in the memories. Send to the main chat puts an answer in your text box. Old Side Chats in the same menu has the ones from before.
+Type `/btw` and a question, or open the chat menu and choose Ask on the side. The bot knows the main chat so far, and answers also while it works. It can read your files there, but it changes none. Nothing of a side chat goes in the main chat or in the memories. Send to the main chat puts an answer in your text box. Old Side Chats in the same menu has the ones from before.
 
 ### Get a reminder
 
@@ -210,7 +210,7 @@ Give a bot a form and tell it what to put in. A card shows each value first, wit
 
 ### Put bots in a group
 
-Click the plus button, then New Group. A prompt with no `@name` goes to the lead bot. A channel is the same for one subject, with a purpose that each bot in it knows.
+Click the plus button, then New group. A prompt with no `@name` goes to the lead bot. A channel is the same for one subject, with a purpose that each bot in it knows.
 
 ### Watch a web page
 
@@ -252,7 +252,7 @@ Open the menu, then Import. Give an export file or paste the text. Crewdy reads 
 
 ### Report a problem
 
-Choose Report a Problem in the menu. You see the exact text first, and it holds no prompts, replies, or files. Crewdy then opens a new issue in your browser. Reports are public, and you submit it there.
+Choose Report a problem in the menu. You see the exact text first, and it holds no prompts, replies, or files. Crewdy then opens a new issue in your browser. Reports are public, and you submit it there.
 
 ## Your data
 
