@@ -18,6 +18,7 @@ layer() {
   local code=$?
   printf '%s\t%s\t%s\t%s\n' "$id" "$name" "$code" "$((SECONDS - start))" >>"$report/layers.tsv"
   echo "$name: $([ "$code" = 0 ] && echo pass || echo FAIL) in $((SECONDS - start))s"
+  [ "$code" = 0 ] || grep '^FAIL' "$report/logs/$id.log"
 }
 
 layer unit "Rust unit tests" cargo test --workspace --lib --bins
