@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
     "active": true,
-    "targets": ["deb", "appimage"],
+    "targets": ["deb", "rpm", "appimage"],
     "category": "Utility",
     "shortDescription": "Build a crew of your own bots, and talk to them by voice",
     "longDescription": "Say the name of a bot, then a prompt. Crewdy sends it to Claude Code, Codex, or Antigravity, shows the reply, and reads it aloud.\nWake words, speech-to-text, and voice match run on your computer.",
@@ -14,6 +14,16 @@
         "recommends": ["libsecret-tools", "libnotify-bin", "xdg-utils", "zenity", "git"],
         "files": {
           "/usr/share/doc/crewdy/copyright": "../../LICENSE"
+        }
+      },
+      "rpm": {
+        "depends": [
+          "libwebkit2gtk-4.1.so.0()(64bit)", "libgtk-3.so.0()(64bit)", "libayatana-appindicator3.so.1()(64bit)", "libasound.so.2()(64bit)",
+          "/usr/bin/spd-say", "/usr/bin/curl", "/usr/bin/bzip2", "/usr/bin/tar"
+        ],
+        "recommends": ["/usr/bin/secret-tool", "/usr/bin/notify-send", "/usr/bin/xdg-open", "/usr/bin/zenity", "/usr/bin/git"],
+        "files": {
+          "/usr/share/licenses/crewdy/LICENSE": "../../LICENSE"
         }
       },
       "appimage": {
