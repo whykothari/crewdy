@@ -17,6 +17,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 base64 = "0.23"
 cpal = "0.18"
 getrandom = "0.3"
+lopdf = { version = "0.48", default-features = false }
 rodio = { version = "0.23", default-features = false, features = ["playback"] }
 rusqlite = { version = "0.42", default-features = false, features = ["fallible_uint"] }
 serde = { version = "1", features = ["derive"] }

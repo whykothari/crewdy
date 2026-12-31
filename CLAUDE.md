@@ -40,7 +40,7 @@ One Cargo workspace and one web frontend. Dependencies point one way: app → se
   - `db`: `crewdy.db`, one SQLite file. `STEPS` holds the migrations. Never change an old step. Each module below holds its own queries.
   - `history`: the turns, tool calls, and agent sessions of each chat, and the search. `redact` masks secrets before a save.
   - `turns`: the queue of each bot, one worker thread for each busy bot. It streams the reply, asks for approvals, and hands the chat to a new agent.
-  - `harness`: the `Harness` trait and one adapter for each agent. `process` starts an agent in its own process group and ends all of it on Stop. `Stub` is the test agent. A new harness is one more entry in `ALL`.
+  - `harness`: the `Harness` trait and one adapter for each agent. `process` starts an agent in its own process group and ends all of it on Stop. `models` asks the agent for its own list, so Crewdy keeps no names of models. An agent can keep the last model in a resumed session, so each adapter names the default again. `Stub` is the test agent. A new harness is one more entry in `ALL`.
   - `approvals`: what runs, what asks, and the rules. A delete, a message, money, and a password always ask. An "always allow" rule holds one exact action. `audit` is the append-only log.
   - `shell`: reads a shell line as the shell does. Claude Code reviews each action itself, so there it only finds the sensitive ones. Codex and Antigravity have only a sandbox, so there each line asks unless `is_plain` knows that it stays in the bot's folder.
   - `profile`: the full instructions text of a bot, from its role, `bots/<id>/instructions.md`, and its memories.
@@ -49,6 +49,8 @@ One Cargo workspace and one web frontend. Dependencies point one way: app → se
   - `routines`: the scheduled work of a bot, its runs, and the thread that starts it. `schedule` reads the cron text.
   - `chats`: groups and channels. A chat ID is a bot ID, or the ID of a group or a channel. The first bot leads. `delegate` lets a bot ask another one in the same chat, with limits on depth and count.
   - `outgoing`: finds private details in a message before a bot sends it, for the approval card.
+  - `attached`: the files that the person attaches. A draft waits outside every bot folder, then each bot that gets the prompt gets a copy in `files/attached/`. The type comes from the bytes. `for_agent` decides what goes as bytes and writes the note that names each file. The text of a file is never the words of the person. `pdf` reads the text of a PDF with `lopdf`.
+  - `files`: the files of each turn, the preview, and Save a copy. A path must stay in the work folder after `canonicalize`. Never open a file that a bot made, because it can be a program. `made` compares the work folder before and after a turn.
   - `tasks`: what each bot works on, and what needs the person. `pages`: Markdown pages of the bots, with a revision for each save. A save with an old revision fails.
   - `skills`: saved instructions that `/name` puts in the prompt. It also reads `skills/<name>/SKILL.md` in the data folder.
   - `fetch`: gets a public web page for a tracker with `curl`, and refuses addresses on this computer or a private network. A tracker starts its bot only when the text of the page changes.
@@ -71,7 +73,7 @@ One Cargo workspace and one web frontend. Dependencies point one way: app → se
   - `api`: `Crewdy::call(cmd, args)` runs every command that a frontend can call. The `Host` trait holds what differs between the app and test mode: events, clipboard, tray, sounds, speech. `deliver` puts a prompt in the bot's queue. `listen` is the microphone loop.
 - `crates/server` (`crewdy-server`): one WebSocket on 127.0.0.1. A new token at each start, checks of the Host and Origin headers, and `Events` to send events to every client. In test mode it also serves `frontend/src`.
 - `crates/app` (`crewdy`, the binary): the Tauri shell. It starts core and the server, then the window, the tray menu, the macOS menu, and the `listen` thread. It has no Tauri commands. `crewdy serve --test` runs core and the server with no window, a temp data folder (`CREWDY_DATA_DIR`), no sound, and the stub harness.
-- `frontend/src`: plain HTML, CSS, and JavaScript with no build step and no framework. Tauri serves it as `frontendDist`, with `withGlobalTauri` on. `bridge.js` connects to the server with the address and token in `window.__CREWDY__` (the app) or `#token=` (a browser). `app.js` calls the commands with `invoke` and redraws on the `changed` event. `work.js` has the Tasks and Pages screens, `apps.js` has Connect Apps, Outside agents, and Your setup, `setup.js` has the sandbox, the checklist, usage, and the spoken answer, and `share.js` has import, share, and reports. They load before `app.js`, which has the rest.
+- `frontend/src`: plain HTML, CSS, and JavaScript with no build step and no framework. Tauri serves it as `frontendDist`, with `withGlobalTauri` on. `bridge.js` connects to the server with the address and token in `window.__CREWDY__` (the app) or `#token=` (a browser). `app.js` calls the commands with `invoke` and redraws on the `changed` event. `work.js` has the Tasks and Pages screens, `apps.js` has Connect Apps, Outside agents, and Your setup, `setup.js` has the sandbox, the checklist, usage, and the spoken answer, `share.js` has import, share, and reports, and `files.js` has attached files, the files of a bot, and the model of a bot. They load before `app.js`, which has the rest.
 - `frontend/tests`: Playwright tests. `run.mjs` runs them. `app.test.mjs` and `*.page.mjs` use the fake bridge in `mock.js` and `mock-*.js`, with the helpers in `page-kit.mjs`. `server.test.mjs` and `*.server.mjs` start `crewdy serve --test` for each test and use the real core, with the helpers in `server-kit.mjs`. To run one part, give its name: `node frontend/tests/run.mjs page webkit app`. Tauri does not serve this folder.
 
 A bot `id` never changes, so a rename keeps the chat and the avatar. A new install starts with no bots, and the UI shows a welcome page.
@@ -85,7 +87,7 @@ A bot `id` never changes, so a rename keeps the chat and the avatar. A new insta
 - Speech tests are for later. Tests use typed prompts.
 - A key or a token of an app never goes in a command line, an agent's config, the database, or a log.
 - Never start an agent with a flag that skips its approvals or its sandbox. Each adapter must send a sensitive action through `Listen::ask`.
-- In test mode the test agent runs `run <command>`, `tool <name> <json>`, `slow`, and `fail` prompts with no network.
+- In test mode the test agent runs `run <command>`, `tool <name> <json>`, `write <path> <text>`, `read <path>`, `slow`, and `fail` prompts with no network.
 
 ## Repo notes
 

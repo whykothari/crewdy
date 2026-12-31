@@ -146,9 +146,9 @@ function preview(assistant) {
   return (isOpen(turn) ? asked || turn.answer : turn.answer || asked) || "No messages yet";
 }
 
-// What started a turn: the words of the person, or the name of the routine.
+// What started a turn: the words of the person, the names of their files, or the name of the routine.
 function askedText(turn) {
-  return isRoutine(turn) ? routineLabel(turn) : turn.prompt;
+  return isRoutine(turn) ? routineLabel(turn) : turn.prompt || turn.attached.map((file) => file.name).join(", ");
 }
 
 function toast(text, ms = TOAST_MS) {
@@ -402,6 +402,7 @@ const ICONS = {
   back: "m14 6-6 6 6 6",
   page: "M7 4h7l4 4v12H7zM14 4v4h4",
   task: "m8.5 12.5 2.5 2.5 5-6M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16",
+  picture: "M6 5h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM4 16l4.5-4.5L16 19M14 13.5l2-2 4 4M14.5 9h.1",
   clock: "M12 7.5V12l3 2M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16",
   again: "M4 12a8 8 0 0 1 13.7-5.7L20 8.5M20 4v4.5h-4.5M20 12a8 8 0 0 1-13.7 5.7L4 15.5M4 20v-4.5h4.5",
 };
@@ -708,15 +709,16 @@ function turnParts(assistant, turn, { label, final, approvals, again }) {
   if (isRoutine(turn)) parts.push(routineLine(turn));
   else if (askerId(turn)) parts.push(askedLine(turn, speaker));
   else if (outsideName(turn)) parts.push(outsideLine(turn, speaker));
-  else if (turn.prompt && !again) {
+  else if ((turn.prompt || turn.attached.length) && !again) {
     parts.push(element("div", { className: "message you", dataset: { key: `m${turn.id}-you` } },
-      element("p", { className: "bubble you" }, turn.prompt),
+      turn.prompt ? element("p", { className: "bubble you" }, turn.prompt) : "",
+      turn.attached.length ? fileRow(turn.bot, turn.attached) : "",
       element("div", { className: "acts" },
-        actionButton("copy", "Copy", (button) => copyText(turn.prompt, button)),
-        actionButton("again", "Send again", () => send(assistant, turn.prompt)))));
+        turn.prompt ? actionButton("copy", "Copy", (button) => copyText(turn.prompt, button)) : "",
+        actionButton("again", "Send again", () => send(assistant, turn.prompt, turn.attached.length ? { again: turn.id } : {})))));
   }
   const open = isOpen(turn);
-  const took = !open && turn.prompt && turn.answer && turn.answered >= turn.time ? `Replied in ${duration(turn.answered - turn.time)}` : "";
+  const took = !open && (turn.prompt || turn.attached.length) && turn.answer && turn.answered >= turn.time ? `Replied in ${duration(turn.answered - turn.time)}` : "";
   if (isChat(assistant)) parts.push(element("p", { className: "speaker" }, avatar(speaker, "small"), element("span", { className: "name" }, speaker.name), element("span", { className: "muted" }, took)));
   else if (took) parts.push(element("p", { className: "took" }, took));
   if (turn.calls?.length) parts.push(callList(turn));
@@ -729,6 +731,7 @@ function turnParts(assistant, turn, { label, final, approvals, again }) {
   const choices = turn.answer && turn.choices?.length ? turn.choices : null;
   const body = choices ? splitQuestion(turn.answer).body : turn.answer;
   if (body) parts.push(replyNode(speaker, turn, body, final));
+  if (turn.made.length) parts.push(madeFiles(turn));
   if (turn.error || ENDED_BADLY.includes(turn.status)) parts.push(errorNode(speaker, turn));
   // Only the newest card takes a click. Older questions have their answer below them.
   if (choices && final) parts.push(choiceCard(assistant, turn, !sending));
@@ -1218,13 +1221,14 @@ function promptHint(assistant) {
   return assistant.bots.length > 1 ? `${start} With no @name, it goes to ${lead}.` : `${start} It goes to ${lead}.`;
 }
 
-async function send(assistant, text) {
-  if (sending || !text.trim()) return;
+// The IDs of new files, or of an old turn that has files, go with the text.
+async function send(assistant, text, extra = {}) {
+  if (sending || !(text.trim() || extra.files || extra.again)) return;
   sending = true;
   stickToEnd = true;
   redraw();
   try {
-    await invoke("send_prompt", { bot: assistant.id, text });
+    await invoke("send_prompt", { bot: assistant.id, text, ...extra });
     return true;
   } catch (error) {
     toast(String(error));
@@ -1244,16 +1248,20 @@ function currentChat() {
 async function sendTyped() {
   const assistant = currentChat();
   const box = promptBox();
-  if (!assistant || (!box.value.trim() && !attached.files.length)) return;
+  const { files } = attached;
+  if (files.some((file) => file.waiting)) {
+    await attached.last;
+    // The person can be in another chat by now, or press Return again.
+    if (attached.files !== files) return;
+  }
+  if (!assistant || (!box.value.trim() && !files.length)) return;
   const typed = box.value;
-  const files = attached.files;
-  const text = [typed.trim(), ...files.map((file) => `Attached file ${file.name}:\n\`\`\`\n${file.text}\n\`\`\``)].filter(Boolean).join("\n\n");
   box.value = "";
   attached.files = [];
   renderAttachments();
   fitPrompt();
   drawSuggestions();
-  if (!(await send(assistant, text))) {
+  if (!(await send(assistant, ...withFiles(typed, files)))) {
     box.value = typed;
     attached.files = files;
     renderAttachments();
@@ -1331,39 +1339,6 @@ function suggestKey(event) {
   return true;
 }
 
-// Attach files: bots take text only, so Crewdy reads text files and puts them in the prompt.
-const ATTACH_LIMIT = 100 * 1024;
-const attached = { files: [] };
-
-function renderAttachments() {
-  const list = document.getElementById("attachments");
-  list.hidden = attached.files.length === 0;
-  list.replaceChildren(...attached.files.map((file, index) => {
-    const remove = element("button", { type: "button", className: "chip-remove", ariaLabel: `Remove ${file.name}`, title: "Remove" }, "×");
-    remove.addEventListener("click", () => {
-      attached.files.splice(index, 1);
-      renderAttachments();
-      const assistant = currentChat();
-      if (assistant) renderComposer(assistant, false);
-    });
-    return element("span", { className: "chip" }, element("span", { className: "chip-name" }, file.name), remove);
-  }));
-}
-
-async function attachFiles(list) {
-  for (const file of list) {
-    if (file.size > ATTACH_LIMIT) { toast(`${file.name} is larger than 100 KB`); continue; }
-    const text = await file.text();
-    // A NUL byte means a binary file, which a bot cannot read as text.
-    if (text.includes("\u0000")) { toast(`${file.name} is not a text file`); continue; }
-    attached.files.push({ name: file.name, text });
-  }
-  renderAttachments();
-  const assistant = currentChat();
-  if (assistant) renderComposer(assistant, false);
-  promptBox().focus();
-}
-
 const plus = { button: document.getElementById("plus"), menu: document.getElementById("plus-menu") };
 
 function setPlusMenu(open) {
@@ -1398,11 +1373,8 @@ document.getElementById("teach-task").addEventListener("click", async () => {
     toast(String(error));
   }
 });
-document.getElementById("composer").addEventListener("dragover", (event) => event.preventDefault());
-document.getElementById("composer").addEventListener("drop", (event) => {
-  event.preventDefault();
-  if (event.dataTransfer?.files.length) attachFiles([...event.dataTransfer.files]);
-});
+promptBox().addEventListener("paste", pasteFiles);
+initDrop();
 
 document.getElementById("stop").addEventListener("click", () => { const a = currentChat(); if (a) stopTurn(a); });
 document.getElementById("composer").addEventListener("submit", (event) => { event.preventDefault(); sendTyped(); });
@@ -1605,7 +1577,7 @@ let checking = null;
 
 function checkAgents() {
   checking ??= invoke("check_harnesses", {})
-    .then((harnesses) => { view.harnesses = harnesses; })
+    .then((harnesses) => { view.harnesses = harnesses; agentModels.clear(); })
     .catch((error) => toast(String(error)))
     .finally(() => { checking = null; drawAgents(); });
   drawAgents();
@@ -1795,6 +1767,8 @@ function moreParts(assistant) {
   return [
     element("p", { className: "section" }, "Agent"),
     harnessCard(assistant),
+    modelCard(assistant),
+    filesGroup(assistant),
     appsGroup(assistant),
     rulesGroup(assistant),
     computerGroup(assistant),
@@ -1929,6 +1903,7 @@ async function loadTab() {
   if (isChat(assistant) || detailsTab === "Profile") await Promise.all([loadTasks(), loadPages()]);
   if (isChat(assistant)) return;
   await Promise.all([
+    detailsTab === "Profile" && loadFiles(bot),
     detailsTab === "Memories" && loadList("list_memories", bot, { bot }),
     (detailsTab === "Routines" || lists.has(listName("list_routines", bot))) && loadList("list_routines", bot, { bot }),
     detailsTab === "Routines" && openRuns && loadList("routine_runs", openRuns, { id: openRuns }),

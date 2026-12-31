@@ -4,11 +4,12 @@
 //! sees every tool call and can stop a sensitive one. An action that the review flags comes as `can_use_tool`.
 
 use super::process::{self, Agent, Stop};
-use super::{Decision, Halt, Harness, Listen, MISSING, READY, Turn, Update, detail, info, signed_out, unix};
+use super::{Decision, Halt, Harness, Listen, MISSING, READY, Turn, Update, check_choice, detail, info, signed_out, unix};
 use crate::approvals::{Ask, EDIT, SHELL};
+use crate::files::PICTURE;
 use crate::gateway::{Access, NAME};
 use crate::sandbox::Walls;
-use crewdy_protocol::{Harness as HarnessInfo, Limit, Tokens, Usage};
+use crewdy_protocol::{Harness as HarnessInfo, Limit, Model, Tokens, Usage};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -20,6 +21,8 @@ const HOOK_SECONDS: u64 = 31 * 60;
 const REFUSED: &str = "The person refused this action. Do not try it another way. Say what you could not do.";
 /// Claude Code puts this in place of a model name when a line comes from the program itself.
 const NO_MODEL: &str = "<synthetic>";
+/// The name of "no choice" in the list of models and in `--model`.
+const DEFAULT_MODEL: &str = "default";
 
 pub struct Claude;
 
@@ -231,6 +234,43 @@ fn read_usage(answer: &Value) -> Usage {
     Usage { plan: answer["subscription_type"].as_str().unwrap_or_default().into(), limits: limits.collect(), ..Usage::default() }
 }
 
+/// The models in the answer to `initialize`. Its entry "default" only stands for no choice, so it has no ID here.
+fn read_models(answer: &Value) -> Vec<Model> {
+    let models = answer["models"].as_array().into_iter().flatten().filter_map(|model| {
+        let id = model["value"].as_str()?;
+        let text = |field: &str| model[field].as_str().unwrap_or_default().to_string();
+        let efforts = model["supportedEffortLevels"].as_array().into_iter().flatten().filter_map(|effort| effort.as_str().map(Into::into));
+        Some(Model {
+            id: if id == DEFAULT_MODEL { String::new() } else { id.into() },
+            name: text("displayName"),
+            about: text("description"),
+            efforts: efforts.collect(),
+            effort: String::new(),
+            is_default: id == DEFAULT_MODEL,
+        })
+    });
+    models.collect()
+}
+
+/// The prompt of a turn. The pictures and PDFs go in front of the text, as Anthropic recommends.
+fn user_message(turn: &Turn) -> Value {
+    let files = turn.files.iter().map(|file| {
+        let kind = if file.kind == PICTURE { "image" } else { "document" };
+        json!({"type": kind, "source": {"type": "base64", "media_type": file.media, "data": file.data}})
+    });
+    let content: Vec<Value> = files.chain([json!({"type": "text", "text": turn.prompt})]).collect();
+    json!({"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": null, "session_id": ""})
+}
+
+/// The command for a question to the program that is no turn of a bot.
+fn question(program: &std::path::Path) -> std::process::Command {
+    let mut command = process::command(program);
+    command
+        .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence"])
+        .args(["--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands", "--tools", ""]);
+    command
+}
+
 impl Harness for Claude {
     fn id(&self) -> &'static str {
         "claude"
@@ -259,14 +299,23 @@ impl Harness for Claude {
         signed_out(self, "Run claude in a terminal and sign in, then check again.", &version, words)
     }
 
+    fn reads_pdfs(&self) -> bool {
+        true
+    }
+
+    fn models(&self) -> Result<Vec<Model>, Halt> {
+        let program = process::find(PROGRAM).ok_or("Claude Code is not on this computer")?;
+        let start = json!({"type": "control_request", "request_id": "start", "request": {"subtype": "initialize"}});
+        let answer = process::ask_once(question(&program), &[start], |message| {
+            (message["response"]["request_id"] == "start").then(|| message["response"]["response"].clone())
+        })?;
+        Ok(read_models(&answer))
+    }
+
     /// Asks for the limits of the plan, with no prompt, so it uses nothing of the plan.
     fn usage(&self) -> Result<Option<Usage>, Halt> {
         let program = process::find(PROGRAM).ok_or("Claude Code is not on this computer")?;
-        let mut command = process::command(&program);
-        command
-            .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence"])
-            .args(["--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands", "--tools", ""]);
-        let result = process::ask_once(command, &[
+        let result = process::ask_once(question(&program), &[
             json!({"type": "control_request", "request_id": "start", "request": {"subtype": "initialize"}}),
             json!({"type": "control_request", "request_id": "usage", "request": {"subtype": "get_usage", "skip_behaviors": true}}),
         ], |message| (message["response"]["request_id"] == "usage").then(|| message["response"].clone()))?;
@@ -289,6 +338,13 @@ impl Harness for Claude {
         if let Some(session) = turn.session {
             command.args(["--resume", session]);
         }
+        // A resumed session keeps its old model, so the default needs its name there.
+        if !turn.model.is_empty() || turn.session.is_some() {
+            command.args(["--model", if turn.model.is_empty() { DEFAULT_MODEL } else { turn.model }]);
+        }
+        if !turn.effort.is_empty() {
+            command.args(["--effort", turn.effort]);
+        }
         let config = turn.gateway.map(ConfigFile::new).transpose()?;
         if let Some(config) = &config {
             command.arg("--mcp-config").arg(&config.0);
@@ -298,10 +354,6 @@ impl Harness for Claude {
             "subtype": "initialize",
             "hooks": {"PreToolUse": [{"matcher": "", "hookCallbackIds": ["before"], "timeout": HOOK_SECONDS}]}
         }}))?;
-        agent.send(&json!({
-            "type": "user", "message": {"role": "user", "content": turn.prompt},
-            "parent_tool_use_id": null, "session_id": ""
-        }))?;
         let mut reader = Reader::default();
         loop {
             let message = match agent.next(stop) {
@@ -315,6 +367,12 @@ impl Harness for Claude {
                     None => json!({"subtype": "error", "request_id": id, "error": "Crewdy does not support this"}),
                 };
                 agent.send(&json!({"type": "control_response", "response": response}))?;
+                continue;
+            }
+            // The prompt waits for the list of models. Claude Code takes an effort that it does not know with no error.
+            if message["type"] == "control_response" && message["response"]["request_id"] == "start" {
+                check_choice(self, &read_models(&message["response"]["response"]), turn)?;
+                agent.send(&user_message(turn))?;
                 continue;
             }
             if reader.read(&message, listen)? {
@@ -331,7 +389,8 @@ impl Harness for Claude {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::harness::tests::Log;
+    use crate::harness::Attachment;
+    use crate::harness::tests::{Log, turn};
 
     #[test]
     fn a_turn_reads_as_text_tools_and_tokens() {
@@ -372,6 +431,30 @@ mod tests {
         assert!(error.contains("signed out"), "{error}");
         let lost = json!({"type": "result", "is_error": true, "errors": ["No conversation found with session ID: x"]});
         assert_eq!(Reader::default().read(&lost, &log), Err(Halt::NoSession));
+    }
+
+    #[test]
+    fn a_picture_and_a_pdf_go_in_front_of_the_text() {
+        let file = |kind, media, data: &str| Attachment { path: "/tmp/a".into(), kind, media, data: data.into() };
+        let files = [file(PICTURE, "image/png", "cGlj"), file(crate::files::PDF, "application/pdf", "cGRm")];
+        let walls = Walls::default();
+        let message = user_message(&Turn { files: &files, ..turn("Look", "", "", &walls) });
+        assert_eq!(message["message"]["content"], json!([
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "cGlj"}},
+            {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "cGRm"}},
+            {"type": "text", "text": "Look"},
+        ]));
+    }
+
+    #[test]
+    fn the_list_of_models_has_its_default_with_no_id() {
+        let models = read_models(&json!({"models": [
+            {"value": "default", "displayName": "Default (recommended)", "description": "Opus", "supportedEffortLevels": ["low", "high"]},
+            {"value": "haiku", "displayName": "Haiku", "description": "Fastest"},
+        ]}));
+        assert_eq!((models[0].id.as_str(), models[0].is_default, models[0].efforts.len()), ("", true, 2));
+        assert_eq!((models[1].id.as_str(), models[1].name.as_str(), models[1].efforts.is_empty()), ("haiku", "Haiku", true));
+        assert!(read_models(&json!({})).is_empty());
     }
 
     #[test]

@@ -197,6 +197,20 @@ const STEPS: &[&str] = &["
     CREATE TABLE setup (key TEXT PRIMARY KEY, bots TEXT NOT NULL);
 ", "
     ALTER TABLE routines ADD COLUMN steps TEXT NOT NULL DEFAULT '';
+", "
+    -- The files of a turn. `made` is 0 for a file that the person attached, and 1 for one that the bot made or changed.
+    -- `path` starts in the work folder of the bot.
+    CREATE TABLE files (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        turn INTEGER NOT NULL REFERENCES turns (id) ON DELETE CASCADE,
+        made INTEGER NOT NULL,
+        path TEXT NOT NULL,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        time INTEGER NOT NULL,
+        UNIQUE (turn, made, path)
+    );
 "];
 
 pub struct Db(Mutex<Connection>);
