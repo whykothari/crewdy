@@ -708,9 +708,10 @@ impl Crewdy {
         self.notify(&job.chat, &line, &approval.detail, "urgent");
         if job.lane != Lane::Background {
             self.host.play(Sound::Wake);
-            let answer = match approval.sensitive {
-                Some(_) => "Click to decide.".into(),
-                None => format!("Say {}, allow it. Or say refuse.", self.name_of(&job.chat)),
+            let answer = if approval.sensitive.is_some() || approval.has_file {
+                "Click to decide.".into()
+            } else {
+                format!("Say {}, allow it. Or say refuse.", self.name_of(&job.chat))
             };
             self.say(bot, &job.chat, &format!("{line}. {answer}"), Some(&approval.id));
         }

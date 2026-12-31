@@ -11,7 +11,7 @@ use crate::{browser, outgoing, shell};
 use crate::state::now;
 use crewdy_protocol::{Approval, Rule};
 use rusqlite::params;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
@@ -51,6 +51,8 @@ pub struct Ask {
     pub own: bool,
     /// The agent reviews the action itself after Crewdy lets it through. An agent that has only a sandbox does not.
     pub reviewed: bool,
+    /// A file that the action makes, for the person to look at before the yes.
+    pub file: Option<PathBuf>,
 }
 
 /// What Crewdy does with an action before it asks anyone.
@@ -244,6 +246,7 @@ struct Waiting {
     approval: Approval,
     /// The exact input. The approval shows it with secrets hidden.
     input: String,
+    file: Option<PathBuf>,
     choice: Option<Choice>,
 }
 
@@ -272,21 +275,27 @@ impl Approvals {
             tool: ask.tool.clone(),
             title: title(ask),
             detail: if leaves { outgoing::mask(&detail) } else { detail },
+            has_file: ask.file.is_some(),
             sensitive: kind.map(Into::into),
             rule: rule_name(ask).filter(|_| kind.is_none()),
             warnings: if leaves { outgoing::warnings(&ask.input, folder) } else { Vec::new() },
             created: now(),
             expires: now() + WAIT_SECONDS,
         };
-        self.waiting.lock().unwrap().push(Waiting { approval: approval.clone(), input: ask.input.clone(), choice: None });
+        self.waiting.lock().unwrap().push(Waiting { approval: approval.clone(), input: ask.input.clone(), file: ask.file.clone(), choice: None });
         approval
     }
 
     /// The approval that a turn asked for before with the same action. An agent calls a gateway tool again to wait longer.
     pub fn same(&self, turn: i64, ask: &Ask) -> Option<Approval> {
         let waiting = self.waiting.lock().unwrap();
-        let same = |w: &&Waiting| w.approval.exchange == turn && w.approval.tool == ask.tool && w.input == ask.input;
+        let same = |w: &&Waiting| w.approval.exchange == turn && w.approval.tool == ask.tool && w.input == ask.input && w.file == ask.file;
         waiting.iter().find(same).map(|w| w.approval.clone())
+    }
+
+    /// The file of an action that waits.
+    pub fn file(&self, id: &str) -> Option<PathBuf> {
+        self.waiting.lock().unwrap().iter().find(|w| w.approval.id == id).and_then(|w| w.file.clone())
     }
 
     /// A turn that ended waits for nothing.

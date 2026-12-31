@@ -492,6 +492,7 @@ body.sidebar-rail nav .section-head, body.sidebar-rail .section-head ~ .row { di
 .approval-head svg { width: 17px; height: 17px; color: var(--wait); }
 .approval-title { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; }
 .approval .expires { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; }
+.approval-file { margin-top: 8px; }
 .approval-why { margin-top: 8px; color: var(--muted); }
 .approval-warnings { margin-top: 10px; padding: 8px 10px; border-left: 3px solid var(--wait); border-radius: var(--r-xs); background: color-mix(in srgb, var(--wait) 12%, var(--card)); }
 .approval-warnings p { font-weight: 600; }

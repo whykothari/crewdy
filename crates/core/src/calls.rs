@@ -7,7 +7,7 @@ use crate::apps::{self, READ, Usable};
 use crate::sandbox::Walls;
 use crate::state::State;
 use crate::turns::{FILES, Job, block, without};
-use crate::{Result, audit, bot_dir, browser, data_dir, history, state_path};
+use crate::{Result, audit, bot_dir, browser, data_dir, forms, history, state_path};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -182,6 +182,7 @@ impl Crewdy {
 
     /// Lets a call go on when a rule, the class of the tool, or the person allows it.
     fn check_call(&'static self, job: &Job, usable: &Usable, input: &Value, wait: Duration) -> Result<()> {
+        forms::check(&bot_dir(&job.bot), input)?;
         let kind = kind(&usable.tool.name);
         let ask = Ask {
             tool: usable.name.clone(),
@@ -192,7 +193,9 @@ impl Crewdy {
             reviewed: true,
             ..Ask::default()
         };
-        self.permit(job, &ask, wait.saturating_sub(Duration::from_secs(5)))
+        self.permit(job, &ask, wait.saturating_sub(Duration::from_secs(5)))?;
+        // The file can change while the person looks at the card.
+        forms::check(&bot_dir(&job.bot), input)
     }
 
     /// Returns when a rule, the class of the action, or the person allows it.

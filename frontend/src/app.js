@@ -505,6 +505,8 @@ const OWN_TOOLS = {
   list_routines: () => ["List routines"],
   pause_routine: (input) => [input.on ? "Resume a routine" : "Pause a routine"],
   create_tracker: (input) => ["Watch a page", [input.name, input.schedule && scheduleText(String(input.schedule))].filter(Boolean).join(", ")],
+  pdf_fields: (input) => ["Read a form", input.file],
+  pdf_fill: (input) => ["Fill in a form", input.file],
   create_task: (input) => ["Add a task", input.title],
   update_task: (input) => ["Update a task", [TASK_STATES[input.state], input.message].filter(Boolean).join(": ")],
   list_tasks: () => ["List tasks"],
@@ -614,6 +616,13 @@ function approvalDetail({ tool, detail }) {
   });
 }
 
+// The person looks at the filled form in their own PDF program before they say yes.
+function showFileButton({ id }) {
+  const node = element("button", { type: "button", className: "push approval-file", dataset: { key: `${id}-file` } }, "Show the filled form");
+  node.addEventListener("click", () => runCommand("show_approval_file", { id }));
+  return node;
+}
+
 // after runs when the answer is in, for a screen that must put the focus in a new place.
 function approvalCard(assistant, approval, after) {
   const expires = element("span", { className: "expires muted" });
@@ -628,6 +637,7 @@ function approvalCard(assistant, approval, after) {
   card.append(
     element("div", { className: "approval-head" }, icon("alert"), element("p", { className: "approval-title" }, approval.title), expires),
     element("pre", { className: "approval-detail", tabIndex: 0, ariaLabel: "The exact action" }, approvalDetail(approval)),
+    approval.has_file ? showFileButton(approval) : "",
     ...(approval.sensitive ? [element("p", { className: "approval-why" }, SENSITIVE[approval.sensitive] ?? "Crewdy asks you each time for this.")] : []),
     approval.warnings.length ? element("div", { className: "approval-warnings", role: "note" }, element("p", {}, "Private details in this message"),
       element("ul", {}, ...approval.warnings.map((text) => element("li", {}, text)))) : "",

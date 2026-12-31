@@ -18,7 +18,7 @@ use crate::harness::Stop;
 use crate::memory::{self, New};
 use crate::outside::{self, Limits};
 use crate::{
-    Result, audit, avatars_dir, bot_dir, browser, bugs, catalog, chats, data_dir, harness, history, mascot, models_dir, only_mine, pages, profile,
+    Result, audit, avatars_dir, bot_dir, browser, bugs, catalog, chats, data_dir, forms, harness, history, mascot, models_dir, only_mine, pages, profile,
     routines, sandbox, settings, setup, skills, state_path, tasks,
 };
 use crewdy_protocol::{
@@ -286,6 +286,7 @@ impl Crewdy {
             eprintln!("Crewdy could not read the old chats: {error}");
         }
         harness::clean_up();
+        forms::clean_up();
         routines::look_again(&db, None)?;
         let interrupted = history::interrupt_open(&db)?;
         tasks::fail_open(&db)?;
@@ -1328,8 +1329,8 @@ impl Crewdy {
     /// A spoken decision. `sure` says that the voice is the person's own. Without it only "refuse" counts.
     fn decide_aloud(&self, approval: &Approval, text: &str, sure: bool) -> Result<()> {
         match talk::decision(text) {
-            // Speech that is near can say "allow", so an action that matters needs a click.
-            Some("once") if approval.sensitive.is_some() => Err("Click to allow this one".into()),
+            // Speech that is near can say "allow", so an action that matters, or one with a file to look at, needs a click.
+            Some("once") if approval.sensitive.is_some() || approval.has_file => Err("Click to allow this one".into()),
             Some("once") if !sure => Err(format!("Say {}, allow it. Or click.", self.name_of(&approval.chat)).into()),
             Some(decision) => {
                 self.approvals.decide(&approval.id, decision)?;
