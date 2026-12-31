@@ -10,7 +10,7 @@ const require = createRequire(import.meta.url);
 const playwright = require("playwright");
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const root = path.resolve(here, "../..");
-const page_url = pathToFileURL(path.join(root, "frontend/src/index.html")).href;
+const pages = pathToFileURL(path.join(root, "frontend/src/")).href;
 // mock.js comes first. Each other mock-*.js adds the commands of one part of the window.
 export const mock = ["mock.js", ...readdirSync(here).filter((name) => /^mock-.+\.js$/.test(name)).sort()]
   .map((name) => readFileSync(path.join(here, name), "utf8")).join("\n");
@@ -26,15 +26,15 @@ export const mod = mac ? "Meta" : "Control";
 await probe.close();
 const results = [];
 
-export async function open(size = { width: 1180, height: 720 }, scheme = "light") {
+export async function open(size = { width: 1180, height: 720 }, scheme = "light", address = "index.html", ready = "#assistants button") {
   const context = await browser.newContext({ viewport: size, colorScheme: scheme });
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (error) => errors.push(String(error)));
   page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
   await page.addInitScript(mock);
-  await page.goto(page_url);
-  await page.waitForSelector("#assistants button");
+  await page.goto(pages + address);
+  await page.waitForSelector(ready);
   return { context, page, errors };
 }
 
@@ -53,7 +53,7 @@ export async function drag(page, id, toX) {
 }
 
 export async function test(name, body) {
-  const session = await open(...(body.size ? [body.size, body.scheme] : []));
+  const session = await open(...(body.size ? [body.size, body.scheme, body.address, body.ready] : []));
   try {
     await body(session.page);
     assert.deepEqual(session.errors, [], "page errors");

@@ -4,30 +4,34 @@
 
 use crate::approvals::{self, Approvals};
 use crate::apps;
+use crate::away::Away;
+use crate::attached::{self, Drafts, Waiting};
 use crate::browser::{Browsers, Logins};
 use crate::calls::Calls;
 use crate::connect::Connections;
 use crate::db::Db;
+use crate::desk::{Held, Hold};
 use crate::platform::{self, Sound};
 use crate::speech::{ANSWER_MATCH, Engine, Event, Listener, SENTENCE, VOICE_MATCH, VOICE_MODEL_SIZE, voice_model};
 use crate::state::{self, Bot, State};
 use crate::talk::{self, Conversation, Next, Talk, Talks};
-use crate::turns::{Lane, Queue, USER};
+use crate::turns::{Queue, USER, work_folder};
 use crate::gateway::Gateway;
 use crate::harness::Stop;
 use crate::memory::{self, New};
 use crate::outside::{self, Limits};
+use crate::phone::{self, PhoneLine};
 use crate::{
-    Result, audit, avatars_dir, bot_dir, browser, bugs, catalog, chats, data_dir, drafts, harness, history, mascot, models_dir, only_mine, pages, profile,
+    Result, audit, avatars_dir, bot_dir, browser, bugs, catalog, chats, comments, data_dir, drafts, forms, harness, history, ideas, mascot, models_dir, only_mine, pages, profile,
     routines, sandbox, settings, setup, side, skills, state_path, tasks,
 };
 use crewdy_protocol::{
-    About, Approval, Apps, BotView, CHANGED, Chat, Exchange, Harness, ImportBot, LINES, Memory, ModelsFetch, Routine, Sandbox, Settings, Skill, TRAINING, View,
+    About, Approval, Apps, BotView, CHANGED, Chat, Exchange, Harness, ImportBot, LINES, Memory, Model, ModelsFetch, Picture, Routine, Sandbox, Settings, Skill, TRAINING, View,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Mutex, OnceLock};
@@ -110,12 +114,47 @@ pub trait Host: Send + Sync {
     fn open(&self, url: &str) -> std::io::Result<()> {
         platform::open(url)
     }
+    /// Shows a file in the file manager of the system. It must not open the file.
+    fn show_in_folder(&self, path: &Path) -> std::io::Result<()> {
+        platform::show_in_folder(path)
+    }
     /// Shows the folder window of the system. None when the person cancels it.
     fn pick_folder(&self) -> Result<Option<String>> {
         platform::pick_folder()
     }
     fn set_launch_at_login(&self, on: bool) -> std::io::Result<()> {
         platform::set_launch_at_login(on)
+    }
+    /// Whether this Crewdy can show the island, take keys from any app, and type in other apps.
+    fn has_desk(&self) -> bool {
+        false
+    }
+    /// Whether the system lets Crewdy type in other apps.
+    fn can_type(&self) -> bool {
+        false
+    }
+    /// Shows where the person lets Crewdy type in other apps.
+    fn ask_to_type(&self) {}
+    /// Whether the system says that a password box has the keys now.
+    fn in_password_box(&self) -> bool {
+        false
+    }
+    /// Types a text in the app in front.
+    fn type_text(&self, _text: &str) -> Result<()> {
+        Err("Crewdy cannot type in other apps on this computer.".into())
+    }
+    /// A picture of the part of the screen that the person picks, as PNG. None when they cancel it.
+    fn pick_screen(&self) -> Result<Option<Vec<u8>>> {
+        platform::pick_screen()
+    }
+    /// Shows the main window, also from the quick chat and the island.
+    fn show_app(&self) {}
+    fn hide_quick(&self) {}
+    /// The size of the part of the island that shows now. The mouse works only there.
+    fn island_shape(&self, _width: f64, _height: f64) {}
+    /// Where the messages of the phone come from. Only the test server has another place.
+    fn telegram(&self) -> String {
+        "https://api.telegram.org".into()
     }
     /// Whether a bot's browser can open pages of this computer. Only the test server says yes, for the pages of the tests.
     fn opens_local_pages(&self) -> bool {
@@ -134,10 +173,16 @@ pub struct Crewdy {
     pub(crate) limits: Limits,
     pub(crate) browsers: Browsers,
     pub(crate) logins: Logins,
+    pub(crate) away: Away,
+    /// Holds the rounds of ideas to one at a time.
+    pub(crate) rounds: Mutex<()>,
     /// Ends the quiet work, such as finding new memories, when Crewdy quits.
     pub(crate) quiet: Stop,
     /// The agents as the last check found them.
     harnesses: Mutex<Vec<Harness>>,
+    /// The models of each agent that the window asked for, by the ID of the agent.
+    agent_models: Mutex<HashMap<String, Vec<Model>>>,
+    drafts: Drafts,
     /// Commands run in parallel, so each load, change, and save of state.json or settings.json holds this. The
     /// file stays the only copy of the state.
     files: Mutex<()>,
@@ -161,6 +206,10 @@ pub struct Crewdy {
     /// The chat that can be answered now with no wake name.
     answering: Mutex<Option<String>>,
     pub(crate) models_fetch: Mutex<Option<ModelsFetch>>,
+    pub(crate) hold: Hold,
+    /// The part of the screen that waits for the quick chat.
+    pub(crate) picture: Mutex<Option<Picture>>,
+    pub(crate) phone: PhoneLine,
 }
 
 pub fn listen_label(listening: bool) -> &'static str {
@@ -253,6 +302,8 @@ fn bot_view(state: &State, bot: &Bot) -> BotView {
         harness: bot.harness.clone(),
         harness_name: harness::find(&bot.harness)
             .map_or_else(|| bot.harness.clone(), |h| h.name().into()),
+        model: bot.model.clone(),
+        effort: bot.effort.clone(),
         mascot: mascot::of(bot),
         avatar: bot.avatar,
         voice: bot.voice.clone(),
@@ -267,6 +318,7 @@ fn bot_view(state: &State, bot: &Bot) -> BotView {
         state: bot_state(false, 0, None),
         needs: 0,
         breaks_quiet: bot.breaks_quiet,
+        suggests: false,
         sandbox: sandbox::of(bot).preset,
     }
 }
@@ -298,10 +350,13 @@ impl Crewdy {
             eprintln!("Crewdy could not read the old chats: {error}");
         }
         harness::clean_up();
+        forms::clean_up();
         routines::look_again(&db, None)?;
+        let cut_off = phone::open_turns(&db)?;
         let interrupted = history::interrupt_open(&db)?;
         tasks::fail_open(&db)?;
-        history::prune(&db, settings.history_days)?;
+        attached::clean_up();
+        attached::with_copies(&db, || history::prune(&db, settings.history_days))?;
         audit::prune(&db, settings.audit_days)?;
         let crewdy: &'static Self = Box::leak(Box::new(Self {
             host,
@@ -314,8 +369,12 @@ impl Crewdy {
             limits: Limits::default(),
             browsers: Browsers::default(),
             logins: Logins::default(),
+            away: Away::default(),
+            rounds: Mutex::default(),
             quiet: Stop::default(),
             harnesses: Mutex::new(harness::unchecked()),
+            agent_models: Mutex::default(),
+            drafts: Drafts::default(),
             files: Mutex::default(),
             lines: Mutex::new(
                 [
@@ -337,6 +396,9 @@ impl Crewdy {
             talks: Mutex::default(),
             answering: Mutex::default(),
             models_fetch: Mutex::default(),
+            hold: Hold::default(),
+            picture: Mutex::default(),
+            phone: PhoneLine::default(),
         }));
         if interrupted > 0 {
             crewdy.host.notify("Crewdy", "A bot was interrupted. Open its chat to try again.");
@@ -344,6 +406,9 @@ impl Crewdy {
         crewdy.note_voice_model()?;
         thread::spawn(|| crewdy.check_harnesses());
         thread::spawn(|| crewdy.keep_schedule());
+        crewdy.tell_cut_off(&cut_off);
+        thread::spawn(|| crewdy.keep_phone());
+        thread::spawn(|| crewdy.keep_writing());
         Ok(crewdy)
     }
 
@@ -400,6 +465,36 @@ impl Crewdy {
                 Ok(json!(revision))
             }
             "page_versions" => Ok(serde_json::to_value(pages::revisions(&self.db, arg(args, "id")?)?)?),
+            "comment_page" => {
+                let (quote, text): (String, String) = (arg(args, "quote")?, arg(args, "text")?);
+                Ok(json!(self.comment(arg(args, "page")?, &quote, arg(args, "place")?, &text)?))
+            }
+            "page_comments" => Ok(serde_json::to_value(comments::list(&self.db, arg(args, "page")?)?)?),
+            "delete_comment" => {
+                comments::delete(&self.db, arg(args, "id")?)?;
+                self.changed();
+                done()
+            }
+            "list_ideas" => Ok(serde_json::to_value(ideas::open(&self.db)?)?),
+            "set_suggests" => {
+                let bot: String = arg(args, "bot")?;
+                State::load(&state_path())?.bot(&bot).ok_or("This bot is not in your crew")?;
+                ideas::set_on(&self.db, &bot, arg(args, "on")?)?;
+                self.changed();
+                done()
+            }
+            "ask_for_ideas" => Ok(json!(self.ask_for_ideas(&arg::<String>(args, "bot")?)?)),
+            "start_idea" => Ok(json!(self.start_idea(arg(args, "id")?)?)),
+            "drop_idea" => {
+                ideas::take(&self.db, arg(args, "id")?, "dropped")?;
+                self.changed();
+                done()
+            }
+            "set_away" => self.set_away(arg(args, "on")?).and_then(|()| done()),
+            "close_back" => {
+                self.close_back();
+                done()
+            }
             "delete_page" => {
                 pages::delete(&self.db, arg(args, "id")?)?;
                 self.changed();
@@ -448,6 +543,11 @@ impl Crewdy {
             "refresh_app_sources" => self.refresh_app_sources().and_then(|()| done()),
             "scan_existing_setup" => Ok(serde_json::to_value(self.scan_setup()?)?),
             "set_existing_setup" => self.set_setup(&arg::<String>(args, "key")?, &arg::<Vec<String>>(args, "bots")?).and_then(|()| done()),
+            "phone" => Ok(serde_json::to_value(self.phone_view()?)?),
+            "connect_phone" => self.connect_phone(&arg::<String>(args, "key")?).and_then(|()| done()),
+            "new_phone_code" => self.new_phone_code().and_then(|()| done()),
+            "set_phone_notices" => self.set_phone_notices(arg(args, "on")?).and_then(|()| done()),
+            "remove_phone" => self.remove_phone().and_then(|()| done()),
             "list_outside_agents" => Ok(serde_json::to_value(outside::list(&self.db)?)?),
             "add_outside_agent" => {
                 self.add_outside_agent(&arg::<String>(args, "name")?, &arg::<String>(args, "level")?, &arg::<Vec<String>>(args, "bots")?)
@@ -484,6 +584,10 @@ impl Crewdy {
             }
             "add_bot" => Ok(json!(self.add_bot(&arg::<String>(args, "name")?, &arg::<String>(args, "harness")?)?)),
             "set_harness" => self.set_harness(&arg::<String>(args, "bot")?, &arg::<String>(args, "harness")?).and_then(|()| done()),
+            "list_models" => Ok(serde_json::to_value(self.list_models(&arg::<String>(args, "harness")?)?)?),
+            "set_model" => {
+                self.set_model(&arg::<String>(args, "bot")?, &arg::<String>(args, "model")?, &arg::<String>(args, "effort")?).and_then(|()| done())
+            }
             "check_harnesses" => Ok(serde_json::to_value(self.check_harnesses())?),
             "bot_profile" => {
                 let bot: String = arg(args, "bot")?;
@@ -515,7 +619,8 @@ impl Crewdy {
             }
             "decide_approval" => {
                 let changes = arg::<Option<BTreeMap<String, String>>>(args, "changes")?.unwrap_or_default();
-                self.decide(&arg::<String>(args, "id")?, &arg::<String>(args, "decision")?, &changes)?;
+                let glance = arg::<Option<bool>>(args, "glance")? == Some(true);
+                self.decide(&arg::<String>(args, "id")?, &arg::<String>(args, "decision")?, &changes, glance)?;
                 self.changed();
                 done()
             }
@@ -632,7 +737,24 @@ impl Crewdy {
                 done()
             }
             "avatar" => Ok(json!(self.avatar(&arg::<String>(args, "bot")?)?)),
-            "send_prompt" => self.send_prompt(arg(args, "bot")?, &arg::<String>(args, "text")?).and_then(|()| done()),
+            "attach_file" => Ok(serde_json::to_value(self.drafts.add(&arg::<String>(args, "name")?, &arg::<String>(args, "data")?)?)?),
+            "drop_attachment" => {
+                self.drafts.forget(&[arg(args, "id")?]);
+                done()
+            }
+            "send_prompt" => {
+                let files: Option<Vec<String>> = arg(args, "files")?;
+                self.send_prompt(arg(args, "bot")?, &arg::<String>(args, "text")?, &files.unwrap_or_default(), arg(args, "again")?).and_then(|()| done())
+            }
+            "bot_files" => Ok(serde_json::to_value(self.bot_files(&arg::<String>(args, "bot")?)?)?),
+            "view_file" => Ok(serde_json::to_value(self.view_file(&arg::<String>(args, "bot")?, &arg::<String>(args, "path")?)?)?),
+            "show_file" => self.show_file(&arg::<String>(args, "bot")?, &arg::<String>(args, "path")?).and_then(|()| done()),
+            "save_file" => Ok(json!(self.save_file(&arg::<String>(args, "bot")?, &arg::<String>(args, "path")?)?)),
+            "show_approval_file" => {
+                let file = self.approvals.file(&arg::<String>(args, "id")?).ok_or("This question is gone")?;
+                self.host.show_in_folder(&file)?;
+                done()
+            }
             "dictate" => self.dictate(arg(args, "bot")?, arg::<Option<bool>>(args, "task")?.unwrap_or(false)).and_then(|()| done()),
             "copy_chat" => self.host.copy(self.transcript(&arg::<String>(args, "bot")?)?).and_then(|()| done()),
             "voices" => Ok(json!(self.voices())),
@@ -641,7 +763,7 @@ impl Crewdy {
             "set_settings" => self.set_settings(arg(args, "settings")?).and_then(|()| done()),
             "clear_history" => {
                 self.drop_jobs(|_| true, "You cleared the history");
-                history::clear(&self.db)?;
+                attached::with_copies(&self.db, || history::clear(&self.db))?;
                 self.changed();
                 done()
             }
@@ -721,7 +843,31 @@ impl Crewdy {
             "about" => Ok(serde_json::to_value(About {
                 version: self.host.version(),
                 data_folder: data_dir().display().to_string(),
+                desk: self.host.has_desk(),
             })?),
+            "can_type" => Ok(json!(self.host.can_type())),
+            "ask_to_type" => {
+                self.host.ask_to_type();
+                done()
+            }
+            "pick_screen" => Ok(serde_json::to_value(self.pick_screen()?)?),
+            "take_picture" => Ok(serde_json::to_value(self.picture.lock().unwrap().take())?),
+            "show_app" => {
+                if let Some(page) = arg::<Option<String>>(args, "page")? {
+                    self.open_page(page)?;
+                    self.changed();
+                }
+                self.host.show_app();
+                done()
+            }
+            "hide_quick" => {
+                self.host.hide_quick();
+                done()
+            }
+            "island_shape" => {
+                self.host.island_shape(arg(args, "width")?, arg(args, "height")?);
+                done()
+            }
             "quit_app" => {
                 self.host.quit();
                 done()
@@ -789,12 +935,14 @@ impl Crewdy {
             HashMap::new()
         });
         let voice = voice_model(&models_dir());
+        let suggest = ideas::bots(&self.db).unwrap_or_default();
         View {
             bots: state
                 .sidebar_order()
                 .into_iter()
                 .map(|bot| {
                     let mut view = bot_view(&state, bot);
+                    view.suggests = suggest.contains(&view.id);
                     view.needs = needs.iter().filter(|(bot, _)| *bot == view.id).count();
                     let asks = asks.iter().filter(|(bot, _)| *bot == view.id).count();
                     let last = history.get(&view.id).and_then(|turns| turns.last());
@@ -830,8 +978,12 @@ impl Crewdy {
             listening: self.listening(),
             speaking: self.speaks_in(),
             answering: self.answering.lock().unwrap().clone().filter(|_| self.listening()),
+            typing: self.hold.is_on(),
+            picture: self.picture.lock().unwrap().is_some(),
             crashed: bugs::crashed(),
             needs: needs.len(),
+            away: self.chose_away(),
+            back: self.back(),
             approvals,
             logins,
             proposals: memory::list(&self.db, None).unwrap_or_default().into_iter().filter(|memory| !memory.confirmed).collect(),
@@ -861,6 +1013,8 @@ impl Crewdy {
 
     pub(crate) fn check_harnesses(&self) -> Vec<Harness> {
         let found = harness::check_all();
+        // A new version or another plan can have other models.
+        self.agent_models.lock().unwrap().clear();
         self.harnesses.lock().unwrap().clone_from(&found);
         self.changed();
         found
@@ -921,7 +1075,7 @@ impl Crewdy {
         // A turn that ends now would write in the chat again.
         self.wait_until(|| !self.queue.has(|job| side::is_in(&job.chat, chat)));
         tasks::delete_in(&self.db, chat)?;
-        history::remove(&self.db, chat)
+        attached::with_copies(&self.db, || history::remove(&self.db, chat))
     }
 
     /// Ends every turn of a bot. Its agent can still write in the folder of the bot until its turn ends.
@@ -964,6 +1118,23 @@ impl Crewdy {
             self.changed();
         }
         Ok(())
+    }
+
+    /// The models that an agent offers. The first question starts the agent, and the answer stays until the next check.
+    fn list_models(&self, id: &str) -> Result<Vec<Model>> {
+        if let Some(models) = self.agent_models.lock().unwrap().get(id) {
+            return Ok(models.clone());
+        }
+        let models = harness::find(id).ok_or("Crewdy does not know this agent")?.models().map_err(|halt| halt.reason())?;
+        self.agent_models.lock().unwrap().insert(id.into(), models.clone());
+        Ok(models)
+    }
+
+    fn set_model(&self, bot: &str, model: &str, effort: &str) -> Result<()> {
+        if !harness::is_name(model) || !harness::is_name(effort) {
+            return Err("This is not the name of a model".into());
+        }
+        self.change_bot(bot, |bot| (bot.model, bot.effort) = (model.into(), effort.into()))
     }
 
     fn open_page(&self, bot: String) -> Result<()> {
@@ -1056,13 +1227,14 @@ impl Crewdy {
         self.browsers.close(bot);
         history::remove(&self.db, bot)?;
         for (empty, name) in chats::leave(&self.db, bot)? {
-            history::remove(&self.db, &empty)?;
+            attached::with_copies(&self.db, || history::remove(&self.db, &empty))?;
             self.change_state(|state| {
                 state.forget_word(&name);
                 Ok(())
             })?;
         }
         tasks::delete_of(&self.db, bot)?;
+        ideas::delete_of(&self.db, bot)?;
         pages::keep_of(&self.db, bot)?;
         approvals::remove_rules_of(&self.db, bot)?;
         self.leave_setup(bot)?;
@@ -1182,9 +1354,18 @@ impl Crewdy {
 
     /// Puts a prompt of the person in the queue of the bot, or of each bot that it names in a group. The answer comes on
     /// another thread, so the caller does not wait.
-    fn deliver(&'static self, chat: &str, text: &str) -> Result<()> {
-        let receivers = self.receivers(chat, text)?;
-        if memory::plain(text) == MEMORIES_OK {
+    fn deliver(&'static self, chat: &str, text: &str, files: &[Waiting]) -> Result<()> {
+        self.deliver_from(USER, chat, text, files)
+    }
+
+    pub(crate) fn deliver_from(&'static self, origin: &str, chat: &str, text: &str, files: &[Waiting]) -> Result<()> {
+        let put = |(bot, prompt): (String, String)| Ok((attached::put(&work_folder(&bot)?, files)?, bot, prompt));
+        let receivers = self.receivers(chat, text)?.into_iter().map(put).collect::<Result<Vec<_>>>()?;
+        let here = origin != phone::ORIGIN;
+        if here {
+            self.person_is_here();
+        }
+        if here && memory::plain(text) == MEMORIES_OK {
             memory::confirm_interview(&self.db, chat)?;
         }
         let count = {
@@ -1197,11 +1378,14 @@ impl Crewdy {
         };
         self.mark_message(chat, false);
         chats::set_archived(&self.db, chat, false)?;
-        self.show(PROMPT, format!("{}: {text}", self.name_of(chat)));
+        let shown = if text.is_empty() { files.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(", ") } else { text.into() };
+        self.show(PROMPT, format!("{}: {shown}", self.name_of(chat)));
         self.show(WEEK, week_line(count));
-        self.host.play(Sound::Sent);
-        for (bot, prompt) in receivers {
-            self.queue_prompt(chat, &bot, text, prompt, Lane::Person, USER)?;
+        if here {
+            self.host.play(Sound::Sent);
+        }
+        for (attached, bot, prompt) in receivers {
+            self.queue_prompt(chat, &bot, text, prompt, origin, &attached)?;
         }
         Ok(())
     }
@@ -1220,15 +1404,28 @@ impl Crewdy {
             None => chats::get(&self.db, chat)?.and_then(|chat| chat.bots.first().cloned()).ok_or("This bot is not in your crew")?,
         };
         let prompt = skills::expand(&self.skills_for(&text)?, &bot, &text)?;
-        self.queue_prompt(&id, &bot, &text, prompt, Lane::Side, side::ORIGIN)?;
+        self.queue_prompt(&id, &bot, &text, prompt, side::ORIGIN, &[])?;
         Ok(id)
     }
 
-    /// A prompt typed in the chat, or a choice clicked in it. It goes the same way as a spoken prompt.
-    fn send_prompt(&'static self, bot: String, text: &str) -> Result<()> {
-        let text = typed(text)?;
-        self.deliver(&bot, &text)
-            .inspect_err(|_| self.host.play(Sound::Refused))
+    /// A prompt typed in the chat, or a choice clicked in it. It goes the same way as a spoken prompt. `drafts` are its
+    /// files, and `again` is a turn that had the same prompt, so its files go too.
+    fn send_prompt(&'static self, bot: String, text: &str, drafts: &[String], again: Option<i64>) -> Result<()> {
+        let text = text.trim().to_string();
+        let mut files = self.drafts.get(drafts)?;
+        if let Some(turn) = again {
+            files.extend(attached::of_old(&history::turn(&self.db, turn)?.1)?);
+        }
+        if text.is_empty() && files.is_empty() {
+            return Err("Type a prompt first".into());
+        }
+        if text.chars().count() > TYPED_LIMIT {
+            return Err(format!("Use {TYPED_LIMIT} characters or fewer").into());
+        }
+        self.deliver(&bot, &text, &files)
+            .inspect_err(|_| self.host.play(Sound::Refused))?;
+        self.drafts.forget(drafts);
+        Ok(())
     }
 
     /// The microphone button: the next words go to this bot, with no wake word.
@@ -1359,7 +1556,7 @@ impl Crewdy {
                 let waiting: Vec<_> = self.approvals.list().into_iter().filter(|approval| approval.chat == bot).collect();
                 let result = match waiting.as_slice() {
                     [approval] if talk::decision(&text).is_some() => self.decide_aloud(approval, &text, true),
-                    _ => self.deliver(&bot, &text),
+                    _ => self.deliver(&bot, &text, &[]),
                 };
                 if let Err(error) = result {
                     self.host.play(Sound::Refused);
@@ -1372,11 +1569,11 @@ impl Crewdy {
     /// A spoken decision. `sure` says that the voice is the person's own. Without it only "refuse" counts.
     fn decide_aloud(&self, approval: &Approval, text: &str, sure: bool) -> Result<()> {
         match talk::decision(text) {
-            // Speech that is near can say "allow", so an action that matters needs a click.
-            Some("once") if approval.sensitive.is_some() => Err("Click to allow this one".into()),
+            // Speech that is near can say "allow", so an action that matters, or one with a file to look at, needs a click.
+            Some("once") if approval.sensitive.is_some() || approval.has_file => Err("Click to allow this one".into()),
             Some("once") if !sure => Err(format!("Say {}, allow it. Or click.", self.name_of(&approval.chat)).into()),
             Some(decision) => {
-                self.approvals.decide(&approval.id, decision, None)?;
+                self.approvals.decide(&approval.id, decision, false, None)?;
                 self.host.play(Sound::Sent);
                 self.changed();
                 Ok(())
@@ -1400,7 +1597,7 @@ impl Crewdy {
         let result = match waiting.filter(|approval| approval.chat == chat) {
             Some(approval) => self.decide_aloud(&approval, &said, said != text && voice >= VOICE_MATCH),
             None if voice < ANSWER_MATCH => Err(format!("Crewdy did not know this voice. Say {} first, then your answer.", self.name_of(&chat)).into()),
-            None => self.deliver(&chat, &said),
+            None => self.deliver(&chat, &said, &[]),
         };
         if let Err(error) = result {
             self.host.play(Sound::Refused);
@@ -1409,9 +1606,9 @@ impl Crewdy {
         }
     }
 
-    /// The microphone is open only while Crewdy listens for wake names or records a wake name.
+    /// The microphone is open only while Crewdy listens for wake names, records a wake name, or hears a text to type.
     fn needs_mic(&self) -> bool {
-        self.listening() || self.training.lock().unwrap().is_some()
+        self.listening() || self.hold.is_on() || self.training.lock().unwrap().is_some()
     }
 
     /// Listens with the speech models of the desktop app. It waits for them, and returns only on an error.
@@ -1434,6 +1631,7 @@ impl Crewdy {
         let mut listener = Listener::new(engine, rate)?;
         let (mut known, mut last_check) = (None, Instant::now() - Duration::from_secs(2));
         let (mut talk, mut answer) = (Conversation::default(), None::<Talk>);
+        let mut held = Held::default();
         self.show(STATUS, idle_status(self.listening()));
         loop {
             // While paused, the stream is closed, so macOS shows no microphone in use.
@@ -1450,6 +1648,15 @@ impl Crewdy {
                 };
                 if let Some(training) = self.training.lock().unwrap().as_ref() {
                     let _ = training.send(samples);
+                    continue;
+                }
+                if self.hold.is_on() {
+                    held.add(&samples, rate);
+                    continue;
+                }
+                if held.has_sound() {
+                    held.add(&samples, rate);
+                    self.end_held(&mut held, engine, rate, &mic);
                     continue;
                 }
                 if !self.listening() {
@@ -1494,6 +1701,7 @@ impl Crewdy {
                     self.handle(event, answer.as_ref());
                 }
             }
+            self.end_held(&mut held, engine, rate, &mic);
             drop(stream);
         }
     }

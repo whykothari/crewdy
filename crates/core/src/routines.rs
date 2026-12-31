@@ -523,6 +523,12 @@ impl Crewdy {
                 }
                 Err(error) => eprintln!("routines: {error}"),
             }
+            if let Err(error) = self.watch_away() {
+                eprintln!("away: {error}");
+            }
+            if let Err(error) = self.ask_due_bots() {
+                eprintln!("ideas: {error}");
+            }
             self.connections.close_idle();
             self.rest_browsers();
             thread::sleep(TICK);

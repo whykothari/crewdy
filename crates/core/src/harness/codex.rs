@@ -6,13 +6,15 @@
 //! the person.
 
 use super::process::{self, Agent, Stop};
-use super::{Decision, Halt, Harness, Listen, MISSING, READY, Turn, Update, detail, info, signed_out};
-use crate::approvals::{Ask, EDIT, SHELL};
-use crate::gateway::{Access, NAME};
+use super::{Decision, Halt, Harness, Listen, MISSING, READY, Turn, Update, check_choice, detail, info, signed_out};
+use crate::approvals::{AWAY_SECONDS, Ask, EDIT, SHELL};
+use crate::files::PICTURE;
+use crate::gateway::NAME;
 use crate::sandbox::Walls;
 use crate::shell::{self, is_inside};
-use crewdy_protocol::{Harness as HarnessInfo, Limit, Tokens, Usage};
+use crewdy_protocol::{Harness as HarnessInfo, Limit, Model, Tokens, Usage};
 use serde_json::{Map, Value, json};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -30,9 +32,13 @@ const START: u64 = 1;
 const CONFIG: u64 = 2;
 const THREAD: u64 = 3;
 const TURN: u64 = 4;
+const MODELS: u64 = 5;
 
 /// The name of the sandbox settings that Crewdy gives to Codex.
 const PROFILE: &str = "crewdy";
+
+/// Codex asks before each command.
+const POLICY: &str = "untrusted";
 
 pub struct Codex;
 
@@ -192,23 +198,80 @@ fn read_usage(answer: &Value) -> Usage {
 
 /// The settings of a bot's session: the person's own servers, skills, and project files stay out. The `sandbox` field of
 /// a session must stay out, because Codex then drops the permission profile and takes the person's own settings.
-fn thread_config(config: &Value, walls: &Walls, folder: &Path, gateway: Option<&Access>) -> Value {
+fn thread_config(config: &Value, turn: &Turn) -> Value {
     let mut settings = Map::new();
     settings.insert("project_doc_max_bytes".into(), json!(0));
     settings.insert("skills".into(), json!({"include_instructions": false}));
     settings.insert("default_permissions".into(), json!(PROFILE));
-    settings.insert("permissions".into(), json!({PROFILE: walls.for_codex(folder)}));
+    settings.insert("permissions".into(), json!({PROFILE: turn.walls.for_codex(turn.folder)}));
     for name in config["mcp_servers"].as_object().into_iter().flatten().map(|(name, _)| name) {
         settings.insert(format!("mcp_servers.{name}.enabled"), json!(false));
     }
-    if let Some(gateway) = gateway {
+    if turn.only_reads {
+        // The search of Codex runs at OpenAI, so no sandbox and no question stops it.
+        settings.insert("web_search".into(), json!("disabled"));
+    }
+    if let Some(gateway) = turn.gateway {
         // The gateway checks each call itself, so Codex must not ask a second time.
         settings.insert(format!("mcp_servers.{NAME}"), json!({
             "url": gateway.url, "http_headers": {"Authorization": format!("Bearer {}", gateway.token)},
-            "default_tools_approval_mode": "approve"
+            "default_tools_approval_mode": "approve", "tool_timeout_sec": AWAY_SECONDS + 60
         }));
     }
     Value::Object(settings)
+}
+
+fn ask_config() -> Value {
+    json!({"id": CONFIG, "method": "config/read", "params": {"includeLayers": false}})
+}
+
+fn ask_models() -> Value {
+    json!({"id": MODELS, "method": "model/list", "params": {"limit": 100}})
+}
+
+/// The models in the answer to `model/list`. The person can set another default in the settings of Codex.
+fn read_models(answer: &Value, config: &Value) -> Vec<Model> {
+    let own = config["model"].as_str();
+    let models = answer["data"].as_array().into_iter().flatten().filter(|model| model["hidden"] != true).filter_map(|model| {
+        let id = model["id"].as_str()?;
+        let text = |field: &str| model[field].as_str().unwrap_or_default().to_string();
+        let efforts: Vec<String> = model["supportedReasoningEfforts"].as_array().into_iter().flatten()
+            .filter_map(|effort| effort["reasoningEffort"].as_str().map(Into::into)).collect();
+        let is_default = own.map_or(model["isDefault"] == true, |own| own == id);
+        let effort = config["model_reasoning_effort"].as_str().filter(|own| efforts.iter().any(|effort| effort == own));
+        let effort = effort.map_or_else(|| text("defaultReasoningEffort"), Into::into);
+        Some(Model { id: id.into(), name: text("displayName"), about: text("description"), efforts, effort, is_default })
+    });
+    models.collect()
+}
+
+/// True when the turn needs the list of models: to check a choice, or to find the default that a session goes back to.
+fn needs_models(turn: &Turn, config: &Value) -> bool {
+    let chose = !turn.model.is_empty() || !turn.effort.is_empty();
+    chose || (turn.session.is_some() && (config["model"].is_null() || config["model_reasoning_effort"].is_null()))
+}
+
+/// Adds the model and the effort to a turn. Codex keeps both for the later turns of a session, so a session that goes on
+/// gets the defaults by name.
+fn add_choice(params: &mut Value, turn: &Turn, config: &Value, models: &[Model]) {
+    if turn.session.is_none() && turn.model.is_empty() && turn.effort.is_empty() {
+        return;
+    }
+    let default = || config["model"].as_str().or_else(|| models.iter().find(|model| model.is_default).map(|model| model.id.as_str()));
+    let model = Some(turn.model).filter(|model| !model.is_empty()).or_else(default);
+    let known = models.iter().find(|known| Some(known.id.as_str()) == model);
+    let own = || known.map(|model| model.effort.as_str()).or_else(|| config["model_reasoning_effort"].as_str());
+    let effort = Some(turn.effort).filter(|effort| !effort.is_empty()).or_else(own);
+    for (name, value) in [("model", model), ("effort", effort)] {
+        if let Some(value) = value.filter(|value| !value.is_empty()) {
+            params[name] = json!(value);
+        }
+    }
+}
+
+fn input(turn: &Turn) -> Value {
+    let pictures = turn.files.iter().filter(|file| file.kind == PICTURE).map(|file| json!({"type": "localImage", "path": file.path}));
+    pictures.chain([json!({"type": "text", "text": turn.prompt, "text_elements": []})]).collect()
 }
 
 fn initialize() -> Value {
@@ -231,6 +294,10 @@ impl Harness for Codex {
         "sandbox"
     }
 
+    fn waits_in_gateway(&self) -> bool {
+        true
+    }
+
     fn check(&self) -> HarnessInfo {
         let Some(program) = process::find(PROGRAM) else {
             return info(self, MISSING, "Install Codex from openai.com/codex, then check again.", "");
@@ -248,6 +315,25 @@ impl Harness for Codex {
                 signed_out(self, "Run codex login in a terminal, then check again.", &version, &words)
             }
         }
+    }
+
+    fn models(&self) -> Result<Vec<Model>, Halt> {
+        let program = process::find(PROGRAM).ok_or("Codex is not on this computer")?;
+        let mut command = process::command(&program);
+        command.arg("app-server");
+        let answers = RefCell::new(HashMap::new());
+        process::ask_once(command, &[initialize(), json!({"method": "initialized"}), ask_config(), ask_models()], |message| {
+            let mut answers = answers.borrow_mut();
+            if let Some(id) = message["id"].as_u64() {
+                answers.insert(id, message.clone());
+            }
+            (answers.contains_key(&CONFIG) && answers.contains_key(&MODELS)).then_some(Value::Null)
+        })?;
+        let answers = answers.into_inner();
+        if let Some(error) = answers[&MODELS]["error"]["message"].as_str() {
+            return Err(halt(error));
+        }
+        Ok(read_models(&answers[&MODELS]["result"], &answers[&CONFIG]["result"]["config"]))
     }
 
     fn usage(&self) -> Result<Option<Usage>, Halt> {
@@ -281,6 +367,7 @@ impl Harness for Codex {
         let mut agent = Agent::start(command, turn.folder)?;
         agent.send(&initialize())?;
         let mut reader = Reader::default();
+        let (mut config, mut models) = (Value::Null, Vec::new());
         loop {
             let message = agent.next(stop)?;
             let params = &message["params"];
@@ -295,19 +382,30 @@ impl Harness for Codex {
                 }
                 continue;
             }
-            if let Some(error) = message["error"]["message"].as_str() {
+            // With no list there is nothing to check, and the turn goes on.
+            if let Some(error) = message["error"]["message"].as_str().filter(|_| message["id"] != MODELS) {
                 return Err(halt(error));
             }
             let result = &message["result"];
             match message["id"].as_u64() {
                 Some(START) => {
                     agent.send(&json!({"method": "initialized"}))?;
-                    agent.send(&json!({"id": CONFIG, "method": "config/read", "params": {"includeLayers": false}}))?;
+                    agent.send(&ask_config())?;
                 }
-                Some(CONFIG) => {
+                Some(CONFIG) if needs_models(turn, &result["config"]) => {
+                    config = result["config"].clone();
+                    agent.send(&ask_models())?;
+                }
+                Some(CONFIG | MODELS) => {
+                    if message["id"] == CONFIG {
+                        config = result["config"].clone();
+                    } else {
+                        models = read_models(result, &config);
+                        check_choice(self, &models, turn)?;
+                    }
                     let mut params = json!({
-                        "cwd": turn.folder, "approvalPolicy": "untrusted", "approvalsReviewer": "user",
-                        "config": thread_config(&result["config"], turn.walls, turn.folder, turn.gateway),
+                        "cwd": turn.folder, "approvalPolicy": POLICY, "approvalsReviewer": "user",
+                        "config": thread_config(&config, turn),
                         "developerInstructions": format!("{}{OWN_RULES}", turn.instructions),
                     });
                     let method = match turn.session {
@@ -320,14 +418,19 @@ impl Harness for Codex {
                     agent.send(&json!({"id": THREAD, "method": method, "params": params}))?;
                 }
                 Some(THREAD) => {
+                    // The Codex docs say that this policy goes away. Another one runs commands with no question.
+                    if result["approvalPolicy"] != POLICY {
+                        return Err(Halt::Failed("This version of Codex does not ask before each command. Crewdy needs an update for it.".into()));
+                    }
                     if result["activePermissionProfile"]["id"] != PROFILE || result["sandbox"]["networkAccess"] != online {
                         return Err(Halt::Failed("This version of Codex does not take the sandbox settings of Crewdy. Update Codex.".into()));
                     }
                     let id = result["thread"]["id"].as_str().ok_or("Codex started no session")?;
                     listen.update(Update::Session(id.into()));
-                    listen.update(Update::Model(result["model"].as_str().unwrap_or_default().into()));
-                    let input = json!([{"type": "text", "text": turn.prompt, "text_elements": []}]);
-                    agent.send(&json!({"id": TURN, "method": "turn/start", "params": {"threadId": id, "input": input}}))?;
+                    let mut params = json!({"threadId": id, "input": input(turn)});
+                    add_choice(&mut params, turn, &config, &models);
+                    listen.update(Update::Model(params["model"].as_str().or(result["model"].as_str()).unwrap_or_default().into()));
+                    agent.send(&json!({"id": TURN, "method": "turn/start", "params": params}))?;
                 }
                 _ => {}
             }
@@ -338,7 +441,9 @@ impl Harness for Codex {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::harness::tests::Log;
+    use crate::gateway::Access;
+    use crate::harness::Attachment;
+    use crate::harness::tests::{Log, turn};
 
     #[test]
     fn a_command_reads_as_a_tool_and_asks() {
@@ -375,13 +480,53 @@ mod tests {
 
     #[test]
     fn the_session_turns_off_each_server_of_the_person() {
-        let config = thread_config(&json!({"mcp_servers": {"blender": {}, "pencil": {}}}), &Walls::default(), Path::new("/elsewhere"), None);
+        let access = Access { url: "http://127.0.0.1:1/mcp".into(), token: "t".into() };
+        let (servers, walls) = (json!({"mcp_servers": {"blender": {}, "pencil": {}}}), Walls::default());
+        let session = |only_reads| Turn { folder: Path::new("/elsewhere"), gateway: Some(&access), only_reads, ..turn("", "", "", &walls) };
+        let config = thread_config(&servers, &session(false));
+        assert_eq!((&config["web_search"], &thread_config(&servers, &session(true))["web_search"]), (&Value::Null, &json!("disabled")));
+        assert!(config["mcp_servers.crewdy"]["tool_timeout_sec"].as_u64() > Some(AWAY_SECONDS));
         assert_eq!(config["mcp_servers.blender.enabled"], false);
         assert_eq!(config["mcp_servers.pencil.enabled"], false);
         let profile = &config["permissions"][PROFILE];
         let ssh = std::env::home_dir().unwrap().join(".ssh");
         assert_eq!((&profile["network"]["enabled"], &profile["filesystem"][ssh.display().to_string()]), (&json!(false), &json!("deny")));
         assert_eq!(profile["filesystem"][crate::state_path().display().to_string()], "deny");
+    }
+
+    #[test]
+    fn a_session_goes_back_to_the_default_model() {
+        let list = json!({"data": [
+            {"id": "big", "displayName": "Big", "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}], "defaultReasoningEffort": "low", "isDefault": true},
+            {"id": "small", "displayName": "Small", "supportedReasoningEfforts": [{"reasoningEffort": "low"}], "defaultReasoningEffort": "low"},
+            {"id": "secret", "hidden": true},
+        ]});
+        let walls = Walls::default();
+        let picked = |model: &str, effort: &str, session: Option<&str>, config: Value| {
+            let turn = Turn { session, ..turn("", model, effort, &walls) };
+            let models = if needs_models(&turn, &config) { read_models(&list, &config) } else { Vec::new() };
+            let mut params = json!({});
+            add_choice(&mut params, &turn, &config, &models);
+            params
+        };
+        let none = || json!({});
+        let own = || json!({"model": "small", "model_reasoning_effort": "high"});
+        assert_eq!(picked("", "", None, none()), json!({}));
+        assert_eq!(picked("", "", Some("s1"), none()), json!({"model": "big", "effort": "low"}));
+        assert_eq!(picked("", "", Some("s1"), own()), json!({"model": "small", "effort": "high"}));
+        assert_eq!(picked("big", "", None, own()), json!({"model": "big", "effort": "high"}));
+        assert_eq!(picked("small", "", None, own()), json!({"model": "small", "effort": "low"}));
+        assert_eq!(picked("", "high", Some("s1"), none()), json!({"model": "big", "effort": "high"}));
+        let models = read_models(&list, &own());
+        assert_eq!(models.iter().map(|model| (model.id.as_str(), model.is_default)).collect::<Vec<_>>(), [("big", false), ("small", true)]);
+    }
+
+    #[test]
+    fn a_picture_goes_by_its_path() {
+        let files = [Attachment { path: "/tmp/a.png".into(), kind: PICTURE, media: "image/png", data: String::new() }];
+        let walls = Walls::default();
+        let input = input(&Turn { files: &files, ..turn("Look", "", "", &walls) });
+        assert_eq!(input, json!([{"type": "localImage", "path": "/tmp/a.png"}, {"type": "text", "text": "Look", "text_elements": []}]));
     }
 
     #[test]

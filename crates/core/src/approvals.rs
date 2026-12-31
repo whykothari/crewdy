@@ -7,18 +7,20 @@ use crate::db::Db;
 use crate::harness::Stop;
 use crate::redact::redact;
 use crate::sandbox::Walls;
-use crate::{browser, drafts, outgoing, shell};
+use crate::{browser, drafts, forms, outgoing, shell};
 use crate::state::now;
 use crewdy_protocol::{Approval, Rule};
 use rusqlite::params;
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 /// How long an approval waits for the person.
 const WAIT_SECONDS: u64 = 30 * 60;
+/// How long it waits when the person is away and wants the stricter rules.
+pub const AWAY_SECONDS: u64 = 12 * 60 * 60;
 const TICK: Duration = Duration::from_millis(100);
 pub const LEVELS: [&str; 3] = ["allow", "ask", "never"];
 
@@ -54,6 +56,8 @@ pub struct Ask {
     pub reviewed: bool,
     /// The input of an app tool that sends something. The person can change it before it goes out.
     pub draft: Option<Value>,
+    /// A file that the action makes, for the person to look at before the yes.
+    pub file: Option<PathBuf>,
 }
 
 /// What Crewdy does with an action before it asks anyone.
@@ -65,6 +69,19 @@ pub enum Verdict {
     Pass,
     Ask(Option<&'static str>),
     Refuse,
+}
+
+/// The longest title and the longest detail, in letters, and the most lines that show in full in the island.
+const GLANCE: (usize, usize, usize) = (48, 160, 3);
+
+fn fits_a_glance(approval: &Approval) -> bool {
+    let (title, detail, lines) = GLANCE;
+    approval.sensitive.is_none()
+        && !approval.has_file
+        && approval.warnings.is_empty()
+        && approval.title.chars().count() <= title
+        && approval.detail.chars().count() <= detail
+        && approval.detail.lines().count() <= lines
 }
 
 /// "delete", "message", "money", "password", or none for a routine action.
@@ -147,6 +164,8 @@ fn title(ask: &Ask) -> String {
         "create_tracker" => "Watch a page".into(),
         "pause_routine" => "Resume a routine".into(),
         "forget" => "Forget a memory".into(),
+        "create_skill" => "Save a skill".into(),
+        "create_bot" => "Make a new bot".into(),
         tool => format!("Use {tool}"),
     }
 }
@@ -254,12 +273,26 @@ impl Answer {
     const NONE: Self = Self { choice: Choice::NoAnswer, changed: None };
 }
 
+/// The file that an action wants the yes for, in a folder of its own. The folder goes when the action waits no more.
+struct Held(PathBuf);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Some(folder) = self.0.parent()
+            && let Err(error) = std::fs::remove_dir_all(folder)
+        {
+            eprintln!("Crewdy could not delete {}: {error}", folder.display());
+        }
+    }
+}
+
 struct Waiting {
     approval: Approval,
     /// The exact input. The approval shows it with secrets hidden.
     input: String,
     draft: Option<Value>,
     changed: Option<Value>,
+    file: Option<Held>,
     choice: Option<Choice>,
 }
 
@@ -280,7 +313,12 @@ impl Approvals {
     pub fn add(&self, chat: &str, bot: &str, turn: i64, ask: &Ask, kind: Option<&str>, folder: &Path) -> Approval {
         let leaves = kind == Some("message") || can_send(&ask.tool, ask.own);
         let detail = redact(&ask.input);
-        let approval = Approval {
+        let mut warnings = if leaves { outgoing::warnings(&ask.input, folder) } else { Vec::new() };
+        warnings.extend(forms::changed(folder, &ask.input));
+        if ask.file.is_some() && detail != ask.input {
+            warnings.push("A value here looks like a secret, so Crewdy hides it. Read it in the file.".into());
+        }
+        let mut approval = Approval {
             id: format!("a{}", self.count.fetch_add(1, Ordering::Relaxed)),
             chat: chat.into(),
             bot: bot.into(),
@@ -289,21 +327,29 @@ impl Approvals {
             title: title(ask),
             fields: ask.draft.as_ref().map(|draft| drafts::fields(draft, false)).unwrap_or_default(),
             detail: if leaves { outgoing::mask(&detail) } else { detail },
+            has_file: ask.file.is_some(),
             sensitive: kind.map(Into::into),
             rule: rule_name(ask).filter(|_| kind.is_none()),
-            warnings: if leaves { outgoing::warnings(&ask.input, folder) } else { Vec::new() },
+            warnings,
+            glance: false,
             created: now(),
             expires: now() + WAIT_SECONDS,
         };
-        self.waiting.lock().unwrap().push(Waiting { approval: approval.clone(), input: ask.input.clone(), draft: ask.draft.clone(), changed: None, choice: None });
+        approval.glance = fits_a_glance(&approval);
+        self.waiting.lock().unwrap().push(Waiting { approval: approval.clone(), input: ask.input.clone(), file: ask.file.clone().map(Held), draft: ask.draft.clone(), changed: None, choice: None });
         approval
     }
 
     /// The approval that a turn asked for before with the same action. An agent calls a gateway tool again to wait longer.
     pub fn same(&self, turn: i64, ask: &Ask) -> Option<Approval> {
         let waiting = self.waiting.lock().unwrap();
-        let same = |w: &&Waiting| w.approval.exchange == turn && w.approval.tool == ask.tool && w.input == ask.input;
+        let same = |w: &&Waiting| w.approval.exchange == turn && w.approval.tool == ask.tool && w.input == ask.input && w.file.as_ref().map(|held| &held.0) == ask.file.as_ref();
         waiting.iter().find(same).map(|w| w.approval.clone())
+    }
+
+    /// The file of an action that waits.
+    pub fn file(&self, id: &str) -> Option<PathBuf> {
+        self.waiting.lock().unwrap().iter().find(|w| w.approval.id == id).and_then(|w| w.file.as_ref()).map(|held| held.0.clone())
     }
 
     /// A turn that ended waits for nothing.
@@ -330,7 +376,7 @@ impl Approvals {
             let Some(at) = waiting.iter().position(|w| w.approval.id == approval.id) else {
                 return Some(Answer::NONE);
             };
-            let late = now() >= approval.expires;
+            let late = now() >= waiting[at].approval.expires;
             if let Some(choice) = waiting[at].choice.or(late.then_some(Choice::NoAnswer)) {
                 return Some(Answer { choice, changed: waiting.remove(at).changed });
             }
@@ -355,8 +401,26 @@ impl Approvals {
         }
     }
 
-    /// The person's answer to one approval. It counts once. `changed` is the input when the person changed it.
-    pub fn decide(&self, id: &str, decision: &str, changed: Option<Value>) -> Result<()> {
+    /// Everything that waits now also waits for a person who is away.
+    pub fn wait_longer(&self) {
+        // One that ended already stays ended, also when its turn did not notice yet.
+        for w in self.waiting.lock().unwrap().iter_mut().filter(|w| now() < w.approval.expires) {
+            w.approval.expires = w.approval.created + AWAY_SECONDS;
+        }
+    }
+
+    /// Waits as long as the question of a turn about a tool has no answer.
+    pub fn hold(&self, turn: i64, tool: &str, stop: &Stop) {
+        let open = |w: &Waiting| w.approval.exchange == turn && w.approval.tool == tool && w.choice.is_none() && now() < w.approval.expires;
+        let mut waiting = self.waiting.lock().unwrap();
+        while waiting.iter().any(open) && stop.check().is_ok() {
+            waiting = self.decided.wait_timeout(waiting, TICK).unwrap().0;
+        }
+    }
+
+    /// The person's answer to one approval. It counts once. `glance` says that they saw it only in the island.
+    /// `changed` is the input when they changed it.
+    pub fn decide(&self, id: &str, decision: &str, glance: bool, changed: Option<Value>) -> Result<()> {
         let choice = match decision {
             "once" => Choice::Once,
             "always" => Choice::Always,
@@ -370,6 +434,9 @@ impl Approvals {
             .ok_or("This action does not wait any more")?;
         if choice == Choice::Always && found.approval.rule.is_none() {
             return Err("No rule can allow this action. Use Allow once.".into());
+        }
+        if glance && choice != Choice::Refuse && !found.approval.glance {
+            return Err("Open this action in Crewdy to see all of it".into());
         }
         found.choice = Some(choice);
         found.changed = changed;
@@ -498,13 +565,25 @@ mod tests {
             approvals.add("b1", "b1", 1, &shell("rm a"), Some("delete"), folder),
             approvals.add("b1", "b1", 1, &shell("rm b"), Some("delete"), folder),
         );
-        assert!(approvals.decide(&first.id, "always", None).is_err());
-        approvals.decide(&first.id, "once", None).unwrap();
-        assert!(approvals.decide(&first.id, "once", None).is_err());
+        assert!(approvals.decide(&first.id, "always", false, None).is_err());
+        approvals.decide(&first.id, "once", false, None).unwrap();
+        assert!(approvals.decide(&first.id, "once", false, None).is_err());
         assert_eq!(approvals.wait(&first, &Stop::default()), Choice::Once);
         assert_eq!(approvals.list().len(), 1);
-        assert_eq!(approvals.wait(&Approval { expires: now(), ..second.clone() }, &Stop::default()), Choice::NoAnswer);
-        assert!(approvals.decide(&second.id, "once", None).is_err());
+        approvals.waiting.lock().unwrap()[0].approval.expires = now();
+        assert_eq!(approvals.wait(&second, &Stop::default()), Choice::NoAnswer);
+        assert!(approvals.decide(&second.id, "once", false, None).is_err());
+        assert!(!first.glance, "a delete");
+        let shown = |input: &str| approvals.add("b1", "b1", 3, &shell(input), None, folder);
+        for hidden in ["x".repeat(161), "a\nb\nc\nd".into()] {
+            let long = shown(&hidden);
+            assert!(!long.glance && approvals.decide(&long.id, "once", true, None).is_err(), "{hidden}");
+            approvals.decide(&long.id, "refuse", true, None).unwrap();
+        }
+        let short = shown(&"x".repeat(160));
+        assert!(short.glance);
+        approvals.decide(&short.id, "once", true, None).unwrap();
+        approvals.drop_turn(3);
         let mail = approvals.add("b1", "b1", 1, &shell("mail -s 'Card 4111 1111 1111 1111' sam@example.com"), Some("message"), folder);
         assert!(mail.warnings[0].contains("1111") && !mail.detail.contains("4111"));
         let send = |own| Ask { tool: "mcp__mail__send".into(), input: "Card 4111 1111 1111 1111".into(), own, ..Ask::default() };
@@ -514,6 +593,19 @@ mod tests {
         assert_eq!(approvals.wait_until(&third, || true), None);
         assert_eq!(approvals.same(2, &shell("rm c")), Some(third.clone()));
         assert!(approvals.same(1, &shell("rm c")).is_none());
+        let left = |approvals: &Approvals| approvals.list().iter().find(|one| one.id == third.id).unwrap().expires - third.created;
+        assert_eq!(left(&approvals), WAIT_SECONDS);
+        approvals.wait_longer();
+        assert_eq!(left(&approvals), AWAY_SECONDS);
+        std::thread::scope(|scope| {
+            let held = scope.spawn(|| approvals.hold(2, SHELL, &Stop::default()));
+            approvals.hold(2, "Read", &Stop::default());
+            assert!(!held.is_finished());
+            approvals.decide(&third.id, "refuse", false, None).unwrap();
+        });
+        approvals.waiting.lock().unwrap().iter_mut().for_each(|w| w.approval.expires = now());
+        approvals.wait_longer();
+        assert!(approvals.list().iter().all(|one| one.expires <= now()));
         approvals.drop_turn(2);
         assert_eq!(approvals.wait_until(&third, || true), Some(Answer::NONE));
     }
@@ -529,7 +621,7 @@ mod tests {
         approvals.warn(&mail.id, vec!["x".into()]);
         assert_eq!(approvals.list()[0].warnings, ["x"]);
         let new = serde_json::json!({"to": "sam@example.com", "body": "Bye"});
-        approvals.decide(&mail.id, "once", Some(new.clone())).unwrap();
+        approvals.decide(&mail.id, "once", false, Some(new.clone())).unwrap();
         assert!(approvals.draft(&mail.id).is_none());
         assert_eq!(approvals.wait_until(&mail, || true), Some(Answer { choice: Choice::Once, changed: Some(new) }));
         let command = approvals.add("b1", "b1", 1, &shell("mail sam@example.com"), Some("message"), Path::new("/tmp"));

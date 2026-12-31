@@ -120,6 +120,34 @@ pub fn redact(text: &str) -> String {
     out
 }
 
+/// True for a character that a screen does not show.
+pub fn is_hidden(c: char) -> bool {
+    (c.is_control() && c != '\n' && c != '\t')
+        || matches!(
+            c,
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}' | '\u{200e}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}'
+        )
+}
+
+/// The text of a bot with no secrets and no characters that a screen does not show, for a text that the person must see in full
+/// before a yes. The joiner inside an emoji stays, and the sign that makes a symbol an emoji.
+pub fn visible(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let after_symbol = c == '\u{fe0f}' && out.chars().next_back().is_some_and(|last| last >= '\u{2000}' && last != '\u{fe0f}');
+        if !is_hidden(c) || after_symbol {
+            out.push(c);
+        }
+    }
+    redact(&out)
+}
+
+/// The same for a text of one line.
+pub fn visible_line(text: &str) -> String {
+    visible(text).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,5 +201,12 @@ mod tests {
         ] {
             assert_eq!(redact(text), text);
         }
+    }
+
+    #[test]
+    fn the_person_sees_every_character() {
+        assert_eq!(visible("Be kind\u{202e}\u{200b}.\r\n\tNow\u{e0041}\u{e0101} 👩\u{200d}🚀"), "Be kind.\n\tNow 👩\u{200d}🚀");
+        assert_eq!(visible("❤\u{fe0f}\u{fe0f} a\u{fe0f}b\u{fe01}\u{3164}"), "❤\u{fe0f} ab");
+        assert_eq!(visible_line(" Plans\n\u{feff} trips "), "Plans trips");
     }
 }

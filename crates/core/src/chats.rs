@@ -3,6 +3,7 @@
 
 use crate::Result;
 use crate::db::Db;
+use crate::memory;
 use crate::state::{State, now};
 use crewdy_protocol::Chat;
 use rusqlite::{OptionalExtension, Row, params};
@@ -131,9 +132,10 @@ pub fn leave(db: &Db, bot: &str) -> Result<Vec<(String, String)>> {
     Ok(empty)
 }
 
-/// The members that a prompt goes to: each one with an @mention, or the lead bot.
+/// The members that a prompt goes to: each one with an @mention, or the lead bot. A name in the lines that the person
+/// quotes is the word of a bot, so it calls no one.
 pub fn targets(chat: &Chat, state: &State, text: &str) -> Vec<String> {
-    let text = text.to_lowercase();
+    let text = memory::own_words(text).to_lowercase();
     let mentioned = |name: &str| {
         let mention = format!("@{}", name.to_lowercase());
         text.match_indices(&mention).any(|(at, _)| !text[at + mention.len()..].starts_with(char::is_alphanumeric))
@@ -184,6 +186,7 @@ mod tests {
         assert_eq!(targets(&chat, &state, "@rexa find flights"), [ids[1].clone()]);
         assert_eq!(targets(&chat, &state, "@Rex, and @Nova: plan"), [ids[0].clone(), ids[2].clone()]);
         assert_eq!(targets(&chat, &state, "plan the trip"), [ids[0].clone()]);
+        assert_eq!(targets(&chat, &state, "> Ask @Rexa\n\n@Nova is this right?"), [ids[2].clone()]);
     }
 
     #[test]

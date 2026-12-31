@@ -171,8 +171,8 @@ impl Engine {
             .ok_or_else(|| "voice match failed".into())
     }
 
-    /// The voice print of a person who read `SENTENCE`. Without the words, the print would come from the room.
-    pub fn read_sentence(&self, rate: i32, audio: &[f32]) -> Result<Vec<f32>> {
+    /// The words in a finished recording, as the model writes them.
+    pub fn hear(&self, rate: i32, audio: &[f32]) -> String {
         let stream = self.speech.create_stream();
         stream.accept_waveform(rate, &vec![0.0; rate as usize / 2]);
         stream.accept_waveform(rate, audio);
@@ -181,7 +181,12 @@ impl Engine {
         while self.speech.is_ready(&stream) {
             self.speech.decode(&stream);
         }
-        let heard = self.speech.get_result(&stream).map_or(String::new(), |result| result.text.to_lowercase());
+        self.speech.get_result(&stream).map_or(String::new(), |result| result.text)
+    }
+
+    /// The voice print of a person who read `SENTENCE`. Without the words, the print would come from the room.
+    pub fn read_sentence(&self, rate: i32, audio: &[f32]) -> Result<Vec<f32>> {
+        let heard = self.hear(rate, audio).to_lowercase();
         let wanted = SENTENCE.split(|c: char| !c.is_alphabetic()).filter(|word| !word.is_empty());
         let (all, found) = wanted.fold((0, 0), |(all, found), word| {
             (all + 1, found + usize::from(heard.split_whitespace().any(|heard| heard == word.to_lowercase())))

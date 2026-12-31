@@ -80,7 +80,10 @@ export async function test(name, body, more) {
     results.push(["pass", name]);
   } catch (error) {
     await shot(page, `fail-${name.replaceAll(/\W+/g, "-")}`);
-    results.push(["FAIL", name, `${error.message.split("\n").slice(0, 40).join(" | ")} | server: ${server.log.slice(-5).join(" | ")}`]);
+    const line = error.stack.match(/[\w.]+\.mjs:\d+(?=:\d+\)?$)/m)?.[0];
+    // The page asks for these again and again, so they would push out what the test did.
+    const log = server.log.filter((entry) => !/^(view|computer|bot_files|list_\w+) ok/.test(entry)).slice(-8);
+    results.push(["FAIL", name, `${line}: ${error.message.split("\n").slice(0, 40).join(" | ")} | server: ${log.join(" | ")}`]);
   } finally {
     await context.close();
     server.child.kill();
@@ -185,7 +188,7 @@ export async function act(server, bot, name, input, decision) {
 export async function openCrew(page, server, ...names) {
   await open(page, server);
   const ids = await crew(server, ...names);
-  await page.waitForFunction((count) => document.querySelectorAll("nav .row, nav .tile").length === count, names.length);
+  await page.waitForFunction((count) => document.querySelectorAll("nav [data-bot]").length === count, names.length);
   return ids;
 }
 

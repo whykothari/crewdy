@@ -98,7 +98,7 @@ function approvalTask(approval) {
   return card;
 }
 
-function taskParts(tasks) {
+function taskParts(tasks, ideas) {
   const { filter } = taskList;
   const shown = tasks.filter((task) => isFrom(filter, task));
   const inState = (...states) => states.flatMap((state) => shown.filter((task) => task.state === state)).map(taskCard);
@@ -108,7 +108,8 @@ function taskParts(tasks) {
   const parts = [
     ...part("Needs you", [...approvals, ...inState("needs_input", "failed")]),
     ...part("Working", inState("working")),
-    ...part("Ready for review", inState("review"))];
+    ...part("Ready for review", inState("review")),
+    ...part("Ideas", ideas.filter((idea) => isFrom(filter, idea)).map(ideaCard))];
   return [
     ...(parts.length ? parts : [element("p", { className: "tab-empty" }, filter ? "Nothing is open here" : "Nothing is open. A bot adds a task here when its work takes more than a few steps.")]),
     ...(done.length ? [group("tasks-done", "Done", true, String(done.length), element("div", { className: "task-list" }, ...done))] : [])];
@@ -117,10 +118,10 @@ function taskParts(tasks) {
 function renderTasks(box) {
   if (!pageOf(taskList.filter)) taskList.filter = "";
   const list = lists.get(listName("list_tasks", ""));
-  const signature = JSON.stringify(["tasks", taskList.filter, list?.json, view.approvals, view.approvals.map(approvalKey), names()]);
+  const signature = JSON.stringify(["tasks", taskList.filter, list?.json, lists.get(listName("list_ideas", ""))?.json, view.approvals, view.approvals.map(approvalKey), names()]);
   drawChanged(box, signature, () => [element("div", { className: "screen-in" },
     screenHead("Tasks", fromPopup(taskList.filter, (id) => { taskList.filter = id; redraw(); })),
-    ...(list?.list ? taskParts(list.list) : [element("p", { className: "tab-empty" }, "Loading…")]))]);
+    ...(list?.list ? taskParts(list.list, listOf("list_ideas", "") ?? []) : [element("p", { className: "tab-empty" }, "Loading…")]))]);
 }
 
 // Pages: the texts that the bots and the person keep.
@@ -153,7 +154,7 @@ async function openLibrary(id = 0, filter = "") {
 
 async function loadPagesScreen() {
   const { id, versions } = library;
-  await Promise.all([loadPages(), id && loadPage(id), id && versions && loadList("page_versions", id, { id })]);
+  await Promise.all([loadPages(), id && loadPage(id), id && loadComments(id), id && versions && loadList("page_versions", id, { id })]);
 }
 
 // A page that is not there any more closes its reader. A text in the editor stays, so the person can copy it.
@@ -285,6 +286,7 @@ function readerParts(page) {
   const versions = library.versions && listOf("page_versions", page.id);
   const old = versions && versions.find((version) => version.revision === library.version && version.revision !== page.revision);
   const shown = old || page;
+  const body = pageBody(shown);
   const toggle = screenButton("Versions", () => { Object.assign(library, { versions: !library.versions, version: 0 }); redraw(); SCREENS.pages.load(); });
   toggle.ariaExpanded = String(library.versions);
   return [
@@ -297,7 +299,7 @@ function readerParts(page) {
     versions ? versionList(page, versions, shown) : "",
     old ? element("div", { className: "banner" }, icon("clock"), element("p", {}, `This is version ${old.revision}. The page has a newer one.`),
       screenButton("Restore", () => restoreVersion(page, old))) : "",
-    pageBody(shown)];
+    body, ...(old ? [] : commentParts(page, body))];
 }
 
 function renderPages(box) {
@@ -306,7 +308,7 @@ function renderPages(box) {
   const page = id && lists.get(listName("read_page", id));
   const all = lists.get(listName("list_pages", ""));
   const signature = JSON.stringify(["pages", new Date().toDateString(), names(), edit ? [edit.id, edit.newer?.revision, edit.looked, edit.error]
-    : id ? [page?.json, library.versions && [library.version, lists.get(listName("page_versions", id))?.json]] : [all?.json, library.filter]]);
+    : id ? [page?.json, lists.get(listName("page_comments", id))?.json, library.versions && [library.version, lists.get(listName("page_versions", id))?.json]] : [all?.json, library.filter]]);
   const parts = () => (edit ? editorParts(edit) : id ? (page?.list ? readerParts(page.list) : [backToList(), element("p", { className: "tab-empty" }, "Loading…")])
     : all?.list ? libraryParts(all.list) : [element("p", { className: "tab-empty" }, "Loading…")]);
   drawChanged(box, signature, () => [element("div", { className: "screen-in" }, ...parts())]);
@@ -322,6 +324,6 @@ document.addEventListener("keydown", (event) => {
 });
 
 const SCREENS = {
-  tasks: { render: renderTasks, load: () => loadTasks() },
+  tasks: { render: renderTasks, load: () => Promise.all([loadTasks(), loadIdeas()]) },
   pages: { render: renderPages, load: loadPagesScreen },
 };

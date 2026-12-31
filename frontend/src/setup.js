@@ -443,5 +443,5 @@ function spokenHint(approval) {
   const page = pageOf(approval.chat);
   const one = view.approvals.filter((item) => item.chat === approval.chat).length === 1;
   if (!view.listening || !view.models || !page?.has_word || page.name_problem || !one) return "";
-  return element("p", { className: "approval-say muted" }, approval.sensitive ? `Click to ${approval.fields.length ? "send" : "allow"} this one. You can also say “${page.name}, refuse”.` : `Or say “${page.name}, allow it” or “${page.name}, refuse”.`);
+  return element("p", { className: "approval-say muted" }, approval.sensitive || approval.has_file ? `Click to ${approval.fields.length ? "send" : "allow"} this one. You can also say “${page.name}, refuse”.` : `Or say “${page.name}, allow it” or “${page.name}, refuse”.`);
 }

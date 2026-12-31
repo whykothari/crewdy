@@ -2,12 +2,12 @@
 //! changes something, and gives the bot the result as marked data.
 
 use crate::api::Crewdy;
-use crate::approvals::{self, Answer, Ask, Choice, Verdict};
+use crate::approvals::{self, AWAY_SECONDS, Answer, Ask, Choice, Verdict};
 use crate::apps::{self, READ, Usable};
 use crate::sandbox::Walls;
 use crate::state::State;
 use crate::turns::{FILES, Job, block, without};
-use crate::{Result, audit, bot_dir, browser, data_dir, drafts, history, outgoing, state_path};
+use crate::{Result, audit, bot_dir, browser, drafts, forms, harness, history, outgoing, state_path};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
@@ -117,12 +117,19 @@ impl Crewdy {
     /// Shows an action to the person and waits for the yes. Text that the bot read can be behind the action, so the bot's
     /// word is not enough for something that stays. Returns the input of a message when the person changed it.
     pub(crate) fn ask_person_first(&'static self, job: &Job, ask: &Ask, kind: Option<&str>, wait: Duration) -> Result<Option<Value>> {
+        let state = State::load(&state_path())?;
+        let bot = state.bot(&job.bot).ok_or("This bot is not in the crew any more")?;
+        // A second call costs a request of the plan, which is a lot when the person is away for hours.
+        let waits = self.is_strict() && harness::find(&bot.harness).is_some_and(harness::Harness::waits_in_gateway);
+        let wait = if waits { Duration::from_secs(AWAY_SECONDS) } else { wait };
         let approval = match self.approvals.same(job.turn, ask) {
             Some(approval) => approval,
             None => {
                 let approval = self.approvals.add(&job.chat, &job.bot, job.turn, ask, kind, &bot_dir(&job.bot).join(FILES));
-                let state = State::load(&state_path())?;
-                self.announce(job, state.bot(&job.bot).ok_or("This bot is not in the crew any more")?, &approval);
+                if self.is_strict() {
+                    self.approvals.wait_longer();
+                }
+                self.announce(job, bot, &approval);
                 approval
             }
         };
@@ -152,9 +159,9 @@ impl Crewdy {
     }
 
     /// The person's answer to an approval. `changes` has the texts that they changed on the card of a message.
-    pub(crate) fn decide(&self, id: &str, decision: &str, changes: &BTreeMap<String, String>) -> Result<()> {
+    pub(crate) fn decide(&self, id: &str, decision: &str, changes: &BTreeMap<String, String>, glance: bool) -> Result<()> {
         let Some((approval, input)) = self.approvals.draft(id).filter(|_| decision == "once") else {
-            return self.approvals.decide(id, decision, None);
+            return self.approvals.decide(id, decision, glance, None);
         };
         let usable = apps::usable(&self.db, &approval.bot)?;
         let usable = usable.iter().find(|usable| usable.name == approval.tool).ok_or("This bot cannot use this app any more")?;
@@ -164,13 +171,15 @@ impl Crewdy {
             return Err("One of your rules forbids this message".into());
         }
         // The person says yes only to private details that the card shows.
-        let warnings = outgoing::warnings(&text, &bot_dir(&approval.bot).join(FILES));
+        let folder = bot_dir(&approval.bot).join(FILES);
+        let mut warnings = outgoing::warnings(&text, &folder);
+        warnings.extend(forms::changed(&folder, &text));
         if warnings.iter().any(|warning| !approval.warnings.contains(warning)) {
             self.approvals.warn(id, warnings);
             self.changed();
-            return Err("Your text has a private detail. Look at the warning, then send it again.".into());
+            return Err("Look at the new warning about your text, then send it again.".into());
         }
-        self.approvals.decide(id, decision, (wanted != input).then_some(wanted))
+        self.approvals.decide(id, decision, glance, (wanted != input).then_some(wanted))
     }
 
     /// Writes down who decided about a call.
@@ -225,12 +234,25 @@ impl Crewdy {
             draft: (kind == Some("message")).then(|| input.clone()),
             ..Ask::default()
         };
-        self.permit(job, &ask, wait.saturating_sub(Duration::from_secs(5)))
+        let wait = wait.saturating_sub(Duration::from_secs(5));
+        let changed = |text: &str| forms::changed(&bot_dir(&job.bot).join(FILES), text);
+        let before = changed(&ask.input);
+        // A rule allows the form that the person said yes to, and no other one.
+        let new = if before.is_empty() || matches!(self.judge(&job.bot, &ask, &Walls::default())?, Verdict::Refuse) {
+            self.permit(job, &ask, wait)?
+        } else {
+            self.ask_person_first(job, &ask, ask.kind, wait)?
+        };
+        // `decide` showed the person each other form that their own text names.
+        if new.is_none() && changed(&ask.input) != before {
+            return Err("The form changed while the person looked at the card. Call the tool again.".into());
+        }
+        Ok(new)
     }
 
     /// Returns when a rule, the class of the action, or the person allows it.
     pub(crate) fn permit(&'static self, job: &Job, ask: &Ask, wait: Duration) -> Result<Option<Value>> {
-        match approvals::judge(&self.db, &job.bot, ask, &data_dir(), &bot_dir(&job.bot).join(FILES), &Walls::default())? {
+        match self.judge(&job.bot, ask, &Walls::default())? {
             Verdict::Allow => self.decided(job, ask, "rule", true).map(|()| None),
             Verdict::Pass => Ok(None),
             Verdict::Refuse => self.decided(job, ask, "rule", false).map(|()| None),

@@ -492,6 +492,7 @@ body.sidebar-rail nav .section-head, body.sidebar-rail .section-head ~ .row { di
 .approval-head svg { width: 17px; height: 17px; color: var(--wait); }
 .approval-title { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; }
 .approval .expires { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; }
+.approval-file { margin-top: 8px; }
 .approval-why { margin-top: 8px; color: var(--muted); }
 /* The text of a message that goes out. The person can change it here. */
 .draft .field:first-child { margin-top: 0; }

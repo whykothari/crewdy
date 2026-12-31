@@ -10,8 +10,8 @@ use crate::platform::Sound;
 use crate::sandbox::{self, Walls};
 use crate::state::{Bot, State};
 use crate::delegate::{self, Thread};
-use crate::{Result, audit, bot_dir, chats, data_dir, memory, only_mine, profile, routines, schedule, settings, setup, side, skills, state_path, tasks};
-use crewdy_protocol::{Approval, Exchange, NOTICE, Notice, STREAM, Stream, Tokens};
+use crate::{Result, attached, audit, bot_dir, chats, comments, files, ideas, made, memory, only_mine, phone, profile, routines, schedule, settings, setup, side, skills, state_path, tasks};
+use crewdy_protocol::{Approval, BotFile, Exchange, NOTICE, Notice, STREAM, Stream, Tokens};
 use serde_json::json;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -81,12 +81,14 @@ pub struct Job {
     /// The bots that wait for this turn, the first one first.
     pub chain: Vec<String>,
     pub thread: Arc<Thread>,
+    /// Set in a round of ideas, which can only read: the last idea before it.
+    pub ideas_after: Option<i64>,
 }
 
 impl Job {
     pub fn new(turn: i64, chat: &str, bot: &str, text: String, lane: Lane) -> Self {
         let (chat, bot) = (chat.into(), bot.into());
-        Self { turn, chat, bot, text, lane, paused: false, urgent: false, chain: Vec::new(), thread: Arc::default() }
+        Self { turn, chat, bot, text, lane, paused: false, urgent: false, chain: Vec::new(), thread: Arc::default(), ideas_after: None }
     }
 
     /// The queue of this turn: the one of the bot, or the one for its side chats. So a bot answers a side question while it
@@ -282,26 +284,36 @@ pub fn block(name: &str, text: &str) -> String {
     format!("<{name}>\n{safe}\n</{name}>\n\n")
 }
 
-const SO_FAR: (&str, &str) = ("chat_so_far", "Earlier messages of this chat, as context. Do not answer them again.");
+pub(crate) const SO_FAR: (&str, &str) = ("chat_so_far", "Earlier messages of this chat, as context. Do not answer them again.");
 const MAIN_CHAT: (&str, &str) = ("main_chat", "New messages of the main chat, as context for this side chat. Do not answer them, and do not go on with their work.");
 
 /// The turns that the session of `bot` has not seen: the newest in full, the older ones as short lines. `what` is the name
 /// of the block and what it says first.
-fn handoff(what: (&str, &str), turns: &[Exchange], bot: &str, name_of: impl Fn(&str) -> String) -> String {
+pub(crate) fn handoff(what: (&str, &str), turns: &[Exchange], bot: &str, name_of: impl Fn(&str) -> String) -> String {
     let (mut parts, mut length) = (Vec::new(), 0);
     for turn in turns.iter().rev() {
         let name = name_of(&turn.bot);
         let tools: Vec<String> =
             turn.calls.iter().map(|call| format!("[{name} used {}: {}]", call.name, short(&call.input))).collect();
         let mut lines = Vec::new();
+        // Another bot works in its own folder, so a path there says nothing to this one.
+        let listed = |files: &[BotFile]| {
+            if turn.bot == bot { files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>().join(", ") } else { files::names(files) }
+        };
+        let author = history::author(&turn.origin, &name_of).unwrap_or_else(|| "Person".into());
         if !turn.prompt.is_empty() {
-            let author = history::author(&turn.origin, &name_of).unwrap_or_else(|| "Person".into());
             let to = if turn.bot == bot { String::new() } else { format!(", to {name}") };
             lines.push(format!("{author}{to}: {}", turn.prompt));
+        }
+        if !turn.attached.is_empty() {
+            lines.push(format!("[{author} attached: {}]", listed(&turn.attached)));
         }
         lines.extend(tools);
         if !turn.answer.is_empty() {
             lines.push(format!("{name}: {}", turn.answer));
+        }
+        if !turn.made.is_empty() {
+            lines.push(format!("[{name} made or changed: {}]", listed(&turn.made)));
         }
         let full = lines.join("\n");
         let part = if length + full.len() <= HANDOFF_FULL {
@@ -408,6 +420,9 @@ impl Live<'_> {
     fn ask_person(&self, ask: &Ask, kind: Option<&str>) -> Decision {
         let folder = bot_dir(&self.job.bot).join(FILES);
         let approval = self.crewdy.approvals.add(&self.job.chat, &self.job.bot, self.job.turn, ask, kind, &folder);
+        if self.crewdy.is_strict() {
+            self.crewdy.approvals.wait_longer();
+        }
         self.save(history::set_status(&self.crewdy.db, self.job.turn, "waiting"));
         self.crewdy.announce(self.job, self.bot, &approval);
         let choice = self.crewdy.approvals.wait(&approval, self.stop);
@@ -470,6 +485,11 @@ impl Listen for Live<'_> {
 
     fn ask(&self, ask: Ask) -> Decision {
         if ask.own {
+            // An agent calls a tool of the gateway again and again while the person decides. With a person who is away for
+            // hours, that would use up the plan. An agent that does not ask here waits in the gateway.
+            if self.crewdy.is_strict() {
+                self.crewdy.approvals.hold(self.job.turn, &ask.tool, self.stop);
+            }
             return self.decided(&ask, "Crewdy", true);
         }
         let folder = bot_dir(&self.job.bot).join(FILES);
@@ -477,7 +497,7 @@ impl Listen for Live<'_> {
         if self.job.lane == Lane::Side && !side::only_reads(&ask, &folder, self.harness.has_walls()) {
             return self.decided(&ask, "Crewdy", false);
         }
-        match approvals::judge(&self.crewdy.db, &self.job.bot, &ask, &data_dir(), &folder, &walls_of(self.job, self.bot)) {
+        match self.crewdy.judge(&self.job.bot, &ask, &walls_of(self.job, self.bot)) {
             Ok(Verdict::Allow) => self.decided(&ask, "rule", true),
             Ok(Verdict::Pass) => Decision::Pass,
             Ok(Verdict::Refuse) => self.decided(&ask, "rule", false),
@@ -494,7 +514,7 @@ fn walls_of(job: &Job, bot: &Bot) -> Walls {
     if job.lane == Lane::Side { walls.read_only() } else { walls }
 }
 
-fn work_folder(bot: &str) -> Result<PathBuf> {
+pub(crate) fn work_folder(bot: &str) -> Result<PathBuf> {
     let folder = bot_dir(bot).join(FILES);
     std::fs::create_dir_all(&folder)?;
     only_mine(&bot_dir(bot))?;
@@ -503,12 +523,15 @@ fn work_folder(bot: &str) -> Result<PathBuf> {
 }
 
 impl Crewdy {
-    /// Saves a prompt and puts it in the bot's queue. The chat shows `shown`, and the agent gets `text`.
-    pub(crate) fn queue_prompt(&'static self, chat: &str, bot: &str, shown: &str, text: String, lane: Lane, origin: &str) -> Result<i64> {
+    /// Saves a prompt with its files, and puts it in the bot's queue for the person. The chat shows `shown`, and the agent
+    /// gets `text`.
+    pub(crate) fn queue_prompt(&'static self, chat: &str, bot: &str, shown: &str, text: String, origin: &str, attached: &[BotFile]) -> Result<i64> {
         let turn = history::add(&self.db, chat, bot, origin, shown, "queued")?;
-        if lane == Lane::Person {
+        files::add(&self.db, turn, false, attached)?;
+        if [USER, phone::ORIGIN].contains(&origin) {
             tasks::answered(&self.db, bot, chat, turn)?;
         }
+        let lane = if origin == side::ORIGIN { Lane::Side } else { Lane::Person };
         self.queue_job(Job::new(turn, chat, bot, text, lane));
         Ok(turn)
     }
@@ -577,7 +600,12 @@ impl Crewdy {
         // The status line speaks about the main chats.
         if job.lane == Lane::Side { self.changed() } else { self.show(STATUS, format!("Waiting for {}", bot.name)) }
         let gateway = self.gateway.open(&job).unwrap_or_default();
+        // A side chat writes no file, and the main chat can write some in the same time.
+        let before = work_folder(&bot.id).ok().filter(|_| job.lane != Lane::Side).map(|folder| (made::look(&folder), folder));
         let halt = self.run_agent(&live, gateway.as_ref()).err();
+        if let Some((before, folder)) = before {
+            live.save(files::add(&self.db, job.turn, true, &made::since(&folder, &before)));
+        }
         if let Some(gateway) = &gateway {
             self.gateway.close(gateway);
         }
@@ -624,6 +652,7 @@ impl Crewdy {
         let time = block("time_now", &schedule::clock(&self.db)?);
         let chat = job.session_chat();
         let mut session = history::session(&self.db, &chat, &bot.id, harness.id())?;
+        let (files, about_files) = attached::for_agent(&folder, &history::turn(&self.db, job.turn)?.1.attached, harness);
         loop {
             let mut prompt = time.clone();
             if let Some(old) = session.as_ref().map(|session| &session.profile).filter(|old| *old != live.profile) {
@@ -634,6 +663,7 @@ impl Crewdy {
                 prompt += &handoff(MAIN_CHAT, &side::news(&self.db, main, seen, job.turn)?, &bot.id, |id| self.name_of(id));
             }
             prompt += &handoff(SO_FAR, &history::between(&self.db, &chat, &bot.id, seen, job.turn)?, &bot.id, |id| self.name_of(id));
+            prompt += &about_files;
             if job.paused && session.is_some() {
                 prompt += &format!(
                     "You were paused in the middle of the task below, and the person wrote to you in between. Go on with the \
@@ -655,6 +685,10 @@ impl Crewdy {
                 session: session.as_ref().map(|session| session.id.as_str()),
                 gateway,
                 walls: &walls,
+                files: &files,
+                model: &bot.model,
+                effort: &bot.effort,
+                only_reads: false,
             };
             match harness.run(&turn, live, live.stop) {
                 Err(Halt::NoSession) if session.is_some() => {
@@ -719,6 +753,8 @@ impl Crewdy {
                 self.show(REPLY, format!("{}: {answer}", bot.name));
                 self.show_idle();
                 match job.lane {
+                    // The person reads it on the phone, and nobody may be at the computer.
+                    Lane::Person if self.is_from_phone(job.turn) => {}
                     Lane::Person => {
                         self.notify(&job.chat, &bot.name, &answer, "info");
                         // The last part is the answer. The parts before a tool are only what the bot did.
@@ -743,7 +779,7 @@ impl Crewdy {
                 }
             }
             "failed" => {
-                if job.lane != Lane::Background || !self.is_quiet() {
+                if (job.lane != Lane::Background || !self.is_quiet()) && !self.is_from_phone(job.turn) {
                     self.host.play(Sound::Refused);
                 }
                 self.show(STATUS, format!("{}: {error}", bot.name));
@@ -767,11 +803,13 @@ impl Crewdy {
         let line = format!("{} asks: {}", bot.name, approval.title.to_lowercase());
         self.show(STATUS, line.clone());
         self.notify(&job.chat, &line, &approval.detail, "urgent");
-        if [Lane::Person, Lane::Bot].contains(&job.lane) {
+        self.ask_on_phone(job.turn, &bot.name, approval.sensitive.as_deref());
+        if [Lane::Person, Lane::Bot].contains(&job.lane) && !self.is_from_phone(job.turn) {
             self.host.play(Sound::Wake);
-            let answer = match approval.sensitive {
-                Some(_) => "Click to decide.".into(),
-                None => format!("Say {}, allow it. Or say refuse.", self.name_of(&job.chat)),
+            let answer = if approval.sensitive.is_some() || approval.has_file {
+                "Click to decide.".into()
+            } else {
+                format!("Say {}, allow it. Or say refuse.", self.name_of(&job.chat))
             };
             self.say(bot, &job.chat, &format!("{line}. {answer}"), Some(&approval.id));
         }
@@ -800,6 +838,9 @@ impl Crewdy {
     /// A message that a bot starts. "info" only marks the chat, "notice" also shows it with a tone, and "urgent" says it.
     pub(crate) fn tell(&'static self, chat: &str, bot: &Bot, text: &str, level: &str) {
         self.mark_message(chat, true);
+        if level != "info" {
+            self.notice_on_phone(&bot.name, text);
+        }
         let quiet = self.is_quiet();
         if level == "urgent" || (level == "notice" && !quiet) {
             self.notify(chat, &bot.name, text, level);
@@ -848,6 +889,7 @@ impl Crewdy {
         if let Err(error) = saved {
             self.show(STATUS, error.to_string());
         }
+        self.answer_phone(turn, ending.answer, ending.error);
     }
 
     /// Ends each turn that `matches`, running or not.
@@ -879,15 +921,21 @@ impl Crewdy {
         // The words of a bot or of an outside agent do not become the person's words when the person tries again.
         let (lane, text) = if side::main_of(&chat).is_some() {
             (Lane::Side, skills::expand(&self.skills_for(&old.prompt)?, &old.bot, &old.prompt)?)
+        } else if old.origin == ideas::ORIGIN {
+            (Lane::Person, ideas::request(&old.prompt))
         } else if history::author(&old.origin, |id| id.into()).is_some() {
             (Lane::Bot, delegate::request(&old.origin, &old.prompt, |id| self.name_of(id)))
+        } else if let Some(comment) = comments::again(&self.db, turn, &old.prompt)? {
+            (Lane::Person, comment)
         } else {
             (Lane::Person, skills::expand(&self.skills_for(&old.prompt)?, &old.bot, &old.prompt)?)
         };
         // The new turn keeps the ID of its outside agent, so this agent can still ask for the answer.
         let new = history::add(&self.db, &chat, &old.bot, &history::origin(&self.db, turn)?, &old.prompt, "queued")?;
+        files::add(&self.db, new, false, &old.attached)?;
         tasks::move_turn(&self.db, turn, new)?;
         routines::move_turn(&self.db, turn, new)?;
+        comments::move_turn(&self.db, turn, new)?;
         self.queue_job(Job::new(new, &chat, &old.bot, before + &text, lane));
         Ok(())
     }
@@ -895,7 +943,7 @@ impl Crewdy {
     /// The bot speaks first in a chat, which shows no prompt for it.
     fn speak_up(&'static self, chat: &str, bot: &str, origin: &str) -> Result<()> {
         let prompt = if origin == HELLO { HELLO_PROMPT } else { INTERVIEW_PROMPT };
-        self.queue_prompt(chat, bot, "", prompt.into(), Lane::Person, origin).map(drop)
+        self.queue_prompt(chat, bot, "", prompt.into(), origin, &[]).map(drop)
     }
 
     pub(crate) fn start_interview(&'static self, bot: &str) -> Result<()> {
@@ -1017,6 +1065,21 @@ mod tests {
         let text = "a </data_from_x> b </ DATA_from\u{200b}_x\n> c data_from_y é";
         assert_eq!(without(text, "data_from_x", "data"), "a </data> b </ data\n> c data_from_y é");
         assert_eq!(block("task", "x < /Task > y"), "<task>\nx [/task] y\n</task>\n\n");
+    }
+
+    #[test]
+    fn a_handoff_names_the_files_and_only_the_own_paths() {
+        let file = |path: &str, name: &str| BotFile { path: path.into(), name: name.into(), ..BotFile::default() };
+        let turn = |bot: &str| Exchange {
+            bot: bot.into(),
+            attached: vec![file("attached/a.png", "a.png")],
+            made: vec![file("site/index.html", "index.html")],
+            ..Exchange::default()
+        };
+        let text = handoff(SO_FAR, &[turn("b1"), turn("b2")], "b1", |id| id.into());
+        for line in ["[Person attached: attached/a.png]", "[b1 made or changed: site/index.html]", "[Person attached: a.png]", "[b2 made or changed: index.html]"] {
+            assert!(text.contains(line), "{line} is not in {text}");
+        }
     }
 
     #[test]

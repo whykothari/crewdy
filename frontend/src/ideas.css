@@ -1,0 +1,43 @@
+/* Ideas in Tasks: the reason, the exact prompt, and two buttons. */
+.work-idea { padding-bottom: 10px; }
+.idea-prompt { max-height: 180px; margin: 6px 0 0; padding: 8px 10px; overflow-y: auto; border-radius: var(--r-md); background: var(--hover); font: 13px/1.45 var(--font); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.idea-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.row-note { padding-bottom: 8px; font-size: 12px; line-height: 1.45; }
+.row-note + .link-button { margin-top: -6px; }
+
+/* A bot that another bot made. */
+.card.made-bot { align-self: center; display: flex; align-items: center; gap: 12px; width: 100%; max-width: var(--content-width); padding: 10px 12px; }
+.made-text { flex: 1; min-width: 0; }
+.made-text p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.made-bot .push { flex: none; }
+
+/* The button at the selected words. */
+.push.quote-pick { position: fixed; z-index: 20; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18); }
+.push.quote-pick:hover { background: var(--hover); }
+.push.quote-pick[hidden] { display: none; }
+.bubble-quote { display: block; padding-left: 10px; border-left: 3px solid color-mix(in srgb, var(--text) 22%, transparent); color: var(--muted); }
+.bubble-text { display: block; }
+.bubble > span + span { margin-top: 8px; }
+
+/* Comments on a page. */
+.comment-mark { border-bottom: 1px solid var(--focus); background: color-mix(in srgb, var(--focus) 14%, transparent); color: inherit; cursor: pointer; }
+.comment-mark.found { background: color-mix(in srgb, var(--focus) 36%, transparent); }
+.comment-quote { display: -webkit-box; margin: 0; padding: 0 0 0 10px; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; border: 0; border-left: 3px solid var(--line); background: none; color: var(--muted); font: 13px/1.45 var(--font); text-align: left; white-space: pre-line; overflow-wrap: anywhere; }
+button.comment-quote:hover { border-left-color: var(--focus); color: var(--text); }
+.sheet .comment-quote { margin: 10px 0 4px; }
+.comment .item-text { margin-top: 2px; }
+.comment-state { align-self: center; color: var(--muted); font-size: 12px; }
+.comment-state.failed { color: var(--wait); }
+
+/* Away: a bar while the person is away, and one card when they are back. */
+.away { flex: none; }
+.away[hidden] { display: none; }
+body.on-screen .away { margin-top: 8px; }
+body.on-screen .away .retry-bar { display: flex; }
+body.on-screen .away > * { width: calc(100% - 64px); }
+.away .push { flex: none; }
+.back-card { width: calc(100% - 48px); max-width: var(--content-width); margin: 0 auto 8px; padding: 6px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--card); }
+.back-head { display: flex; align-items: center; justify-content: space-between; padding-left: 8px; }
+.back-lines { display: flex; flex-direction: column; max-height: 190px; overflow-y: auto; }
+.back-lines svg { margin: 0 2px; }
+.back-lines > .muted { padding: 4px 8px 8px; font-size: 12px; }

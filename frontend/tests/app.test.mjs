@@ -76,7 +76,7 @@ await test("the corner menu works by keyboard and opens the Setup Checklist", as
   const [menu, button] = await Promise.all(["#corner-menu", "#corner"].map((s) => page.locator(s).boundingBox()));
   assert.ok(menu.y + menu.height <= button.y, "the menu opens above the button");
   const shown = () => page.$$eval("#corner-menu [role=menuitem]", (nodes) => nodes.filter((node) => !node.hidden).map((node) => node.textContent));
-  assert.deepEqual(await shown(), ["Add Bot…", "Support›", "Usage", `Settings…${mac ? "⌘," : ""}`, `Quit Crewdy${mac ? "⌘Q" : ""}`]);
+  assert.deepEqual(await shown(), ["Add Bot…", "Support›", "Usage", "I am away", `Settings…${mac ? "⌘," : ""}`, `Quit Crewdy${mac ? "⌘Q" : ""}`]);
   await page.keyboard.press("ArrowDown");
   assert.equal(await page.evaluate(() => document.activeElement.id), "support-item");
   await page.keyboard.press("ArrowRight");
@@ -257,7 +257,7 @@ await test("the details panel shows status, agent, voice, and an Activity tab", 
 await test("Configure voice and Configure wake collapse and keep their state", async (page) => {
   await page.click("nav button:has-text('Grok')");
   await page.waitForFunction(() => document.querySelector(".who h1")?.textContent === "Grok");
-  assert.deepEqual(await page.$$eval(".group .group-title", (nodes) => nodes.map((node) => node.textContent)), ["Apps", "Rules", "Computer", "Configure access", "Configure voice", "Configure notices", "Configure wake"]);
+  assert.deepEqual(await page.$$eval(".group .group-title", (nodes) => nodes.map((node) => node.textContent)), ["Files", "Apps", "Rules", "Computer", "Configure access", "Configure voice", "Configure notices", "Suggest work", "Configure wake"]);
   assert.match(await page.textContent("[data-group=voice] summary"), /System voice, 1.0x/);
   assert.equal(await page.evaluate(() => document.querySelector("[data-group=voice]").open), false);
   assert.match(await page.textContent("[data-group=wake] summary"), /Not ready/);
@@ -618,7 +618,7 @@ await test("pinned tiles and rail icons show a hover card with the last message"
 
 await test("the + menu attaches text files and starts Teach a task", async (page) => {
   await page.click("#plus");
-  assert.deepEqual(await page.$$eval("#plus-menu button", (n) => n.map((b) => b.textContent.trim())), ["Attach files", "Teach a task"]);
+  assert.deepEqual(await page.$$eval("#plus-menu button", (n) => n.map((b) => b.textContent.trim())), ["Attach files", "Show a part of the screen", "Teach a task"]);
   await page.keyboard.press("Escape");
   assert.ok(await page.isHidden("#plus-menu"));
   await page.setInputFiles("#attach-file", { name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from("Ship on Friday") });
