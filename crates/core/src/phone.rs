@@ -5,6 +5,7 @@
 use crate::api::Crewdy;
 use crate::db::Db;
 use crate::harness::Stop;
+use crate::redact::redact;
 use crate::secrets::{self, Secrets};
 use crate::state::{Bot, State};
 use crate::web::{self, Request};
@@ -369,7 +370,7 @@ impl Crewdy {
     }
 
     fn tell_phone(&self, text: String) {
-        self.to_phone(Outgoing::Text(text));
+        self.to_phone(Outgoing::Text(redact(&text)));
     }
 
     /// Sends what goes to the phone, for as long as Crewdy runs.
