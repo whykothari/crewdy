@@ -5,11 +5,12 @@
 //! bot's folder. The rest goes to the person.
 
 use super::process::{self, Agent, Stop};
-use super::{Decision, Halt, Harness, Listen, MISSING, READY, Turn, Update, detail, info, signed_out, unix};
+use super::{Decision, Halt, Harness, Listen, MISSING, READY, Turn, Update, check_choice, detail, info, signed_out, unix};
 use crate::approvals::{Ask, EDIT, SHELL};
+use crate::files::PICTURE;
 use crate::gateway::{self, Access, NAME};
 use crate::shell::is_inside;
-use crewdy_protocol::{Harness as HarnessInfo, Limit, Tokens, Usage};
+use crewdy_protocol::{Harness as HarnessInfo, Limit, Model, Tokens, Usage};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::Path;
@@ -19,6 +20,8 @@ const START: u64 = 1;
 const SESSION: u64 = 2;
 const MODE: u64 = 3;
 const PROMPT: u64 = 4;
+const MODEL: u64 = 5;
+const EFFORT: u64 = 6;
 
 /// Tools for the agent's own notes. They change nothing, so the chat does not show them.
 const INNER_TOOLS: [&str; 2] = ["update_steps", "manage_task"];
@@ -180,6 +183,53 @@ fn read_usage(answer: &Value) -> Usage {
     Usage { limits: limits.collect(), ..Usage::default() }
 }
 
+fn initialize() -> Value {
+    request(START, "initialize", json!({
+        "protocolVersion": 1, "clientCapabilities": {},
+        "clientInfo": {"name": "crewdy", "version": env!("CARGO_PKG_VERSION")}
+    }))
+}
+
+/// The models in the answer to a new or a loaded session. The levels in it are only for the model of the session, and the
+/// list of `models` has one entry for each model with each level, such as "gemini-helium-high".
+fn read_models(session: &Value) -> Vec<Model> {
+    let option = |id: &str| session["configOptions"].as_array().into_iter().flatten().find(|option| option["id"] == id);
+    let choices = |id: &str| option(id).and_then(|option| option["options"].as_array()).cloned().unwrap_or_default();
+    let now = |id: &str| option(id).and_then(|option| option["currentValue"].as_str()).unwrap_or_default().to_string();
+    let levels: Vec<String> = choices("thought_level").iter().filter_map(|level| level["value"].as_str().map(Into::into)).collect();
+    let pairs: Vec<&str> = session["models"]["availableModels"].as_array().into_iter().flatten().filter_map(|model| model["modelId"].as_str()).collect();
+    let models = choices("model").into_iter().filter_map(|model| {
+        let id = model["value"].as_str()?;
+        let is_default = id == now("model");
+        let has = |level: &String| pairs.contains(&format!("{id}-{level}").as_str());
+        let efforts: Vec<String> = levels.iter().filter(|level| is_default || has(level)).cloned().collect();
+        Some(Model {
+            id: id.into(),
+            name: model["name"].as_str().unwrap_or(id).into(),
+            about: model["description"].as_str().unwrap_or_default().into(),
+            efforts,
+            effort: if is_default { now("thought_level") } else { String::new() },
+            is_default,
+        })
+    });
+    models.collect()
+}
+
+/// Sets the model or the level of the session. Antigravity does not keep them for the next start, so each turn sets them.
+fn set_option(id: u64, session: &str, option: &str, value: &str) -> Value {
+    request(id, "session/set_config_option", json!({"sessionId": session, "configId": option, "value": value}))
+}
+
+fn set_mode(session: &str) -> Value {
+    request(MODE, "session/set_mode", json!({"sessionId": session, "modeId": "default"}))
+}
+
+fn prompt(turn: &Turn) -> Value {
+    let pictures = turn.files.iter().filter(|file| file.kind == PICTURE);
+    let pictures = pictures.map(|file| json!({"type": "image", "mimeType": file.media, "data": file.data}));
+    pictures.chain([json!({"type": "text", "text": turn.prompt})]).collect()
+}
+
 impl Harness for Antigravity {
     fn id(&self) -> &'static str {
         "antigravity"
@@ -213,6 +263,18 @@ impl Harness for Antigravity {
         }
     }
 
+    fn models(&self) -> Result<Vec<Model>, Halt> {
+        let program = process::find(PROGRAM).ok_or("Antigravity is not on this computer")?;
+        let mut command = process::command(&program);
+        command.args(["acp", "--include-default-customizations=false", "--sandbox"]);
+        let session = request(SESSION, "session/new", json!({"cwd": std::env::temp_dir(), "mcpServers": []}));
+        let answer = process::ask_once(command, &[initialize(), session], |message| (message["id"] == SESSION).then(|| message.clone()))?;
+        if let Some(error) = answer["error"]["message"].as_str() {
+            return Err(halt(error));
+        }
+        Ok(read_models(&answer["result"]))
+    }
+
     fn usage(&self) -> Result<Option<Usage>, Halt> {
         let program = process::find(PROGRAM).ok_or("Antigravity is not on this computer")?;
         let mut command = process::command(&program);
@@ -229,10 +291,7 @@ impl Harness for Antigravity {
         let mut command = process::command(&program);
         command.args(["acp", "--include-default-customizations=false", "--sandbox"]);
         let mut agent = Agent::start(command, turn.folder)?;
-        agent.send(&request(START, "initialize", json!({
-            "protocolVersion": 1, "clientCapabilities": {},
-            "clientInfo": {"name": "crewdy", "version": env!("CARGO_PKG_VERSION")}
-        })))?;
+        agent.send(&initialize())?;
         let mut session = turn.session.unwrap_or_default().to_string();
         let mut reader = Reader::default();
         // A resumed session first sends its old messages again.
@@ -282,15 +341,23 @@ impl Harness for Antigravity {
                         session = result["sessionId"].as_str().ok_or("Antigravity started no session")?.into();
                     }
                     listen.update(Update::Session(session.clone()));
-                    if let Some(model) = result["models"]["currentModelId"].as_str() {
+                    let model = Some(turn.model).filter(|model| !model.is_empty());
+                    if let Some(model) = model.or(result["models"]["currentModelId"].as_str()) {
                         listen.update(Update::Model(model.into()));
                     }
-                    agent.send(&request(MODE, "session/set_mode", json!({"sessionId": session, "modeId": "default"})))?;
+                    check_choice(self, &read_models(result), turn)?;
+                    // The levels belong to the model, so the model goes first.
+                    agent.send(&match (turn.model, turn.effort) {
+                        ("", "") => set_mode(&session),
+                        ("", effort) => set_option(EFFORT, &session, "thought_level", effort),
+                        (model, _) => set_option(MODEL, &session, "model", model),
+                    })?;
                 }
+                Some(MODEL) if !turn.effort.is_empty() => agent.send(&set_option(EFFORT, &session, "thought_level", turn.effort))?,
+                Some(MODEL | EFFORT) => agent.send(&set_mode(&session))?,
                 Some(MODE) => {
                     started = true;
-                    let prompt = json!([{"type": "text", "text": turn.prompt}]);
-                    agent.send(&request(PROMPT, "session/prompt", json!({"sessionId": session, "prompt": prompt})))?;
+                    agent.send(&request(PROMPT, "session/prompt", json!({"sessionId": session, "prompt": prompt(turn)})))?;
                 }
                 Some(PROMPT) => {
                     let usage = &result["usage"];
@@ -316,7 +383,9 @@ impl Harness for Antigravity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::harness::tests::Log;
+    use crate::harness::Attachment;
+    use crate::harness::tests::{Log, turn};
+    use crate::sandbox::Walls;
 
     #[test]
     fn text_and_tools_come_in_order() {
@@ -341,6 +410,29 @@ mod tests {
                 Update::ToolEnd { id: "t1".into(), output: "a".into(), ok: true },
             ]
         );
+    }
+
+    #[test]
+    fn each_model_has_its_own_levels() {
+        let level = |id: &str| json!({"value": id, "name": id});
+        let models = read_models(&json!({
+            "models": {"currentModelId": "helium-high", "availableModels": [{"modelId": "helium-high"}, {"modelId": "hydrogen-low"}, {"modelId": "hydrogen-high"}]},
+            "configOptions": [
+                {"id": "model", "currentValue": "helium", "options": [{"value": "helium", "name": "Helium"}, {"value": "hydrogen", "name": "Hydrogen"}]},
+                {"id": "thought_level", "currentValue": "high", "options": [level("low"), level("medium"), level("high")]},
+            ]
+        }));
+        assert_eq!((models[0].is_default, models[0].effort.as_str(), models[0].efforts.len()), (true, "high", 3));
+        assert_eq!((models[1].name.as_str(), models[1].is_default, models[1].efforts.join(" ")), ("Hydrogen", false, "low high".into()));
+        assert!(read_models(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_picture_goes_with_its_bytes() {
+        let files = [Attachment { path: "/tmp/a.png".into(), kind: PICTURE, media: "image/png", data: "cGlj".into() }];
+        let walls = Walls::default();
+        let blocks = prompt(&Turn { files: &files, ..turn("Look", "", "", &walls) });
+        assert_eq!(blocks, json!([{"type": "image", "mimeType": "image/png", "data": "cGlj"}, {"type": "text", "text": "Look"}]));
     }
 
     #[test]

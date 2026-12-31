@@ -2,10 +2,12 @@
 //! from an older Crewdy that has no agent yet.
 
 use super::process::Stop;
-use super::{Decision, Halt, Harness, Listen, READY, Turn, Update, info};
-use crate::{DATA_DIR_VAR, gateway};
+use super::{Decision, Halt, Harness, Listen, READY, Turn, Update, check_choice, info};
+use crate::{DATA_DIR_VAR, gateway, ideas};
 use crate::approvals::{Ask, SHELL};
-use crewdy_protocol::{Harness as HarnessInfo, Limit, Tokens, Usage};
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
+use crewdy_protocol::{Harness as HarnessInfo, Limit, Model, Tokens, Usage};
 use serde_json::{Value, json};
 use std::thread;
 use std::time::Duration;
@@ -48,6 +50,26 @@ impl Harness for Stub {
         info(self, READY, "", "")
     }
 
+    fn models(&self) -> Result<Vec<Model>, Halt> {
+        let model = |id: &str, name: &str, about: &str, efforts: &[&str]| Model {
+            id: id.into(),
+            name: name.into(),
+            about: about.into(),
+            efforts: efforts.iter().map(|effort| effort.to_string()).collect(),
+            is_default: id.is_empty(),
+            ..Model::default()
+        };
+        Ok(if testing() {
+            vec![
+                model("", "Test model", "The model with no choice", &["low", "high"]),
+                model("test-large", "Test Large", "Best for hard work", &["low", "medium", "high"]),
+                model("test-small", "Test Small", "Fast, with no levels", &[]),
+            ]
+        } else {
+            Vec::new()
+        })
+    }
+
     fn usage(&self) -> Result<Option<Usage>, Halt> {
         let limits = vec![Limit { name: "Week".into(), used: 62.0, resets: 1_893_456_000 }];
         Ok(testing().then(|| Usage { plan: "test".into(), limits, ..Usage::default() }))
@@ -58,9 +80,25 @@ impl Harness for Stub {
             return Err(Halt::Failed("I have no agent yet. Open Details and choose Claude Code, Codex, or Antigravity.".into()));
         }
         listen.update(Update::Session(turn.session.unwrap_or("test-session").into()));
-        listen.update(Update::Model("test-model".into()));
-        // A handoff can come before the prompt, and the prompt is always last.
-        let prompt = turn.prompt.lines().last().unwrap_or_default();
+        check_choice(self, &self.models()?, turn)?;
+        let model = if turn.model.is_empty() { "test-model" } else { turn.model };
+        listen.update(Update::Model(if turn.effort.is_empty() { model.into() } else { format!("{model} {}", turn.effort) }));
+        if turn.prompt.starts_with(ideas::ROUND) {
+            // A test writes what the bot tries in a round in its instructions.
+            for line in turn.instructions.lines().filter(|line| line.starts_with("tool ") || line.starts_with("run ")) {
+                Self::answer(turn, line, listen, stop)?;
+            }
+        } else {
+            // A handoff can come before the prompt, and the prompt is always last.
+            Self::answer(turn, turn.prompt.lines().last().unwrap_or_default(), listen, stop)?;
+        }
+        listen.update(Update::Tokens(Tokens { input: 10, output: 5 }));
+        Ok(())
+    }
+}
+
+impl Stub {
+    fn answer(turn: &Turn, prompt: &str, listen: &dyn Listen, stop: &Stop) -> Result<(), Halt> {
         let say = |text: &str| listen.update(Update::Text(text.into()));
         match prompt.split_once(' ').unwrap_or((prompt, "")) {
             ("run", command) => {
@@ -97,10 +135,24 @@ impl Harness for Stub {
                 stop.check()?;
                 say(&output);
             }
+            // `write notes/a.md hello` makes a file in the bot's folder. A text that starts with "base64:" gives its bytes.
+            ("write", rest) => {
+                let (path, text) = rest.split_once(' ').unwrap_or((rest, ""));
+                let place = turn.folder.join(path);
+                std::fs::create_dir_all(place.parent().ok_or("no folder")?)?;
+                let bytes = text.strip_prefix("base64:").map(|data| BASE64_STANDARD.decode(data)).transpose()?;
+                std::fs::write(place, bytes.unwrap_or_else(|| text.into()))?;
+                say(&format!("I wrote {path}"));
+            }
+            ("read", path) => say(&format!("{path} says: {}", std::fs::read_to_string(turn.folder.join(path))?)),
             ("fail", _) => return Err(Halt::Failed("The test agent failed on purpose".into())),
-            _ => say(&format!("I am {}, a test agent. You said: {prompt}", turn.bot)),
+            _ => {
+                say(&format!("I am {}, a test agent. You said: {prompt}", turn.bot));
+                if !turn.files.is_empty() {
+                    say(&format!("\n\nI see {}.", turn.files.iter().map(|file| file.media).collect::<Vec<_>>().join(", ")));
+                }
+            }
         }
-        listen.update(Update::Tokens(Tokens { input: 10, output: 5 }));
         Ok(())
     }
 }

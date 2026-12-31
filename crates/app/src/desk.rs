@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager, PhysicalPosition, Rect, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, PhysicalPosition, Rect, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub const QUICK: &str = "quick";
 #[cfg(target_os = "macos")]
@@ -131,10 +131,17 @@ fn show_quick(app: &AppHandle, desk: &Desk) -> Result<()> {
     Ok(window.set_focus()?)
 }
 
+/// A link or a dropped file must not take the page away, because the window would then show that page with no way back.
+pub fn is_own_page(url: &Url) -> bool {
+    url.scheme() == "tauri"
+}
+
 fn make_quick(app: &AppHandle, desk: &Desk) -> Result<WebviewWindow> {
     let window = WebviewWindowBuilder::new(app, QUICK, WebviewUrl::App("index.html?quick".into()))
         .title("Crewdy Quick Chat")
         .initialization_script(&desk.connect)
+        .disable_drag_drop_handler()
+        .on_navigation(is_own_page)
         .inner_size(QUICK_SIZE.0, QUICK_SIZE.1)
         .resizable(false)
         .minimizable(false)
@@ -333,6 +340,7 @@ fn make_island(app: &AppHandle, desk: &Desk, screen: mac::Screen) -> Result<()> 
     let window = WebviewWindowBuilder::new(app, ISLAND, WebviewUrl::App("island.html".into()))
         .title("Crewdy Island")
         .initialization_script(format!("{}\nwindow.__CREWDY_ISLAND__ = Object.freeze({notch});", desk.connect))
+        .on_navigation(is_own_page)
         .inner_size(ISLAND_SIZE.0, ISLAND_SIZE.1)
         .position(place.x, place.y)
         .decorations(false)

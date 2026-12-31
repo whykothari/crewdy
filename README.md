@@ -49,20 +49,26 @@ Wake words, speech-to-text, and voice match run on your computer. Crewdy keeps a
 - **From any app.** Open a small chat with a key, ask about a part of your screen, or hold a key and speak to type. On macOS, your bots show at the notch while they work.
 - **Replies read aloud.** Each bot can have its own system voice and speed.
 - **Bring your own agent.** Each bot runs on Claude Code, Codex, or Antigravity, with your own plan. Change the agent of a bot at any time, and the chat goes on.
+- **Your choice of model.** Pick the model and the effort of each bot from the list that its agent gives.
+- **Pictures, PDFs, and files.** Add them with the plus button, drop them on the chat, or paste a picture. The files that a bot makes show below its answer.
 - **A mascot for each bot.** A bot is the first letter of its name, in one of 16 colors. You can use a photo instead.
 - **Bots that know you.** A new bot asks you three questions. After that it remembers what you tell it, shows you each fact with your own words, and forgets when you say so.
 - **Routines.** Ask for "every weekday at 8, list my meetings", and the bot does it on time while your computer is awake and Crewdy is open. Or choose Teach by doing in Routines and do the task once in the bot's browser. Crewdy writes down the steps and leaves out the passwords, codes, and card numbers that it finds. You check the steps before you save.
 - **Groups and channels.** Put several bots in one chat, and mention one with `@`. Bots can ask each other for help, and you see each request.
 - **Tasks and pages.** See what each bot works on and what needs you. Bots write pages that you can edit, and each version stays.
-- **Skills.** Save instructions once and run them with `/name`. Crewdy also reads `SKILL.md` files.
+- **Comments.** Select words on a page and press Comment. The bot answers, and the page keeps your comment with a link to the answer. In a chat, select a part of an answer to reply to that part.
+- **Skills.** Save instructions once and run them with `/name`. Crewdy also reads `SKILL.md` files. A bot can save a skill or make a new bot for you, after you see the full text and say yes.
+- **Ideas.** A bot can suggest work once a day. You see the reason and the exact prompt, and nothing starts without you. This is off until you turn it on for a bot.
 - **Briefs and trackers.** Get a morning brief of what needs you, or let a bot watch a web page and tell you when it changes.
 - **Apps.** Connect any MCP server, such as your calendar or your notes, and choose which bots use which tools. Crewdy keeps the sign-in, and a tool asks you until you mark it as safe.
 - **Your own setup.** Bots can use the skills, memory files, and MCP servers that you already have in Claude Code or Codex. This is off until you turn it on.
 - **Bots for other agents.** Ask a bot a question from Claude Code or another agent on your computer. You choose the bots it can reach.
+- **Your phone.** Write to your bots from Telegram, with a bot of your own that only you can use.
 - **Quiet hours.** Bots make no sound at night, and you set how much they may say aloud before you ask.
 - **Limits for commands.** Strict, Standard, or Open says which folders and web sites the commands of a bot can reach. Common places for keys and passwords stay closed.
 - **A browser for each bot.** A bot opens a web page, reads it, and uses it, in a browser apart from yours. You see the page live and can take the control. You type a password in a box that the bot never sees.
 - **You approve risky actions.** A bot asks before it deletes, sends, pays, reads a password file, or leaves its sandbox. Allow it once, always allow that exact command, or refuse.
+- **Stricter rules while you are away.** You can choose that bots ask for more when your screen is locked, wait up to 12 hours for your answer, and start no new scheduled work.
 - **Setup Checklist and Usage.** Crewdy tests each part of your setup and says how to fix it. One card for each provider shows what is left of your plan.
 - **Bring your bots.** Import assistants from Claude, Codex, Gemini, Grok Bot, or pasted text. You check each one before it joins the crew.
 - **Share a chat.** Save a chat as one web page with no script. Crewdy shows the private details in it first, and hides the ones that you choose.
@@ -126,7 +132,7 @@ cargo run -p crewdy
 
 ### Linux
 
-Crewdy runs on Ubuntu 24.04 or newer and on Debian 13, on x64 and arm64. There is no release yet, so build it on Ubuntu 24.04. Install the build libraries and `speech-dispatcher`, which gives the `spd-say` voice:
+Crewdy runs on Ubuntu 24.04 or newer, on Debian 13, and on Fedora 43 or newer, on x64 and arm64. There is no release yet, so build it on Ubuntu 24.04. Install the build libraries and `speech-dispatcher`, which gives the `spd-say` voice:
 
 ```bash
 sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev pkg-config build-essential speech-dispatcher
@@ -142,7 +148,7 @@ cargo run --release -p crewdy --features tauri/custom-protocol
 
 Linux has no microphone prompt. GNOME can need the AppIndicator extension to show the tray icon.
 
-To make a `.deb` and an AppImage in `target/release/bundle`:
+To make a `.deb`, an `.rpm`, and an AppImage in `target/release/bundle`:
 
 ```bash
 ./scripts/build-linux.sh
@@ -182,6 +188,12 @@ On macOS, a bot that works or needs you also shows at the notch, or at the top o
 
 To type by voice in any app, open Settings, then Desktop, and choose a key to hold. Hold it, speak, and let go. macOS asks you once to allow it. Speech-to-text runs on your computer, and Crewdy keeps neither the sound nor the text.
 
+### Give a bot a file
+
+Click the plus button in the chat box, drop files on the chat, or paste a picture. A prompt takes up to 8 files of 10 MB each: PNG, JPEG, GIF, and WebP pictures, PDFs, and text files. Codex and Antigravity get the text of a PDF and not its pages, so they cannot read a scan.
+
+The files that a bot makes or changes show below its answer, and the newest ones are in Files in its details. Click one to see it, to find it in its folder, or to save a copy. Crewdy never opens a file of a bot, because it can be a program.
+
 ### Put bots in a group
 
 Click the plus button, then New Group. A prompt with no `@name` goes to the lead bot. A channel is the same for one subject, with a purpose that each bot in it knows.
@@ -196,6 +208,14 @@ Ask a bot: "Open example.com and tell me what it says". The bot needs Google Chr
 
 When a site needs a password, the bot asks you to sign in. Check the site in the box, then type. The password goes to that site only. You can keep it in the Keychain, or in the Secret Service on Linux, and each later use still needs your click. To use the page yourself, open Computer in the details of the bot and click Take control.
 
+### Let a bot suggest work
+
+Open the details of a bot, then Suggest work, and turn it on. Once a day, the first time that you use the computer after 9:00, the bot looks at its chat and its pages and puts up to 3 ideas in Tasks. This uses your plan. In that time it can only read. Press Start to send the prompt that you see, or Not now, and the idea does not come back.
+
+### Leave the computer
+
+Choose I am away in the Crewdy menu, or lock the screen. Some Linux desktops do not tell Crewdy about a locked screen. There, use the menu. In Settings, then Approvals, choose Stricter to change what bots can do in that time: your "always allow" rules ask too, a question waits up to 12 hours in place of 30 minutes, and no bot starts new scheduled work. When you are back, one card shows what waits for you and what finished.
+
 ### Connect an app
 
 Open Settings, then Apps, and click Connect Apps. Paste the web address of an MCP server, or the command that starts one. Crewdy shows the command of a local app and waits for your yes before it starts. Then choose the bots, and for each tool whether it asks you each time or may read with no question. A tool that deletes, sends, or pays always asks.
@@ -205,6 +225,12 @@ An app source is a folder or a Git repository with apps in the open [Agent Plugi
 ### Ask a bot from another agent
 
 Open Settings, then Outside agents. Add an agent, choose what it can do and its bots, and copy the setup line that Crewdy shows. The agent then has the tools `list_bots` and `bot_status`, and with "Can give tasks" also `ask_bot`. It never speaks for you: an action that needs a yes still asks you in Crewdy. `codex exec` cannot ask you anything, so there Codex can only look at your bots.
+
+### Write to your bots from your phone
+
+Open Settings, then Phone. In Telegram, @BotFather makes a bot for you and gives you its key. Paste the key in Crewdy, then send the code that Crewdy shows to your new bot. From then on, your messages go to your bots, and the answers come back. Start a message with a name to choose the bot.
+
+Your computer must be awake, and Crewdy must be open. Only your Telegram account can write. A step that needs your yes waits in Crewdy. Telegram can read these messages, so do not send passwords.
 
 ### Bring bots from another app
 
@@ -224,8 +250,9 @@ Crewdy keeps all data on your computer, in one folder:
 | File | What it holds |
 | --- | --- |
 | `state.json` | Bots, wake words, voice print, primary bot, and sidebar flags |
-| `crewdy.db` | The chats, the tools that bots used, the memories, the routines, the groups, the tasks, the pages, the skills, the apps, the outside agents, the rules, and the activity log |
-| `bots/<id>/` | The instructions of a bot, and `files/`, the folder where it works |
+| `crewdy.db` | The chats, the tools that bots used, the memories, the routines, the groups, the tasks, the pages and your comments, the ideas, the skills, the apps, the outside agents, the rules, and the activity log |
+| `bots/<id>/` | The instructions of a bot, and `files/`, the folder where it works. `files/attached/` has the files that you gave it. They go when you delete the chat |
+| `drafts/` | The files that you add to a prompt, until it goes |
 | `bots/<id>/browser/` | The browser of a bot: its cookies, history, and the accounts it is signed in to. Reset in the Computer section deletes it |
 | `skills/<name>/SKILL.md` | Skills that you put there yourself. Crewdy finds them, and they stay off until you turn them on |
 | `app-sources/` | A copy of each app source that is a Git repository |

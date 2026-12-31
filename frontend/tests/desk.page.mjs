@@ -23,6 +23,20 @@ await test("the quick chat has one chat, and its name opens the list of bots", q
   assert.deepEqual(await invoked(page, "show_app"), [{ page: "GROK" }]);
 }));
 
+await test("a picked part of the screen goes with the next prompt", quick(async (page) => {
+  await page.click("#plus");
+  await page.click("#pick-screen");
+  await page.waitForSelector(".attached-picture img");
+  await page.click(".chip-remove");
+  assert.ok(await page.isHidden("#attachments"));
+  await change(page, () => { mockState().picture = true; });
+  await page.waitForSelector(".attached-picture img");
+  await shot(page, "quick-picture");
+  await ask(page, "What is this?");
+  await page.waitForSelector(".message.you img");
+  assert.equal((await invoked(page, "send_prompt")).at(-1).files.length, 1);
+}));
+
 await test("Escape closes what is open first, then the quick chat", quick(async (page) => {
   await page.keyboard.press(`${mod}+KeyK`);
   await page.waitForSelector("#palette[open]");

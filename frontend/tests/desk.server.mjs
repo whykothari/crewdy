@@ -19,6 +19,22 @@ await test("the quick chat talks to the bot that the person picks there", async 
   await shot(page, "quick");
 });
 
+await test("a part of the screen goes to the bot as a picture", async ({ page, server }) => {
+  const [nova] = await openCrew(page, server, "Nova");
+  await page.setViewportSize({ width: 400, height: 580 });
+  await page.goto("about:blank");
+  await page.goto(address(server, "/?quick"));
+  await page.click("#plus");
+  await page.click("#pick-screen");
+  await page.waitForSelector(".attached-picture img");
+  await typed(page, "what is this");
+  const [turn] = await until(() => turns(server, nova), ended);
+  assert.match(turn.answer, /I see image\/png\./);
+  assert.deepEqual(turn.attached.map((file) => file.path), ["attached/Screen.png"]);
+  await page.waitForSelector(".message.latest .reply");
+  await shot(page, "quick-picture");
+});
+
 await test("the island shows a waiting action, and its Refuse stops the action", async ({ page, server }) => {
   const [nova] = await openCrew(page, server, "Nova");
   await page.setViewportSize({ width: 460, height: 440 });
