@@ -3,12 +3,17 @@ import assert from "node:assert/strict";
 import { test, shot, call, openCrew, until, say, typed, turns, ended } from "./server-kit.mjs";
 
 const address = (server, page) => { const url = new URL(page, server.page); url.hash = `token=${server.token}`; return url.href; };
-
-await test("the quick chat talks to the bot that the person picks there", async ({ page, server }) => {
-  const [, rex] = await openCrew(page, server, "Nova", "Rex");
+const openQuick = async (page, server) => {
   await page.setViewportSize({ width: 400, height: 580 });
   await page.goto("about:blank");
   await page.goto(address(server, "/?quick"));
+  // Before the view comes, a click does nothing.
+  await page.waitForSelector("#title .avatar");
+};
+
+await test("the quick chat talks to the bot that the person picks there", async ({ page, server }) => {
+  const [, rex] = await openCrew(page, server, "Nova", "Rex");
+  await openQuick(page, server);
   await page.click("#title");
   await page.click("#palette-list >> text=Rex");
   await page.waitForFunction(() => document.getElementById("title").textContent === "Rex");
@@ -21,9 +26,7 @@ await test("the quick chat talks to the bot that the person picks there", async 
 
 await test("a part of the screen goes to the bot as a picture", async ({ page, server }) => {
   const [nova] = await openCrew(page, server, "Nova");
-  await page.setViewportSize({ width: 400, height: 580 });
-  await page.goto("about:blank");
-  await page.goto(address(server, "/?quick"));
+  await openQuick(page, server);
   await page.click("#plus");
   await page.click("#pick-screen");
   await page.waitForSelector(".attached-picture img");
