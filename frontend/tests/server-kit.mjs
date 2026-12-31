@@ -188,7 +188,7 @@ export async function act(server, bot, name, input, decision) {
 export async function openCrew(page, server, ...names) {
   await open(page, server);
   const ids = await crew(server, ...names);
-  await page.waitForFunction((count) => document.querySelectorAll("nav .row, nav .tile").length === count, names.length);
+  await page.waitForFunction((count) => document.querySelectorAll("nav [data-bot]").length === count, names.length);
   return ids;
 }
 
