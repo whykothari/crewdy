@@ -1,6 +1,6 @@
 // Reminders, quiet runs, a message that the person changes before it goes out, and side chats, against the real core.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { SEND, serveNotes } from "./notes-app.mjs";
 import { act, allow, call, crew, ended, openCrew, say, shot, test, tool, turns, typed, until } from "./server-kit.mjs";
@@ -223,6 +223,8 @@ await test("the lead bot of a group answers on the side, and a wrong side chat d
   const id = await call(server, "ask_side", { chat: group, text: "Who leads?" });
   const [turn] = await until(() => turns(server, id), ended);
   assert.deepEqual([turn.bot, turn.origin], [rex, "side"]);
+  await call(server, "show_app", { page: id });
+  assert.equal(JSON.parse(readFileSync(path.join(server.data, "state.json"))).page, group, "the island opens the main chat");
   await assert.rejects(call(server, "ask_side", { chat: nova, side: id, text: "x" }), /another chat/);
   await assert.rejects(call(server, "delete_side_chat", { id: nova }), /no side chat/);
   await assert.rejects(call(server, "ask_side", { chat: nova, text: " " }), /Type a prompt first/);

@@ -1137,7 +1137,9 @@ impl Crewdy {
         self.change_bot(bot, |bot| (bot.model, bot.effort) = (model.into(), effort.into()))
     }
 
+    /// A side chat opens beside its main chat, so its main chat is the page.
     fn open_page(&self, bot: String) -> Result<()> {
+        let bot = side::main_of(&bot).map_or(bot.clone(), Into::into);
         let _files = self.files.lock().unwrap();
         let path = state_path();
         let mut state = State::load(&path)?;
