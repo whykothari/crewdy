@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { test, shot, invoked, openPane, title, ask, mod } from "./page-kit.mjs";
 
 const quick = (body) => Object.assign(body, { size: { width: 400, height: 580 }, address: "index.html?quick", ready: "#title .avatar" });
-const island = (body) => Object.assign(body, { size: { width: 460, height: 440 }, address: "island.html", ready: "#island" });
-const approval = { id: "a1", chat: "GROK", bot: "GROK", exchange: 1, tool: "Shell", title: "Run a command", detail: "cargo test --workspace", sensitive: null, rule: null, warnings: [], created: 1, expires: 4e9 };
+const island = (body) => Object.assign(body, { size: { width: 460, height: 480 }, address: "island.html", ready: "#island" });
+const approval = { id: "a1", chat: "GROK", bot: "GROK", exchange: 1, tool: "Shell", title: "Run a command", detail: "cargo test --workspace", sensitive: null, rule: null, warnings: [], glance: true, created: 1, expires: 4e9 };
 const change = (page, body, ...args) => page.evaluate(body, ...args).then(() => page.evaluate(() => mockEmit("changed")));
 const lastShape = async (page) => (await invoked(page, "island_shape")).at(-1);
 
@@ -115,27 +115,38 @@ await test("the open island lists the bots, and a clear action gets its answer t
   assert.equal(await page.$eval("#list", (node) => node.scrollWidth <= node.clientWidth), true);
   await page.click("text=Allow once");
   await page.waitForSelector(".ask", { state: "detached" });
-  assert.deepEqual(await invoked(page, "decide_approval"), [{ id: "a1", decision: "once" }]);
+  assert.deepEqual(await invoked(page, "decide_approval"), [{ id: "a1", decision: "once", glance: true }]);
   await page.click(".row >> text=Nova");
   assert.deepEqual(await invoked(page, "show_app"), [{ page: "NOVA" }]);
-  await page.mouse.move(5, 430);
+  await page.mouse.move(5, 470);
   await page.waitForSelector("#list", { state: "hidden" });
 }));
 
-for (const [name, more] of Object.entries({
-  "a message": { sensitive: "message", title: "Send an email" },
-  "a long command": { detail: "x".repeat(200) },
-  "a text with private details": { warnings: ["Card number that ends in 1111"] } })) {
-  await test(`the island gives no answer to ${name}`, island(async (page) => {
-    await change(page, (ask) => { mockState().approvals = [ask]; }, { ...approval, ...more });
-    await page.waitForSelector("#right .count", { state: "attached" });
-    await page.hover("#island");
-    await page.waitForSelector(".push.main:not(:disabled) >> text=Open in Crewdy");
-    assert.equal(await page.isVisible("text=Allow once"), false);
-    await page.click("text=Open in Crewdy");
-    assert.deepEqual(await invoked(page, "show_app"), [{ page: "GROK" }]);
-  }));
-}
+await test("the longest action shows in full, with bots below it", island(async (page) => {
+  await change(page, (ask) => {
+    mockState().approvals = [ask];
+    mockState().bots.push(...["A", "B", "C", "D"].map((id) => ({ ...mockState().bots[0], id, name: `Bot ${id}`, primary: false })));
+  }, { ...approval, detail: `cd project\nmake\n${"x".repeat(144)}` });
+  await page.waitForSelector("#right .count", { state: "attached" });
+  await page.hover("#island");
+  await page.waitForSelector(".push.main:not(:disabled)");
+  await page.waitForTimeout(300);
+  await shot(page, "island-longest");
+  assert.equal(await page.$eval(".ask pre", (node) => node.scrollHeight <= node.clientHeight), true);
+  const [text, buttons] = await Promise.all([".ask pre", ".ask .buttons"].map((part) => page.locator(part).boundingBox()));
+  assert.ok(text.y + text.height <= buttons.y);
+  assert.ok((await lastShape(page)).height <= 480);
+}));
+
+await test("the island gives no answer to an action that needs a closer look", island(async (page) => {
+  await change(page, (ask) => { mockState().approvals = [ask]; }, { ...approval, sensitive: "message", title: "Send an email", glance: false });
+  await page.waitForSelector("#right .count", { state: "attached" });
+  await page.hover("#island");
+  await page.waitForSelector(".push.main:not(:disabled) >> text=Open in Crewdy");
+  assert.equal(await page.isVisible("text=Allow once"), false);
+  await page.click("text=Open in Crewdy");
+  assert.deepEqual(await invoked(page, "show_app"), [{ page: "GROK" }]);
+}));
 
 await test("on a screen with no notch, the island shows only when a bot has something", island(async (page) => {
   await page.waitForFunction(() => calls.some(([name]) => name === "island_shape"));

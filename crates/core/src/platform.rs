@@ -360,7 +360,7 @@ fn picked(ok: bool, path: &str, error: &str) -> crate::Result<Option<String>> {
 const SCREEN_PROGRAMS: [(&str, &[&str]); 5] = [
     ("gnome-screenshot", &["--area", "--file"]),
     ("spectacle", &["--region", "--background", "--nonotify", "--output"]),
-    ("flameshot", &["gui", "--raw", "--path"]),
+    ("flameshot", &["gui", "--path"]),
     ("grim", &[]),
     ("scrot", &["--select", "--overwrite"]),
 ];

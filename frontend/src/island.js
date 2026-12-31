@@ -2,11 +2,10 @@
 const { invoke, listen } = window.crewdyBridge ?? { invoke: window.__TAURI__.core.invoke, listen: window.__TAURI__.event.listen };
 
 const OPEN_WIDTH = 400;
+// An action has the place of two bots.
 const ROWS = 5;
 // A screen with no notch has this height for the island.
 const PLAIN_HEIGHT = 28;
-// An action with a longer text is not clear in this small space, so the person reads it in Crewdy.
-const DETAIL_LIMIT = 160;
 // The buttons can come under the mouse in the moment of a click, so they wait this long.
 const CALM_MS = 700;
 const REFRESH_MS = 10_000;
@@ -75,13 +74,10 @@ function row(bot, line, end, page = bot.id) {
 
 async function decide(ask, decision) {
   problem = { id: "", text: "" };
-  try { await invoke("decide_approval", { id: ask.id, decision }); } catch (error) { problem = { id: ask.id, text: String(error) }; }
+  try { await invoke("decide_approval", { id: ask.id, decision, glance: true }); } catch (error) { problem = { id: ask.id, text: String(error) }; }
   await refresh();
   draw();
 }
-
-// An action that the person can judge here: all of it shows, and it deletes, sends, and pays nothing.
-const isClear = (ask) => !ask.sensitive && !ask.warnings.length && ask.detail.length <= DETAIL_LIMIT && ask.detail.split("\n").length <= 3;
 
 function askCard(ask) {
   const bot = view.bots.find((item) => item.id === ask.bot);
@@ -98,7 +94,7 @@ function askCard(ask) {
   };
   const open = button("Open in Crewdy", () => openChat(ask.chat), "main");
   return element("div", { className: "ask", role: "group", ariaLabel: `${bot.name} asks: ${ask.title}` }, row(bot, ask.title, "", ask.chat),
-    ...(isClear(ask)
+    ...(ask.glance
       ? [element("pre", {}, ask.detail), element("div", { className: "buttons" }, button("Refuse", () => decide(ask, "refuse")), button("Allow once", () => decide(ask, "once"), "main"))]
       : [element("div", { className: "buttons" }, open)]),
     problem.id === ask.id ? element("p", { className: "problem", role: "alert" }, problem.text) : "");
@@ -108,7 +104,7 @@ function drawList(bots) {
   // The oldest action first. The others wait in the row of their bot.
   const ask = [...view.approvals].sort((a, b) => a.created - b.created)[0];
   const others = bots.filter(({ bot }) => bot.id !== ask?.bot || bot.needs > 1);
-  const shown = others.slice(0, ROWS - (ask ? 1 : 0));
+  const shown = others.slice(0, ROWS - (ask ? 2 : 0));
   list.replaceChildren(ask ? askCard(ask) : "", ...shown.map(({ bot }) => row(bot, lineOf(bot), mark(bot))),
     others.length > shown.length ? element("p", { className: "more" }, `and ${others.length - shown.length} more`) : "",
     bots.length ? "" : element("p", { className: "more" }, "No bots in your crew yet"));

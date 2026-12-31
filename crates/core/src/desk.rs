@@ -10,13 +10,14 @@ use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use crewdy_protocol::Picture;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
 
 /// The key that a person can hold to speak a text.
 pub const HOLD_KEYS: [&str; 2] = ["fn", "right_option"];
 /// The keys that open the quick chat.
 pub const QUICK_KEYS: [&str; 3] = ["ctrl+option+space", "option+space", "cmd+shift+space"];
-/// A text longer than this is cut, so a key that hangs does not fill the memory.
-const HOLD_SECONDS: usize = 180;
+/// A key that is down for longer than this hangs, so its text does not count. The sound does not fill the memory either.
+pub const HOLD_SECONDS: usize = 180;
 /// Sounds that people make while they think.
 const FILLERS: [&str; 6] = ["um", "uh", "uhm", "erm", "hmm", "mm"];
 /// Marks that people say. "Period" is also a word, so it counts only at the end.
@@ -45,6 +46,10 @@ impl Held {
         let audio = self.0.get_or_insert_default();
         let room = (rate as usize * HOLD_SECONDS).saturating_sub(audio.len());
         audio.extend(samples.iter().take(room));
+    }
+
+    pub fn has_sound(&self) -> bool {
+        self.0.is_some()
     }
 
     pub fn take(&mut self) -> Option<Vec<f32>> {
@@ -100,6 +105,9 @@ impl Crewdy {
             self.host.play(Sound::Refused);
             return self.show(STATUS, "Get the speech models in the Setup Checklist".into());
         }
+        if self.host.in_password_box() {
+            return self.no_password();
+        }
         platform::hush();
         self.hold.cancelled.store(false, Ordering::Relaxed);
         self.hold.on.store(true, Ordering::Relaxed);
@@ -116,8 +124,23 @@ impl Crewdy {
         self.show_idle();
     }
 
+    /// The sound from just before the person let go is still on its way, and the last word is in it.
+    pub(crate) fn end_held(&self, held: &mut Held, engine: &Engine, rate: i32, mic: &Receiver<Vec<f32>>) {
+        if held.has_sound() {
+            mic.try_iter().for_each(|samples| held.add(&samples, rate));
+        }
+        if let Some(audio) = held.take() {
+            self.type_held(engine, rate, &audio);
+        }
+    }
+
+    fn no_password(&self) {
+        self.host.play(Sound::Refused);
+        self.host.notify("Crewdy types in no password box", "Click another box, then hold the key again.");
+    }
+
     /// Types what the person said while they held the key. Crewdy keeps neither the sound nor the text.
-    pub(crate) fn type_held(&self, engine: &Engine, rate: i32, audio: &[f32]) {
+    fn type_held(&self, engine: &Engine, rate: i32, audio: &[f32]) {
         if self.hold.cancelled.load(Ordering::Relaxed) {
             return;
         }
@@ -125,6 +148,10 @@ impl Crewdy {
         let text = clean(&engine.hear(rate, audio), &names);
         if text.is_empty() {
             return self.host.play(Sound::Refused);
+        }
+        // The words can be a password, so they do not go in the clipboard either.
+        if self.host.in_password_box() {
+            return self.no_password();
         }
         if let Err(error) = self.host.type_text(&text) {
             self.host.play(Sound::Refused);
@@ -146,6 +173,11 @@ impl Crewdy {
         *self.picture.lock().unwrap() = picture;
         self.changed();
         Ok(kept)
+    }
+
+    /// The quick chat closed, so nobody wants the picture any more.
+    pub fn drop_picture(&self) {
+        *self.picture.lock().unwrap() = None;
     }
 }
 

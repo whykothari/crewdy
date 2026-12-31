@@ -6,7 +6,7 @@ use crate::mac;
 use crate::{TRAY, WINDOW};
 use crewdy_core::api::Crewdy;
 #[cfg(target_os = "macos")]
-use crewdy_core::platform;
+use crewdy_core::{desk::HOLD_SECONDS, platform};
 use crewdy_core::{Result, settings};
 use crewdy_protocol::Settings;
 #[cfg(target_os = "macos")]
@@ -105,6 +105,7 @@ pub fn close_quick(app: &AppHandle) {
     let _ = window.hide();
     if let Some(desk) = app.try_state::<Desk>() {
         *desk.hidden.lock().unwrap() = Some(Instant::now());
+        desk.crewdy.drop_picture();
     }
 }
 
@@ -252,7 +253,7 @@ impl Desk {
     }
 
     pub fn set_shape(&self, width: f64, height: f64) {
-        *self.mac.shape.lock().unwrap() = (width, height);
+        *self.mac.shape.lock().unwrap() = (width.clamp(0.0, ISLAND_SIZE.0), height.clamp(0.0, ISLAND_SIZE.1));
     }
 }
 
@@ -261,11 +262,14 @@ impl Desk {
 const KEY_TICK: Duration = Duration::from_millis(30);
 #[cfg(target_os = "macos")]
 const MOUSE_TICK: Duration = Duration::from_millis(90);
+/// With no key to hold and no island to show, there is little to look at.
+#[cfg(target_os = "macos")]
+const IDLE_TICK: Duration = Duration::from_millis(400);
 #[cfg(target_os = "macos")]
 const SCREEN_TICK: Duration = Duration::from_secs(2);
 /// The window of the island. Only the part that the page draws takes the mouse.
 #[cfg(target_os = "macos")]
-const ISLAND_SIZE: (f64, f64) = (460.0, 440.0);
+const ISLAND_SIZE: (f64, f64) = (460.0, 480.0);
 /// The mouse can go this far out before the island closes, in points.
 #[cfg(target_os = "macos")]
 const EDGE: f64 = 10.0;
@@ -285,7 +289,7 @@ pub fn watch(app: &AppHandle) {
         loop {
             let key = *desk.mac.hold.lock().unwrap();
             let step = match key {
-                Some(key) => hold.step(mac::is_down(key), mac::presses(), Instant::now()),
+                Some(key) => hold.step(mac::is_down(key), mac::other_modifier(key), mac::presses(), Instant::now()),
                 None => hold.stop(),
             };
             match step {
@@ -299,7 +303,8 @@ pub fn watch(app: &AppHandle) {
                 place_island(&app);
             }
             island.follow(&app, &desk);
-            thread::sleep(if key.is_some() { KEY_TICK } else { MOUSE_TICK });
+            let shows = desk.mac.shape.lock().unwrap().1 > 0.0;
+            thread::sleep(if key.is_some() { KEY_TICK } else if shows { MOUSE_TICK } else { IDLE_TICK });
         }
     });
 }
@@ -412,7 +417,7 @@ enum Step {
 struct HoldKey {
     /// When the key went down, and how many keys were pressed then.
     down: Option<(Instant, u32)>,
-    /// Another key went down with it.
+    /// Another key or a mouse button went down with it, or the key hangs.
     broken: bool,
     speaks: bool,
 }
@@ -420,8 +425,9 @@ struct HoldKey {
 #[cfg(target_os = "macos")]
 impl HoldKey {
     const HOLD: Duration = Duration::from_millis(250);
+    const LIMIT: Duration = Duration::from_secs(HOLD_SECONDS as u64);
 
-    fn step(&mut self, is_down: bool, presses: u32, now: Instant) -> Option<Step> {
+    fn step(&mut self, is_down: bool, other: bool, presses: u32, now: Instant) -> Option<Step> {
         if !is_down {
             let ended = self.speaks.then_some(Step::End);
             *self = Self::default();
@@ -431,7 +437,7 @@ impl HoldKey {
         if self.broken {
             return None;
         }
-        if presses != before {
+        if other || presses != before || now - since >= Self::LIMIT {
             self.broken = true;
             return std::mem::take(&mut self.speaks).then_some(Step::Cancel);
         }
@@ -457,16 +463,20 @@ mod tests {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
         let mut key = HoldKey::default();
-        assert_eq!([key.step(true, 5, at(0)), key.step(true, 5, at(100)), key.step(false, 5, at(120))], [None; 3], "a short press");
-        let held = [key.step(true, 5, at(200)), key.step(true, 5, at(460)), key.step(true, 5, at(900)), key.step(false, 5, at(950))];
+        assert_eq!([key.step(true, false, 5, at(0)), key.step(true, false, 5, at(100)), key.step(false, false, 5, at(120))], [None; 3], "a short press");
+        let held = [key.step(true, false, 5, at(200)), key.step(true, false, 5, at(460)), key.step(true, false, 5, at(900)), key.step(false, false, 5, at(950))];
         assert_eq!(held, [None, Some(Step::Start), None, Some(Step::End)]);
-        let shortcut = [key.step(true, 5, at(1_000)), key.step(true, 6, at(1_050)), key.step(true, 6, at(1_900)), key.step(false, 6, at(2_000))];
+        let shortcut = [key.step(true, false, 5, at(1_000)), key.step(true, false, 6, at(1_050)), key.step(true, false, 6, at(1_900)), key.step(false, false, 6, at(2_000))];
         assert_eq!(shortcut, [None; 4], "another key first");
-        let late = [key.step(true, 6, at(3_000)), key.step(true, 6, at(3_300)), key.step(true, 7, at(3_400)), key.step(true, 7, at(4_000)), key.step(false, 7, at(4_100))];
+        let late = [key.step(true, false, 6, at(3_000)), key.step(true, false, 6, at(3_300)), key.step(true, false, 7, at(3_400)), key.step(true, false, 7, at(4_000)), key.step(false, false, 7, at(4_100))];
         assert_eq!(late, [None, Some(Step::Start), Some(Step::Cancel), None, None], "another key later");
-        key.step(true, 7, at(5_000));
-        key.step(true, 7, at(5_300));
+        key.step(true, false, 7, at(5_000));
+        key.step(true, false, 7, at(5_300));
         assert_eq!((key.stop(), key.stop()), (Some(Step::Cancel), None));
+        key.step(true, false, 7, at(6_000));
+        assert_eq!([key.step(true, false, 7, at(6_300)), key.step(true, false, 7, at(6_000 + 1_000 * HOLD_SECONDS as u64)), key.step(true, false, 7, at(200_000))], [Some(Step::Start), Some(Step::Cancel), None], "a key that hangs");
+        let mut key = HoldKey::default();
+        assert_eq!([key.step(true, true, 7, at(0)), key.step(true, false, 7, at(300))], [None; 2], "with Command or Shift");
     }
 
     #[test]

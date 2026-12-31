@@ -182,7 +182,7 @@ After a bot speaks, a soft tone says that it listens. Answer it with no name. Sa
 
 ### Use Crewdy from any app
 
-On macOS, click the menu bar icon or press ⌃⌥Space for a small chat. Press ⌃⌥⇧Space to pick a part of the screen first, and ask about it. On Linux, add a keyboard shortcut for the command `crewdy quick`.
+On macOS, click the menu bar icon or press ⌃⌥Space for a small chat. A right click on the icon opens the menu. Press ⌃⌥⇧Space to pick a part of the screen first, and ask about it. On Linux, add a keyboard shortcut for the command `crewdy quick`.
 
 On macOS, a bot that works or needs you also shows at the notch, or at the top of a screen with no notch. Move the mouse there to see all bots.
 

@@ -81,6 +81,7 @@ const openInCrewdy = () => invoke("show_app", { page: view.page || null }).catch
 function startQuick() {
   document.body.classList.add("quick");
   const title = document.getElementById("title");
+  title.parentElement.setAttribute("data-tauri-drag-region", "");
   title.title = "Choose a bot or a chat";
   title.setAttribute("aria-haspopup", "dialog");
   document.getElementById("open-in-crewdy").hidden = false;

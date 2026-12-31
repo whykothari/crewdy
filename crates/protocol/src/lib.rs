@@ -328,6 +328,8 @@ pub struct Approval {
     pub rule: Option<String>,
     /// What the check of an outgoing message found, such as "Card number that ends in 1111".
     pub warnings: Vec<String>,
+    /// All of it fits in the small island, and it deletes, sends, and pays nothing. So the person can say yes to it there.
+    pub glance: bool,
     pub created: u64,
     pub expires: u64,
 }

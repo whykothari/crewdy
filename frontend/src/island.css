@@ -51,7 +51,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .ask { margin: 0 0 4px; padding: 10px; border-radius: 14px; background: var(--row); }
 .ask .row { padding: 0; }
 .ask .row:hover { background: none; }
-.ask pre { max-height: 4.6em; margin: 8px 0 0; padding: 7px 9px; border-radius: 8px; background: #000; color: var(--text); font: 12px/1.45 ui-monospace, "SF Mono", monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
+.ask pre { margin: 8px 0 0; padding: 7px 9px; border-radius: 8px; background: #000; color: var(--text); font: 12px/1.45 ui-monospace, "SF Mono", monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
 .ask .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 .push { padding: 5px 13px; border: 0; border-radius: 999px; background: #3a3a3a; color: var(--text); font: 600 12px/1.5 inherit; font-family: inherit; }
 .push:hover:not(:disabled) { background: #4a4a4a; }
