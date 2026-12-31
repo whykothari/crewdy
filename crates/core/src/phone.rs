@@ -7,7 +7,7 @@ use crate::db::Db;
 use crate::harness::Stop;
 use crate::redact::redact;
 use crate::secrets::{self, Secrets};
-use crate::state::{Bot, State};
+use crate::state::{Bot, State, now};
 use crate::web::{self, Request};
 use crate::{Result, audit, history, state_path};
 use crewdy_protocol::Phone;
@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 /// `Exchange::origin` of a turn that came from the phone. The words are the person's own, but Crewdy learns nothing from them,
 /// because a stolen phone can write too.
 pub const ORIGIN: &str = "phone";
-/// The name of the key in the Keychain.
-const SECRET: &str = "telegram";
+/// The name of the key in the Keychain. The ID of an app has no colon, so no app gets it.
+const SECRET: &str = "crewdy:phone";
 const KEY: &str = "key";
 /// Telegram answers as soon as a message comes, and after this time with none.
 const POLL_SECONDS: u64 = 25;
@@ -39,11 +39,27 @@ const PART: usize = 4_000;
 /// A longer answer is easier to read in Crewdy.
 const PARTS: usize = 5;
 const SEND_TRIES: u32 = 3;
+/// The longest that Telegram can make Crewdy wait after too many messages.
+const LONGEST_PAUSE: u64 = 60;
+/// Telegram keeps a message for a day. After this time the person may not want its work any more.
+const OLD: u64 = 60 * 60;
+/// How far the clock of this computer can be from the one of Telegram.
+const CLOCKS: u64 = 60;
+const GONE: &str = "The phone cannot write to the bots any more";
 
 struct Pairing {
     code: String,
     made: Instant,
+    /// The time of day of `made`, for the messages that are older than the code.
+    time: u64,
     wrong: u32,
+}
+
+/// Why messages do not come, and why they do not go.
+#[derive(Default)]
+struct Problems {
+    read: String,
+    write: String,
 }
 
 enum Outgoing {
@@ -57,9 +73,11 @@ enum Outgoing {
 pub struct PhoneLine {
     key: Mutex<Option<String>>,
     pairing: Mutex<Option<Pairing>>,
-    problem: Mutex<String>,
+    problems: Mutex<Problems>,
     /// Ends the open question to Telegram.
     stop: Mutex<Arc<Stop>>,
+    /// Held while Crewdy takes one message or changes the link, so a message of an old link never reaches the new one.
+    change: Mutex<()>,
     /// What goes to the phone, in order. One thread sends it, so no turn waits for Telegram.
     outbox: Mutex<VecDeque<Outgoing>>,
     more: Condvar,
@@ -91,6 +109,13 @@ fn set(db: &Db, column: &str, value: impl rusqlite::ToSql) -> Result<()> {
     Ok(())
 }
 
+/// The turns from the phone that did not end yet, with their bots.
+pub fn open_turns(db: &Db) -> Result<Vec<(i64, String)>> {
+    let conn = db.conn();
+    let mut query = conn.prepare(&format!("SELECT id, bot FROM turns WHERE origin = ? AND status IN {}", history::OPEN))?;
+    Ok(query.query_map([ORIGIN], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+}
+
 /// A key looks like `123456:ABC…`. It goes into an address, so nothing else may be in it.
 fn is_key(key: &str) -> bool {
     let plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-';
@@ -110,6 +135,7 @@ struct Message {
     person: i64,
     name: String,
     id: i64,
+    time: u64,
     /// None for a picture, a voice message, or a text that someone else wrote.
     text: Option<String>,
 }
@@ -123,6 +149,7 @@ fn read(message: &Value) -> Option<Message> {
         person,
         name: message["from"]["first_name"].as_str().unwrap_or("You").chars().take(40).collect(),
         id: message["message_id"].as_i64().unwrap_or_default(),
+        time: message["date"].as_u64().unwrap_or_default(),
         text: text.map(String::from),
     })
 }
@@ -172,8 +199,12 @@ impl Crewdy {
         let url = format!("{}/bot{key}/{method}", self.host.telegram());
         let headers = vec![("Content-Type".into(), "application/json".into())];
         let request = Request { url: &url, headers, body: Some(input.to_string()), seconds, stop, ..Request::default() };
-        let answer = web::send(&request, &mut |_| false).map_err(|error| error.to_string().replace(key, "…"))?;
+        // The error of curl means nothing to the person, and it can hold the key.
+        let answer = web::send(&request, &mut |_| false).map_err(|_| "Crewdy cannot reach Telegram. Check your internet.")?;
         let mut value: Value = serde_json::from_str(&answer.body).unwrap_or_default();
+        if answer.status == 429 {
+            thread::sleep(Duration::from_secs(value["parameters"]["retry_after"].as_u64().unwrap_or_default().min(LONGEST_PAUSE)));
+        }
         if value["ok"] == true { Ok(value["result"].take()) } else { Err(why(answer.status, &value).into()) }
     }
 
@@ -188,7 +219,24 @@ impl Crewdy {
     pub(crate) fn phone_view(&self) -> Result<Phone> {
         let Some(link) = link(&self.db)? else { return Ok(Phone::default()) };
         let code = self.phone.pairing.lock().unwrap().as_ref().filter(|pairing| pairing.made.elapsed() < CODE_TIME).map(|pairing| pairing.code.clone());
-        Ok(Phone { name: link.name, person: link.person_name, code: code.unwrap_or_default(), problem: self.phone.problem.lock().unwrap().clone(), notices: link.notices })
+        let problem = {
+            let problems = self.phone.problems.lock().unwrap();
+            if problems.read.is_empty() { problems.write.clone() } else { problems.read.clone() }
+        };
+        Ok(Phone { name: link.name, person: link.person_name, code: code.unwrap_or_default(), problem, notices: link.notices })
+    }
+
+    /// Writes a change of the link in the activity log.
+    fn log_phone(&self, what: &str, who: &str) -> Result<()> {
+        audit::write(&self.db, &audit::Event { bot: "", tool: "Telegram", kind: "result", input: what, result: "done", who })
+    }
+
+    /// Ends the open question, and each turn that came from the phone and did not end yet.
+    fn cut_phone(&self) -> Result<()> {
+        self.phone.stop.lock().unwrap().stop();
+        let turns = open_turns(&self.db)?;
+        self.drop_jobs(|job| turns.iter().any(|(turn, _)| *turn == job.turn), GONE);
+        Ok(())
     }
 
     /// Takes the key of a Telegram bot, when Telegram knows it, and makes the first code.
@@ -199,18 +247,27 @@ impl Crewdy {
         }
         let me = self.telegram(key, "getMe", &json!({}), CALL_SECONDS, None)?;
         let name = me["username"].as_str().ok_or("Telegram gave no name for this bot")?;
-        self.remove_phone()?;
+        let _change = self.phone.change.lock().unwrap();
+        self.unlink()?;
         secrets::save(SECRET, &Secrets { values: [(KEY.to_string(), key.to_string())].into(), ..Secrets::default() })?;
         *self.phone.key.lock().unwrap() = Some(key.into());
         self.db.conn().execute("INSERT INTO phone (id, name) VALUES (1, ?)", [name])?;
-        self.new_phone_code()
+        self.log_phone("Connect a Telegram bot", "you")?;
+        self.make_code()
     }
 
     /// A new code, which one account can use once. The account from before ends.
     pub(crate) fn new_phone_code(&self) -> Result<()> {
+        let _change = self.phone.change.lock().unwrap();
+        self.log_phone("Make a new code for a phone", "you")?;
+        self.make_code()
+    }
+
+    fn make_code(&self) -> Result<()> {
         self.db.conn().execute("UPDATE phone SET person = 0, person_name = ''", [])?;
-        *self.phone.pairing.lock().unwrap() = Some(Pairing { code: new_code()?, made: Instant::now(), wrong: 0 });
-        self.phone.problem.lock().unwrap().clear();
+        *self.phone.pairing.lock().unwrap() = Some(Pairing { code: new_code()?, made: Instant::now(), time: now(), wrong: 0 });
+        self.cut_phone()?;
+        self.phone.problems.lock().unwrap().read.clear();
         self.changed();
         Ok(())
     }
@@ -223,11 +280,17 @@ impl Crewdy {
 
     /// Ends the access of the phone at once.
     pub(crate) fn remove_phone(&self) -> Result<()> {
+        let _change = self.phone.change.lock().unwrap();
+        self.unlink()?;
+        self.log_phone("Remove the phone", "you")
+    }
+
+    fn unlink(&self) -> Result<()> {
         self.db.conn().execute("DELETE FROM phone", [])?;
-        self.phone.stop.lock().unwrap().stop();
+        self.cut_phone()?;
         *self.phone.pairing.lock().unwrap() = None;
         *self.phone.key.lock().unwrap() = None;
-        self.phone.problem.lock().unwrap().clear();
+        *self.phone.problems.lock().unwrap() = Problems::default();
         secrets::remove(SECRET)?;
         self.changed();
         Ok(())
@@ -235,7 +298,7 @@ impl Crewdy {
 
     /// Asks Telegram for new messages, for as long as Crewdy runs.
     pub(crate) fn keep_phone(&'static self) {
-        let (mut wait, mut last) = (FIRST_WAIT, String::new());
+        let mut wait = FIRST_WAIT;
         loop {
             let problem = match self.read_phone() {
                 Ok(true) => {
@@ -250,15 +313,10 @@ impl Crewdy {
             };
             // The person changed the link while Crewdy asked, so the answer means nothing.
             if self.phone.stop.lock().unwrap().is_stopped() {
-                last.clear();
                 continue;
             }
-            // A good answer clears only the problem of this loop.
             let failed = !problem.is_empty();
-            if problem != last {
-                self.set_phone_problem(&problem);
-                last = problem;
-            }
+            self.set_problem(|problems| &mut problems.read, problem);
             if failed {
                 thread::sleep(wait);
                 wait = (wait * 2).min(LONGEST_WAIT);
@@ -268,17 +326,20 @@ impl Crewdy {
 
     /// Reads the new messages once. False when no phone can write.
     fn read_phone(&'static self) -> Result<bool> {
-        let Some(link) = link(&self.db)? else { return Ok(false) };
-        let pairs = self.phone.pairing.lock().unwrap().as_ref().is_some_and(|pairing| pairing.made.elapsed() < CODE_TIME);
-        if link.person == 0 && !pairs {
-            return Ok(false);
-        }
-        let key = self.phone_key()?;
-        let stop = Arc::new(Stop::default());
-        *self.phone.stop.lock().unwrap() = stop.clone();
+        let (link, key, stop) = {
+            let _change = self.phone.change.lock().unwrap();
+            let Some(link) = link(&self.db)? else { return Ok(false) };
+            if link.person == 0 && !self.has_code() {
+                return Ok(false);
+            }
+            let stop = Arc::new(Stop::default());
+            *self.phone.stop.lock().unwrap() = stop.clone();
+            (link, self.phone_key()?, stop)
+        };
         let ask = json!({"offset": link.seen + 1, "timeout": POLL_SECONDS, "allowed_updates": ["message"]});
         let found = self.telegram(&key, "getUpdates", &ask, POLL_SECONDS + CALL_SECONDS, Some(&stop))?;
         for update in found.as_array().into_iter().flatten() {
+            let _change = self.phone.change.lock().unwrap();
             if stop.is_stopped() {
                 break;
             }
@@ -289,6 +350,18 @@ impl Crewdy {
             }
         }
         Ok(true)
+    }
+
+    /// Whether a code waits for the phone. The window shows an old code no more.
+    fn has_code(&self) -> bool {
+        let mut pairing = self.phone.pairing.lock().unwrap();
+        let old = pairing.take_if(|pairing| pairing.made.elapsed() >= CODE_TIME).is_some();
+        let has = pairing.is_some();
+        drop(pairing);
+        if old {
+            self.changed();
+        }
+        has
     }
 
     fn take_message(&'static self, message: Message) -> Result<()> {
@@ -304,6 +377,11 @@ impl Crewdy {
             self.tell_phone("Crewdy reads only text that you write yourself. It takes no pictures, voice messages, or forwarded messages yet.".into());
             return Ok(());
         };
+        if message.time + OLD < now() {
+            let start: String = text.chars().take(60).collect();
+            self.tell_phone(format!("Crewdy was closed when you wrote “{start}”. Send it again if you still want it."));
+            return Ok(());
+        }
         let state = State::load(&state_path())?;
         let bots: Vec<Bot> = state.sidebar_order().into_iter().cloned().collect();
         let (bot, rest) = match named(&text, &bots) {
@@ -318,7 +396,7 @@ impl Crewdy {
         };
         set(&self.db, "bot", &bot.id)?;
         match rest {
-            "/start" | "/bots" => {
+            _ if rest == "/bots" || rest.split(' ').next() == Some("/start") => {
                 let names: Vec<&str> = bots.iter().map(|bot| bot.name.as_str()).collect();
                 self.tell_phone(format!("Your bots: {}. {} gets your next message. To choose another one, start with its name, as in “{}, …”. Send /stop to stop its work.", names.join(", "), bot.name, bot.name));
             }
@@ -338,7 +416,9 @@ impl Crewdy {
     /// Links the account that sends the right code.
     fn pair(&self, message: &Message) -> Result<()> {
         let mut pairing = self.phone.pairing.lock().unwrap();
-        let Some(open) = pairing.as_mut().filter(|pairing| pairing.made.elapsed() < CODE_TIME) else { return Ok(()) };
+        // Texts from before the code are no tries.
+        let open = pairing.as_mut().filter(|pairing| pairing.made.elapsed() < CODE_TIME && message.time + CLOCKS >= pairing.time);
+        let Some(open) = open else { return Ok(()) };
         let text = message.text.as_deref().unwrap_or_default();
         let letters = |text: &str| text.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_uppercase();
         let sent = letters(text.strip_prefix("/start").unwrap_or(text));
@@ -351,14 +431,15 @@ impl Crewdy {
             if open.wrong >= WRONG_CODES {
                 *pairing = None;
                 drop(pairing);
-                self.set_phone_problem("Someone sent too many wrong codes. Make a new code.");
+                self.phone.problems.lock().unwrap().write = "Someone sent too many wrong codes. Make a new code.".into();
+                self.changed();
             }
             return Ok(());
         }
         *pairing = None;
         drop(pairing);
         self.db.conn().execute("UPDATE phone SET person = ?, person_name = ?", params![message.person, message.name])?;
-        audit::write(&self.db, &audit::Event { bot: "", tool: "Telegram", kind: "result", input: "Link a phone", result: "done", who: &message.name })?;
+        self.log_phone("Link a phone", &message.name)?;
         self.changed();
         self.tell_phone("This phone can now write to your bots. They answer while your computer is awake and Crewdy is open. A step that needs your yes waits in Crewdy. Send /bots to see your bots.".into());
         Ok(())
@@ -370,12 +451,13 @@ impl Crewdy {
     }
 
     fn tell_phone(&self, text: String) {
-        self.to_phone(Outgoing::Text(redact(&text)));
+        // A control character would stop the whole message.
+        let text = redact(&text).chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
+        self.to_phone(Outgoing::Text(text));
     }
 
     /// Sends what goes to the phone, for as long as Crewdy runs.
     pub(crate) fn keep_writing(&'static self) {
-        let mut failed = false;
         loop {
             let message = {
                 let mut outbox = self.phone.outbox.lock().unwrap();
@@ -386,17 +468,16 @@ impl Crewdy {
                     outbox = self.phone.more.wait(outbox).unwrap();
                 }
             };
-            let result = self.write_phone(&message);
-            if result.is_err() || failed {
-                self.set_phone_problem(&result.as_ref().err().map_or(String::new(), |error| format!("Crewdy could not write to your phone. {error}")));
-            }
-            failed = result.is_err();
+            let problem = self.write_phone(&message).err().map_or(String::new(), |error| format!("Crewdy could not write to your phone. {error}"));
+            self.set_problem(|problems| &mut problems.write, problem);
         }
     }
 
-    fn set_phone_problem(&self, problem: &str) {
-        *self.phone.problem.lock().unwrap() = problem.into();
-        self.changed();
+    fn set_problem(&self, which: impl Fn(&mut Problems) -> &mut String, problem: String) {
+        let old = std::mem::replace(which(&mut self.phone.problems.lock().unwrap()), problem.clone());
+        if old != problem {
+            self.changed();
+        }
     }
 
     fn write_phone(&self, message: &Outgoing) -> Result<()> {
@@ -438,10 +519,24 @@ impl Crewdy {
     }
 
     /// Says on the phone that something waits in Crewdy: for a turn from there, or for each one when the person wants that.
-    /// Telegram can read it, so the exact action is not in it.
-    pub(crate) fn ask_on_phone(&self, turn: i64, bot: &str, title: &str) {
+    /// Telegram can read it, so it has only the kind of the action.
+    pub(crate) fn ask_on_phone(&self, turn: i64, bot: &str, kind: Option<&str>) {
         if self.is_from_phone(turn) || self.phone_gets_notices() {
-            self.tell_phone(format!("{bot} needs your yes in Crewdy: {title}"));
+            let what = match kind {
+                Some("delete") => "to delete something",
+                Some("message") => "to send a message",
+                Some("money") => "for something with money",
+                Some("password") => "for something with a password",
+                _ => "for its next step",
+            };
+            self.tell_phone(format!("{bot} needs your yes in Crewdy {what}."));
+        }
+    }
+
+    /// Says on the phone that a crash or a quit cut off its turns.
+    pub(crate) fn tell_cut_off(&self, turns: &[(i64, String)]) {
+        for (_, bot) in turns {
+            self.tell_phone(format!("Crewdy closed before {} could answer. Send your message again.", self.name_of(bot)));
         }
     }
 
@@ -467,11 +562,11 @@ mod tests {
     #[test]
     fn only_a_text_that_the_person_wrote_in_their_own_chat_counts() {
         let sent = |change: Value| {
-            let mut message = json!({"message_id": 7, "from": {"id": 5, "is_bot": false, "first_name": "Sam"}, "chat": {"id": 5, "type": "private"}, "text": " hi "});
+            let mut message = json!({"message_id": 7, "date": 9, "from": {"id": 5, "is_bot": false, "first_name": "Sam"}, "chat": {"id": 5, "type": "private"}, "text": " hi "});
             message.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
             read(&message)
         };
-        assert_eq!(sent(json!({})), Some(Message { person: 5, name: "Sam".into(), id: 7, text: Some("hi".into()) }));
+        assert_eq!(sent(json!({})), Some(Message { person: 5, name: "Sam".into(), id: 7, time: 9, text: Some("hi".into()) }));
         for other in [
             json!({"chat": {"id": -9, "type": "group"}}),
             json!({"chat": {"id": 6, "type": "private"}}),

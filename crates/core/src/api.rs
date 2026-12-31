@@ -293,6 +293,7 @@ impl Crewdy {
         }
         harness::clean_up();
         routines::look_again(&db, None)?;
+        let cut_off = phone::open_turns(&db)?;
         let interrupted = history::interrupt_open(&db)?;
         tasks::fail_open(&db)?;
         history::prune(&db, settings.history_days)?;
@@ -339,6 +340,7 @@ impl Crewdy {
         crewdy.note_voice_model()?;
         thread::spawn(|| crewdy.check_harnesses());
         thread::spawn(|| crewdy.keep_schedule());
+        crewdy.tell_cut_off(&cut_off);
         thread::spawn(|| crewdy.keep_phone());
         thread::spawn(|| crewdy.keep_writing());
         Ok(crewdy)

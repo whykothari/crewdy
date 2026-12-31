@@ -684,7 +684,7 @@ impl Crewdy {
                 }
             }
             "failed" => {
-                if job.lane != Lane::Background || !self.is_quiet() {
+                if (job.lane != Lane::Background || !self.is_quiet()) && !self.is_from_phone(job.turn) {
                     self.host.play(Sound::Refused);
                 }
                 self.show(STATUS, format!("{}: {error}", bot.name));
@@ -708,7 +708,7 @@ impl Crewdy {
         let line = format!("{} asks: {}", bot.name, approval.title.to_lowercase());
         self.show(STATUS, line.clone());
         self.notify(&job.chat, &line, &approval.detail, "urgent");
-        self.ask_on_phone(job.turn, &bot.name, &approval.title);
+        self.ask_on_phone(job.turn, &bot.name, approval.sensitive.as_deref());
         if job.lane != Lane::Background && !self.is_from_phone(job.turn) {
             self.host.play(Sound::Wake);
             let answer = match approval.sensitive {

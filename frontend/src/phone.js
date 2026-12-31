@@ -19,7 +19,7 @@ async function changePhone(command, args = {}) {
 function phoneSection() {
   const { link } = phone;
   if (!link) return [];
-  const plain = "Telegram can read these messages, so do not send a password or a private number. Only your account can write to your bots, and a step that needs your yes waits in Crewdy.";
+  const plain = "Telegram can read these messages, so do not send a password or a private number. Only your account can write to your bots, and a step that needs your yes waits in Crewdy. Who has your phone can also ask your bots what they know.";
   return [...(link.name ? phoneParts(link) : keyParts()), element("p", { className: "setting muted" }, plain)];
 }
 
@@ -37,7 +37,7 @@ function keyParts() {
     element("div", { className: "setting phone-start" }, element("span", { className: "text" }, element("p", {}, "Write to your bots from your phone"),
       element("ol", { className: "phone-steps muted" },
         element("li", {}, "In Telegram, open @BotFather and send ", element("code", {}, "/newbot"), ". Give it a name."),
-        element("li", {}, "Copy the key that it sends you, and paste it here."),
+        element("li", {}, "Copy the key that it sends you, and paste it here. Telegram calls it a token."),
         element("li", {}, "Send the code of Crewdy to your new bot.")))),
     element("div", { className: "setting phone-key" }, input, connect)];
 }
