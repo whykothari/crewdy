@@ -14,7 +14,9 @@
   <link rel="stylesheet" href="files.css">
   <link rel="stylesheet" href="phone.css">
   <link rel="stylesheet" href="ideas.css">
+  <link rel="stylesheet" href="desk.css">
   <script src="bridge.js" defer></script>
+  <script src="element.js" defer></script>
   <script src="markdown.js" defer></script>
   <script src="work.js" defer></script>
   <script src="apps.js" defer></script>
@@ -24,6 +26,7 @@
   <script src="files.js" defer></script>
   <script src="phone.js" defer></script>
   <script src="ideas.js" defer></script>
+  <script src="desk.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -87,6 +90,9 @@
         <button id="chat-menu" class="icon chat-menu" type="button" aria-haspopup="menu" aria-label="Chat menu" title="Export or delete this chat">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 10h.01M10 10h.01M15 10h.01"/></svg>
         </button>
+        <button id="open-in-crewdy" class="icon open-in-crewdy" type="button" aria-label="Open this chat in Crewdy" title="Open this chat in Crewdy" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 5h5v5M19 5l-7 7M10 6H7a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-3"/></svg>
+        </button>
       </header>
       <div id="away" class="away" hidden></div>
       <button id="needs-bar" class="needs-bar" type="button" hidden>
@@ -104,7 +110,7 @@
         <ul id="suggest" class="popover suggest" role="listbox" aria-label="Suggestions" hidden></ul>
         <div id="attachments" class="attachments" hidden></div>
         <div class="composer-row">
-          <button id="plus" class="tool plus" type="button" aria-label="Add to the prompt" aria-haspopup="menu" aria-expanded="false" aria-controls="plus-menu" title="Attach files or teach a task">
+          <button id="plus" class="tool plus" type="button" aria-label="Add to the prompt" aria-haspopup="menu" aria-expanded="false" aria-controls="plus-menu" title="Attach files, show your screen, or teach a task">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
           </button>
           <textarea id="prompt" rows="1" aria-label="Prompt" aria-autocomplete="list" aria-controls="suggest" placeholder="Ask anything"></textarea>
@@ -122,6 +128,9 @@
         <div id="plus-menu" class="popover plus-menu" role="menu" hidden>
           <button id="attach" type="button" role="menuitem">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 7.5 9 14a2 2 0 0 0 2.8 2.8l7-7a4 4 0 0 0-5.6-5.6l-7 7a6 6 0 0 0 8.5 8.5l6-6"/></svg>Attach files
+          </button>
+          <button id="pick-screen" type="button" role="menuitem">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V6a2 2 0 0 1 2-2h3M15 4h3a2 2 0 0 1 2 2v3M20 15v3a2 2 0 0 1-2 2h-3M9 20H6a2 2 0 0 1-2-2v-3"/><circle cx="12" cy="12" r="2.5"/></svg>Show a part of the screen
           </button>
           <button id="teach-task" type="button" role="menuitem">
             <svg class="record" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4.5"/></svg>Teach a task

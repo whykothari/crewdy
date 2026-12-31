@@ -46,6 +46,7 @@ Wake words, speech-to-text, and voice match run on your computer. Crewdy keeps a
 - **On-device speech.** Wake words, speech-to-text, and voice match use local models. No audio leaves your computer.
 - **Low CPU in a quiet room.** A small voice detector runs first, and the wake word model runs only when someone talks.
 - **Type or talk.** Every bot also has a normal chat box.
+- **From any app.** Open a small chat with a key, ask about a part of your screen, or hold a key and speak to type. On macOS, your bots show at the notch while they work.
 - **Replies read aloud.** Each bot can have its own system voice and speed.
 - **Bring your own agent.** Each bot runs on Claude Code, Codex, or Antigravity, with your own plan. Change the agent of a bot at any time, and the chat goes on.
 - **Your choice of model.** Pick the model and the effort of each bot from the list that its agent gives.
@@ -178,6 +179,14 @@ If the Setup Checklist says that the voice model is old, click Get the new model
 Say the name of the bot, then your prompt. Stop talking to send it. To stop a prompt, end it with "cancel". You can also type a prompt in the chat of the bot.
 
 After a bot speaks, a soft tone says that it listens. Answer it with no name. Say "thanks" or "stop" to end the talk. Change the time to answer in Settings, or turn it off. Crewdy sends an answer only when the voice matches yours.
+
+### Use Crewdy from any app
+
+On macOS, click the menu bar icon or press ⌃⌥Space for a small chat. A right click on the icon opens the menu. Press ⌃⌥⇧Space to pick a part of the screen first, and ask about it. On Linux, add a keyboard shortcut for the command `crewdy quick`.
+
+On macOS, a bot that works or needs you also shows at the notch, or at the top of a screen with no notch. Move the mouse there to see all bots.
+
+To type by voice in any app, open Settings, then Desktop, and choose a key to hold. Hold it, speak, and let go. macOS asks you once to allow it. Speech-to-text runs on your computer, and Crewdy keeps neither the sound nor the text.
 
 ### Give a bot a file
 

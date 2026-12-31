@@ -18,6 +18,7 @@ mod comments;
 mod connect;
 mod db;
 mod delegate;
+pub mod desk;
 mod fetch;
 mod files;
 pub mod gateway;

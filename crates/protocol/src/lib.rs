@@ -13,6 +13,9 @@ pub const TRAINING: &str = "training";
 /// The backend sends this event with a menu command ID, such as "back".
 pub const MENU: &str = "menu";
 
+/// The backend sends this event with an `Island` when the mouse comes to the notch or leaves it, and when the screen changes.
+pub const ISLAND: &str = "island";
+
 /// The number of status lines in `View::lines`.
 pub const LINES: usize = 4;
 
@@ -325,6 +328,8 @@ pub struct Approval {
     pub rule: Option<String>,
     /// What the check of an outgoing message found, such as "Card number that ends in 1111".
     pub warnings: Vec<String>,
+    /// All of it fits in the small island, and it deletes, sends, and pays nothing. So the person can say yes to it there.
+    pub glance: bool,
     pub created: u64,
     pub expires: u64,
 }
@@ -827,6 +832,10 @@ pub struct View {
     pub speaking: Option<String>,
     /// The chat that can be answered now with no wake name, after its bot spoke.
     pub answering: Option<String>,
+    /// The person holds the key to speak a text in any app.
+    pub typing: bool,
+    /// A picture of the screen waits for the quick chat, which gets it with `take_picture`.
+    pub picture: bool,
     /// Crewdy stopped with an error the last time, and the person can report it.
     pub crashed: bool,
     pub approvals: Vec<Approval>,
@@ -891,6 +900,13 @@ pub struct Settings {
     pub sandbox: Sandbox,
     /// Crewdy offers to send a report after an error.
     pub bug_reports: bool,
+    /// The bots show at the notch while they work. macOS only.
+    pub island: bool,
+    /// The keys that open the quick chat from any app, such as "ctrl+option+space", or empty. With Shift they also pick a part
+    /// of the screen. macOS only.
+    pub quick_keys: String,
+    /// The key to hold and speak a text in any app: "fn", "right_option", or empty. macOS only.
+    pub hold_key: String,
     /// While the person is away, more actions ask and no bot starts new scheduled work.
     pub stricter_away: bool,
 }
@@ -919,6 +935,9 @@ impl Default for Settings {
             setup_servers: false,
             sandbox: Sandbox::default(),
             bug_reports: true,
+            island: true,
+            quick_keys: "ctrl+option+space".into(),
+            hold_key: String::new(),
             stricter_away: false,
         }
     }
@@ -928,6 +947,26 @@ impl Default for Settings {
 pub struct About {
     pub version: String,
     pub data_folder: String,
+    /// Crewdy can show the island, take keys from any app, and type in other apps.
+    pub desk: bool,
+}
+
+/// The island at the notch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Island {
+    /// The mouse is on it, so it shows its list.
+    pub open: bool,
+    /// The size of the notch in points. 0 on a screen with none.
+    pub notch_width: f64,
+    pub notch_height: f64,
+}
+
+/// A picture of a part of the screen.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Picture {
+    pub name: String,
+    /// The PNG in Base64.
+    pub data: String,
 }
 
 /// The path of the WebSocket on the Crewdy server.

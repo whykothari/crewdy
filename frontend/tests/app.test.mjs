@@ -618,7 +618,7 @@ await test("pinned tiles and rail icons show a hover card with the last message"
 
 await test("the + menu attaches text files and starts Teach a task", async (page) => {
   await page.click("#plus");
-  assert.deepEqual(await page.$$eval("#plus-menu button", (n) => n.map((b) => b.textContent.trim())), ["Attach files", "Teach a task"]);
+  assert.deepEqual(await page.$$eval("#plus-menu button", (n) => n.map((b) => b.textContent.trim())), ["Attach files", "Show a part of the screen", "Teach a task"]);
   await page.keyboard.press("Escape");
   assert.ok(await page.isHidden("#plus-menu"));
   await page.setInputFiles("#attach-file", { name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from("Ship on Friday") });

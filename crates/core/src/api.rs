@@ -10,6 +10,7 @@ use crate::browser::{Browsers, Logins};
 use crate::calls::Calls;
 use crate::connect::Connections;
 use crate::db::Db;
+use crate::desk::{Held, Hold};
 use crate::platform::{self, Sound};
 use crate::speech::{ANSWER_MATCH, Engine, Event, Listener, SENTENCE, VOICE_MATCH, VOICE_MODEL_SIZE, voice_model};
 use crate::state::{self, Bot, State};
@@ -25,7 +26,7 @@ use crate::{
     routines, sandbox, settings, setup, skills, state_path, tasks,
 };
 use crewdy_protocol::{
-    About, Approval, Apps, BotView, CHANGED, Chat, Exchange, Harness, ImportBot, LINES, Memory, Model, ModelsFetch, Routine, Sandbox, Settings, Skill, TRAINING, View,
+    About, Approval, Apps, BotView, CHANGED, Chat, Exchange, Harness, ImportBot, LINES, Memory, Model, ModelsFetch, Picture, Routine, Sandbox, Settings, Skill, TRAINING, View,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -124,6 +125,33 @@ pub trait Host: Send + Sync {
     fn set_launch_at_login(&self, on: bool) -> std::io::Result<()> {
         platform::set_launch_at_login(on)
     }
+    /// Whether this Crewdy can show the island, take keys from any app, and type in other apps.
+    fn has_desk(&self) -> bool {
+        false
+    }
+    /// Whether the system lets Crewdy type in other apps.
+    fn can_type(&self) -> bool {
+        false
+    }
+    /// Shows where the person lets Crewdy type in other apps.
+    fn ask_to_type(&self) {}
+    /// Whether the system says that a password box has the keys now.
+    fn in_password_box(&self) -> bool {
+        false
+    }
+    /// Types a text in the app in front.
+    fn type_text(&self, _text: &str) -> Result<()> {
+        Err("Crewdy cannot type in other apps on this computer.".into())
+    }
+    /// A picture of the part of the screen that the person picks, as PNG. None when they cancel it.
+    fn pick_screen(&self) -> Result<Option<Vec<u8>>> {
+        platform::pick_screen()
+    }
+    /// Shows the main window, also from the quick chat and the island.
+    fn show_app(&self) {}
+    fn hide_quick(&self) {}
+    /// The size of the part of the island that shows now. The mouse works only there.
+    fn island_shape(&self, _width: f64, _height: f64) {}
     /// Where the messages of the phone come from. Only the test server has another place.
     fn telegram(&self) -> String {
         "https://api.telegram.org".into()
@@ -178,6 +206,9 @@ pub struct Crewdy {
     /// The chat that can be answered now with no wake name.
     answering: Mutex<Option<String>>,
     pub(crate) models_fetch: Mutex<Option<ModelsFetch>>,
+    pub(crate) hold: Hold,
+    /// The part of the screen that waits for the quick chat.
+    pub(crate) picture: Mutex<Option<Picture>>,
     pub(crate) phone: PhoneLine,
 }
 
@@ -352,6 +383,8 @@ impl Crewdy {
             talks: Mutex::default(),
             answering: Mutex::default(),
             models_fetch: Mutex::default(),
+            hold: Hold::default(),
+            picture: Mutex::default(),
             phone: PhoneLine::default(),
         }));
         if interrupted > 0 {
@@ -560,7 +593,7 @@ impl Crewdy {
                 done()
             }
             "decide_approval" => {
-                self.approvals.decide(&arg::<String>(args, "id")?, &arg::<String>(args, "decision")?)?;
+                self.approvals.decide(&arg::<String>(args, "id")?, &arg::<String>(args, "decision")?, arg::<Option<bool>>(args, "glance")? == Some(true))?;
                 self.changed();
                 done()
             }
@@ -771,7 +804,31 @@ impl Crewdy {
             "about" => Ok(serde_json::to_value(About {
                 version: self.host.version(),
                 data_folder: data_dir().display().to_string(),
+                desk: self.host.has_desk(),
             })?),
+            "can_type" => Ok(json!(self.host.can_type())),
+            "ask_to_type" => {
+                self.host.ask_to_type();
+                done()
+            }
+            "pick_screen" => Ok(serde_json::to_value(self.pick_screen()?)?),
+            "take_picture" => Ok(serde_json::to_value(self.picture.lock().unwrap().take())?),
+            "show_app" => {
+                if let Some(page) = arg::<Option<String>>(args, "page")? {
+                    self.open_page(page)?;
+                    self.changed();
+                }
+                self.host.show_app();
+                done()
+            }
+            "hide_quick" => {
+                self.host.hide_quick();
+                done()
+            }
+            "island_shape" => {
+                self.host.island_shape(arg(args, "width")?, arg(args, "height")?);
+                done()
+            }
             "quit_app" => {
                 self.host.quit();
                 done()
@@ -882,6 +939,8 @@ impl Crewdy {
             listening: self.listening(),
             speaking: self.speaks_in(),
             answering: self.answering.lock().unwrap().clone().filter(|_| self.listening()),
+            typing: self.hold.is_on(),
+            picture: self.picture.lock().unwrap().is_some(),
             crashed: bugs::crashed(),
             needs: needs.len(),
             away: self.chose_away(),
@@ -1457,7 +1516,7 @@ impl Crewdy {
             Some("once") if approval.sensitive.is_some() => Err("Click to allow this one".into()),
             Some("once") if !sure => Err(format!("Say {}, allow it. Or click.", self.name_of(&approval.chat)).into()),
             Some(decision) => {
-                self.approvals.decide(&approval.id, decision)?;
+                self.approvals.decide(&approval.id, decision, false)?;
                 self.host.play(Sound::Sent);
                 self.changed();
                 Ok(())
@@ -1490,9 +1549,9 @@ impl Crewdy {
         }
     }
 
-    /// The microphone is open only while Crewdy listens for wake names or records a wake name.
+    /// The microphone is open only while Crewdy listens for wake names, records a wake name, or hears a text to type.
     fn needs_mic(&self) -> bool {
-        self.listening() || self.training.lock().unwrap().is_some()
+        self.listening() || self.hold.is_on() || self.training.lock().unwrap().is_some()
     }
 
     /// Listens with the speech models of the desktop app. It waits for them, and returns only on an error.
@@ -1515,6 +1574,7 @@ impl Crewdy {
         let mut listener = Listener::new(engine, rate)?;
         let (mut known, mut last_check) = (None, Instant::now() - Duration::from_secs(2));
         let (mut talk, mut answer) = (Conversation::default(), None::<Talk>);
+        let mut held = Held::default();
         self.show(STATUS, idle_status(self.listening()));
         loop {
             // While paused, the stream is closed, so macOS shows no microphone in use.
@@ -1531,6 +1591,15 @@ impl Crewdy {
                 };
                 if let Some(training) = self.training.lock().unwrap().as_ref() {
                     let _ = training.send(samples);
+                    continue;
+                }
+                if self.hold.is_on() {
+                    held.add(&samples, rate);
+                    continue;
+                }
+                if held.has_sound() {
+                    held.add(&samples, rate);
+                    self.end_held(&mut held, engine, rate, &mic);
                     continue;
                 }
                 if !self.listening() {
@@ -1575,6 +1644,7 @@ impl Crewdy {
                     self.handle(event, answer.as_ref());
                 }
             }
+            self.end_held(&mut held, engine, rate, &mic);
             drop(stream);
         }
     }

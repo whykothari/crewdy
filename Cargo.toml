@@ -23,7 +23,7 @@ rusqlite = { version = "0.42", default-features = false, features = ["fallible_u
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sherpa-onnx = "2.0.1"
-tauri = { version = "2.12", features = ["image-png", "tray-icon"] }
+tauri = { version = "2.12", features = ["image-png", "macos-private-api", "tray-icon"] }
 tauri-build = "2.7"
 tauri-plugin-clipboard-manager = "2.5"
 tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "sync", "time"] }

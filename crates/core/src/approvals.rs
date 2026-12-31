@@ -66,6 +66,18 @@ pub enum Verdict {
     Refuse,
 }
 
+/// The longest title and the longest detail, in letters, and the most lines that show in full in the island.
+const GLANCE: (usize, usize, usize) = (48, 160, 3);
+
+fn fits_a_glance(approval: &Approval) -> bool {
+    let (title, detail, lines) = GLANCE;
+    approval.sensitive.is_none()
+        && approval.warnings.is_empty()
+        && approval.title.chars().count() <= title
+        && approval.detail.chars().count() <= detail
+        && approval.detail.lines().count() <= lines
+}
+
 /// "delete", "message", "money", "password", or none for a routine action.
 fn sensitive(ask: &Ask, data: &Path, folder: &Path) -> Option<&'static str> {
     if ask.kind.is_some() {
@@ -268,7 +280,7 @@ impl Approvals {
     pub fn add(&self, chat: &str, bot: &str, turn: i64, ask: &Ask, kind: Option<&str>, folder: &Path) -> Approval {
         let leaves = kind == Some("message") || can_send(&ask.tool, ask.own);
         let detail = redact(&ask.input);
-        let approval = Approval {
+        let mut approval = Approval {
             id: format!("a{}", self.count.fetch_add(1, Ordering::Relaxed)),
             chat: chat.into(),
             bot: bot.into(),
@@ -279,9 +291,11 @@ impl Approvals {
             sensitive: kind.map(Into::into),
             rule: rule_name(ask).filter(|_| kind.is_none()),
             warnings: if leaves { outgoing::warnings(&ask.input, folder) } else { Vec::new() },
+            glance: false,
             created: now(),
             expires: now() + WAIT_SECONDS,
         };
+        approval.glance = fits_a_glance(&approval);
         self.waiting.lock().unwrap().push(Waiting { approval: approval.clone(), input: ask.input.clone(), choice: None });
         approval
     }
@@ -343,8 +357,8 @@ impl Approvals {
         }
     }
 
-    /// The person's answer to one approval. It counts once.
-    pub fn decide(&self, id: &str, decision: &str) -> Result<()> {
+    /// The person's answer to one approval. It counts once. `glance` says that they saw it only in the island.
+    pub fn decide(&self, id: &str, decision: &str, glance: bool) -> Result<()> {
         let choice = match decision {
             "once" => Choice::Once,
             "always" => Choice::Always,
@@ -358,6 +372,9 @@ impl Approvals {
             .ok_or("This action does not wait any more")?;
         if choice == Choice::Always && found.approval.rule.is_none() {
             return Err("No rule can allow this action. Use Allow once.".into());
+        }
+        if glance && choice != Choice::Refuse && !found.approval.glance {
+            return Err("Open this action in Crewdy to see all of it".into());
         }
         found.choice = Some(choice);
         self.decided.notify_all();
@@ -485,14 +502,25 @@ mod tests {
             approvals.add("b1", "b1", 1, &shell("rm a"), Some("delete"), folder),
             approvals.add("b1", "b1", 1, &shell("rm b"), Some("delete"), folder),
         );
-        assert!(approvals.decide(&first.id, "always").is_err());
-        approvals.decide(&first.id, "once").unwrap();
-        assert!(approvals.decide(&first.id, "once").is_err());
+        assert!(approvals.decide(&first.id, "always", false).is_err());
+        approvals.decide(&first.id, "once", false).unwrap();
+        assert!(approvals.decide(&first.id, "once", false).is_err());
         assert_eq!(approvals.wait(&first, &Stop::default()), Choice::Once);
         assert_eq!(approvals.list().len(), 1);
         approvals.waiting.lock().unwrap()[0].approval.expires = now();
         assert_eq!(approvals.wait(&second, &Stop::default()), Choice::NoAnswer);
-        assert!(approvals.decide(&second.id, "once").is_err());
+        assert!(approvals.decide(&second.id, "once", false).is_err());
+        assert!(!first.glance, "a delete");
+        let shown = |input: &str| approvals.add("b1", "b1", 3, &shell(input), None, folder);
+        for hidden in ["x".repeat(161), "a\nb\nc\nd".into()] {
+            let long = shown(&hidden);
+            assert!(!long.glance && approvals.decide(&long.id, "once", true).is_err(), "{hidden}");
+            approvals.decide(&long.id, "refuse", true).unwrap();
+        }
+        let short = shown(&"x".repeat(160));
+        assert!(short.glance);
+        approvals.decide(&short.id, "once", true).unwrap();
+        approvals.drop_turn(3);
         let mail = approvals.add("b1", "b1", 1, &shell("mail -s 'Card 4111 1111 1111 1111' sam@example.com"), Some("message"), folder);
         assert!(mail.warnings[0].contains("1111") && !mail.detail.contains("4111"));
         let send = |own| Ask { tool: "mcp__mail__send".into(), input: "Card 4111 1111 1111 1111".into(), own, ..Ask::default() };
@@ -510,7 +538,7 @@ mod tests {
             let held = scope.spawn(|| approvals.hold(2, SHELL, &Stop::default()));
             approvals.hold(2, "Read", &Stop::default());
             assert!(!held.is_finished());
-            approvals.decide(&third.id, "refuse").unwrap();
+            approvals.decide(&third.id, "refuse", false).unwrap();
         });
         approvals.waiting.lock().unwrap().iter_mut().for_each(|w| w.approval.expires = now());
         approvals.wait_longer();
