@@ -12,11 +12,15 @@ const refused = async (server, bot, name, input, words) => {
   assert.match(turn.answer, words);
   assert.equal((await call(server, "view")).approvals.length, 0, "a refused call asks nothing");
 };
+const openNova = async (page) => {
+  await page.click("#assistants .row:has-text('Nova'), #assistants .tile:has-text('Nova')");
+  await page.waitForFunction(() => document.getElementById("title").textContent === "Nova");
+};
 const stricter = async (server) => call(server, "set_settings", { settings: { ...await call(server, "settings"), stricter_away: true } });
 
 await test("a bot saves a skill after a yes, only for itself, and changes no skill that exists", async ({ page, server }) => {
   const [nova, rex] = await openCrew(page, server, "Nova", "Rex");
-  await page.click(`#assistants [data-bot="${nova}"]`);
+  await openNova(page);
   await typed(page, tool("create_skill", SKILL));
   await page.waitForSelector(".approval >> text=Save a skill");
   assert.equal(await page.textContent(".approval-detail"), `/week-plan\nPlans my week\nOnly Nova can run it at first.\n\n${SKILL.instructions}`);
@@ -37,7 +41,7 @@ await test("a bot saves a skill after a yes, only for itself, and changes no ski
 await test("a bot makes a bot after a yes, with strict limits, and the chat shows a card that opens it", async ({ page, server }) => {
   const [nova] = await openCrew(page, server, "Nova");
   await call(server, "add_memory", { text: "I like trains", bot: nova });
-  await page.click(`#assistants [data-bot="${nova}"]`);
+  await openNova(page);
   await typed(page, tool("create_bot", BOT));
   await page.waitForSelector(".approval >> text=Make a new bot");
   const detail = await page.textContent(".approval-detail");
@@ -66,7 +70,7 @@ await test("bots make five bots a day at most", async ({ page, server }) => {
 
 await test("a bot puts three ideas in Tasks, and the chat shows nothing of it", async ({ page, server }) => {
   const [nova] = await openCrew(page, server, "Nova");
-  await page.click(`#assistants [data-bot="${nova}"]`);
+  await openNova(page);
   await profile(server, nova, ...["Fares", "Hotels", "Maps", "Food"].map((title) => tool("suggest_work", idea(title))));
   await assert.rejects(call(server, "ask_for_ideas", { bot: nova }), /Turn on Suggest work first/);
   await page.click('[data-group="ideas"] summary');
@@ -195,7 +199,7 @@ const RUN = "run touch notes.txt";
 
 await test("with the stricter rules an always allow rule asks while the person is away, and a question waits 12 hours", async ({ page, server }) => {
   const [nova] = await openCrew(page, server, "Nova");
-  await page.click(`#assistants [data-bot="${nova}"]`);
+  await openNova(page);
   await call(server, "send_prompt", { bot: nova, text: RUN });
   await allow(server, "always");
   await until(() => turns(server, nova), ended);
@@ -244,7 +248,7 @@ await test("a bot starts no new scheduled work while the person is away", async 
 
 await test("the card names what finished while the person was away", async ({ page, server }) => {
   const [nova] = await openCrew(page, server, "Nova");
-  await page.click(`#assistants [data-bot="${nova}"]`);
+  await openNova(page);
   for (const [name, instruction] of [["Good", "The sun is out"], ["Bad", "fail"]]) await call(server, "save_routine", { routine: { bot: nova, name, instruction, schedule: "0 9 * * *", on: true } });
   await page.click("#corner");
   await page.click("#corner-menu >> text=I am away");

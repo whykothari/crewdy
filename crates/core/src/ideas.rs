@@ -42,8 +42,9 @@ const COLUMNS: &str = "id, bot, title, why, prompt, created";
 pub const ROUND: &str = "\
 No person started this turn, and nobody reads your reply. Suggest work that you could do for the person. Look at the chat \
 below, your memories, your open tasks, your routines, and your pages. Then call suggest_work for each idea, 3 at most. Say \
-in the reason what you saw that makes it useful now. Write the prompt so that it is clear with no other context. Suggest \
-nothing when nothing is worth their time. You can only read in this turn, so do not try to do the work.";
+in the reason what you saw that makes it useful now. Write the prompt so that it is clear with no other context, and \
+in 3 short sentences at most, because the person reads it before they start it. Suggest nothing when nothing is worth \
+their time. You can only read in this turn, so do not try to do the work.";
 
 fn idea(row: &Row) -> rusqlite::Result<Idea> {
     Ok(Idea { id: row.get(0)?, bot: row.get(1)?, title: row.get(2)?, why: row.get(3)?, prompt: row.get(4)?, created: row.get(5)? })

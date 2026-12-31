@@ -113,8 +113,7 @@ await test("a bot that a bot made has a card that opens it", async (page) => {
 await test("a comment goes to the bot with the exact words, and the page marks them", async (page) => {
   const id = await openPlan(page);
   await select(page, ".page-body", "river.", "old town");
-  assert.equal(await page.textContent("#pick"), "Comment");
-  await page.waitForSelector("#pick:not([hidden])");
+  await page.waitForSelector("#pick >> text=Comment");
   await page.click("#pick");
   assert.equal(await page.textContent("#comment-quote"), "river.\nDay 1: walk in the old town");
   await page.click("#comment-send");
@@ -187,7 +186,7 @@ await test("an error keeps the comment, and a page of a deleted bot takes none",
 await test("Reply to this puts the part of an answer in the text box as a quote", async (page) => {
   const reply = ".message.them.latest .reply";
   await select(page, reply, "design review at 10");
-  assert.equal(await page.textContent("#pick"), "Reply to this");
+  await page.waitForSelector("#pick >> text=Reply to this");
   await shot(page, "ideas-reply-pick");
   await page.click("#pick");
   assert.equal(await page.inputValue("#prompt"), "> design review at 10\n\n");
