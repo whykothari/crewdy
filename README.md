@@ -48,6 +48,8 @@ Wake words, speech-to-text, and voice match run on your computer. Crewdy keeps a
 - **Type or talk.** Every bot also has a normal chat box.
 - **Replies read aloud.** Each bot can have its own system voice and speed.
 - **Bring your own agent.** Each bot runs on Claude Code, Codex, or Antigravity, with your own plan. Change the agent of a bot at any time, and the chat goes on.
+- **Your choice of model.** Pick the model and the effort of each bot from the list that its agent gives.
+- **Pictures, PDFs, and files.** Add them with the plus button, drop them on the chat, or paste a picture. The files that a bot makes show below its answer.
 - **A mascot for each bot.** A bot is the first letter of its name, in one of 16 colors. You can use a photo instead.
 - **Bots that know you.** A new bot asks you three questions. After that it remembers what you tell it, shows you each fact with your own words, and forgets when you say so.
 - **Routines.** Ask for "every weekday at 8, list my meetings", and the bot does it on time while your computer is awake and Crewdy is open. Or choose Teach by doing in Routines and do the task once in the bot's browser. Crewdy writes down the steps and leaves out the passwords, codes, and card numbers that it finds. You check the steps before you save.
@@ -173,6 +175,12 @@ Say the name of the bot, then your prompt. Stop talking to send it. To stop a pr
 
 After a bot speaks, a soft tone says that it listens. Answer it with no name. Say "thanks" or "stop" to end the talk. Change the time to answer in Settings, or turn it off. Crewdy sends an answer only when the voice matches yours.
 
+### Give a bot a file
+
+Click the plus button in the chat box, drop files on the chat, or paste a picture. A prompt takes up to 8 files of 10 MB each: PNG, JPEG, GIF, and WebP pictures, PDFs, and text files. Codex and Antigravity get the text of a PDF and not its pages, so they cannot read a scan.
+
+The files that a bot makes or changes show below its answer, and the newest ones are in Files in its details. Click one to see it, to find it in its folder, or to save a copy. Crewdy never opens a file of a bot, because it can be a program.
+
 ### Put bots in a group
 
 Click the plus button, then New Group. A prompt with no `@name` goes to the lead bot. A channel is the same for one subject, with a purpose that each bot in it knows.
@@ -216,7 +224,7 @@ Crewdy keeps all data on your computer, in one folder:
 | --- | --- |
 | `state.json` | Bots, wake words, voice print, primary bot, and sidebar flags |
 | `crewdy.db` | The chats, the tools that bots used, the memories, the routines, the groups, the tasks, the pages, the skills, the apps, the outside agents, the rules, and the activity log |
-| `bots/<id>/` | The instructions of a bot, and `files/`, the folder where it works |
+| `bots/<id>/` | The instructions of a bot, and `files/`, the folder where it works. `files/attached/` has the files that you gave it. They go when you delete the chat |
 | `bots/<id>/browser/` | The browser of a bot: its cookies, history, and the accounts it is signed in to. Reset in the Computer section deletes it |
 | `skills/<name>/SKILL.md` | Skills that you put there yourself. Crewdy finds them, and they stay off until you turn them on |
 | `app-sources/` | A copy of each app source that is a Git repository |
