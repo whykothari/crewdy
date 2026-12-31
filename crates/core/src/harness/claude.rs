@@ -5,7 +5,7 @@
 
 use super::process::{self, Agent, Stop};
 use super::{Decision, Halt, Harness, Listen, MISSING, READY, Turn, Update, check_choice, detail, info, signed_out, unix};
-use crate::approvals::{Ask, EDIT, SHELL};
+use crate::approvals::{AWAY_SECONDS, Ask, EDIT, SHELL};
 use crate::files::PICTURE;
 use crate::gateway::{Access, NAME};
 use crate::sandbox::Walls;
@@ -17,7 +17,7 @@ const PROGRAM: &str = "claude";
 /// Tools for work in the bot's folder and on the web. The rest, such as messages to other agents, stay off.
 const TOOLS: &str = "Bash,Edit,Read,Write,Glob,Grep,WebFetch,WebSearch";
 /// The hook waits as long as an approval, and a little more.
-const HOOK_SECONDS: u64 = 31 * 60;
+const HOOK_SECONDS: u64 = AWAY_SECONDS + 60;
 const REFUSED: &str = "The person refused this action. Do not try it another way. Say what you could not do.";
 /// Claude Code puts this in place of a model name when a line comes from the program itself.
 const NO_MODEL: &str = "<synthetic>";

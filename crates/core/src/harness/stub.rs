@@ -3,7 +3,7 @@
 
 use super::process::Stop;
 use super::{Decision, Halt, Harness, Listen, READY, Turn, Update, check_choice, info};
-use crate::{DATA_DIR_VAR, gateway};
+use crate::{DATA_DIR_VAR, gateway, ideas};
 use crate::approvals::{Ask, SHELL};
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
@@ -83,8 +83,22 @@ impl Harness for Stub {
         check_choice(self, &self.models()?, turn)?;
         let model = if turn.model.is_empty() { "test-model" } else { turn.model };
         listen.update(Update::Model(if turn.effort.is_empty() { model.into() } else { format!("{model} {}", turn.effort) }));
-        // A handoff can come before the prompt, and the prompt is always last.
-        let prompt = turn.prompt.lines().last().unwrap_or_default();
+        if turn.prompt.starts_with(ideas::ROUND) {
+            // A test writes what the bot tries in a round in its instructions.
+            for line in turn.instructions.lines().filter(|line| line.starts_with("tool ") || line.starts_with("run ")) {
+                Self::answer(turn, line, listen, stop)?;
+            }
+        } else {
+            // A handoff can come before the prompt, and the prompt is always last.
+            Self::answer(turn, turn.prompt.lines().last().unwrap_or_default(), listen, stop)?;
+        }
+        listen.update(Update::Tokens(Tokens { input: 10, output: 5 }));
+        Ok(())
+    }
+}
+
+impl Stub {
+    fn answer(turn: &Turn, prompt: &str, listen: &dyn Listen, stop: &Stop) -> Result<(), Halt> {
         let say = |text: &str| listen.update(Update::Text(text.into()));
         match prompt.split_once(' ').unwrap_or((prompt, "")) {
             ("run", command) => {
@@ -139,7 +153,6 @@ impl Harness for Stub {
                 }
             }
         }
-        listen.update(Update::Tokens(Tokens { input: 10, output: 5 }));
         Ok(())
     }
 }

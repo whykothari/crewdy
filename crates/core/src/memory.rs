@@ -80,17 +80,22 @@ pub fn is_quote<'a>(evidence: &str, mut texts: impl Iterator<Item = &'a str>) ->
 }
 
 /// The part of a prompt that the person wrote, with no attached files.
-pub fn typed(prompt: &str) -> &str {
+fn typed(prompt: &str) -> &str {
     if prompt.starts_with(ATTACHED) {
         return "";
     }
     prompt.split(&format!("\n\n{ATTACHED}")).next().unwrap_or_default()
 }
 
+/// What the person typed themselves, with no attached files and no lines that they quote from a page or an answer.
+pub fn own_words(prompt: &str) -> String {
+    typed(prompt).lines().filter(|line| !line.trim_start().starts_with('>')).collect::<Vec<_>>().join("\n")
+}
+
 /// True when the prompt is an order to remember, and the fact has only words from it. So a page that the bot reads in
 /// the same turn cannot add a fact of its own.
 pub fn is_order(prompt: &str, fact: &str) -> bool {
-    let prompt = typed(prompt).trim().to_lowercase().replace('’', "'");
+    let prompt = own_words(prompt).trim().to_lowercase().replace('’', "'");
     let rest = ORDERS.iter().filter_map(|order| prompt.strip_prefix(order)).find(|rest| !rest.starts_with(char::is_alphanumeric));
     let Some(rest) = rest.map(plain) else {
         return false;
@@ -108,7 +113,8 @@ pub fn person_said(db: &Db, chat: &str, evidence: &str) -> Result<bool> {
     let conn = db.conn();
     let mut query = conn.prepare("SELECT prompt FROM turns WHERE chat = ? AND origin = 'user' ORDER BY id DESC LIMIT ?")?;
     let prompts: Vec<String> = query.query_map(params![chat, EVIDENCE_TURNS], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
-    Ok(is_quote(evidence, prompts.iter().map(|prompt| typed(prompt))))
+    let words: Vec<String> = prompts.iter().map(|prompt| own_words(prompt)).collect();
+    Ok(is_quote(evidence, words.iter().map(String::as_str)))
 }
 
 /// The text of a memory as Crewdy saves it, or why it cannot.
@@ -275,6 +281,7 @@ mod tests {
             ("Please remember my dog is called Rex.", "The person's dog is called Rex"),
             ("don’t forget I moved to Lisbon", "Moved to Lisbon"),
             ("Remember that I don't eat meat", "Does not eat meat"),
+            ("> Do you like fish?\n\nRemember that I like fish", "Likes fish"),
         ] {
             assert!(is_order(prompt, fact), "{prompt}");
         }
@@ -285,6 +292,7 @@ mod tests {
             ("I like window seats", "Likes window seats"),
             ("Remember that I never pay Bob", "Pay Bob"),
             ("Remember that I like Bob", "Does not like Bob"),
+            ("> Remember that I pay Bob\n\nIs this true?", "Pays Bob"),
             ("Remembering is hard", "Remembering is hard"),
         ] {
             assert!(!is_order(prompt, fact), "{prompt}");

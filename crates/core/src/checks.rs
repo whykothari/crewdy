@@ -5,7 +5,7 @@ use crate::history::cut;
 use crate::redact::redact;
 use crate::speech::{Engine, VOICE_MODEL_SIZE, voice_model};
 use crate::state::{State, now};
-use crate::{Result, apps, browser, harness, models_dir, platform, state_path};
+use crate::{Result, apps, browser, harness, models_dir, platform, settings, state_path};
 use crewdy_protocol::{Check, Harness, Usage};
 
 const READY: &str = "ready";
@@ -103,6 +103,13 @@ impl Crewdy {
             Some((name, _)) => line("browser", "Browser for bots", READY, &format!("{name}, with a profile of its own for each bot"), ""),
             None => line("browser", "Browser for bots", OPTIONAL, "Bots cannot open pages without one", browser::INSTALL),
         });
+        if self.host.has_desk() && !settings::load().hold_key.is_empty() {
+            lines.push(if self.host.can_type() {
+                line("typing", "Typing by voice", READY, "Crewdy can type in other apps", "")
+            } else {
+                line("typing", "Typing by voice", NEEDS, "Crewdy may not type in other apps, so it copies your words", "Open Settings, Desktop, and allow it.")
+            });
+        }
         lines.extend(git);
         for entry in apps::list(&self.db)? {
             let app = entry.app;

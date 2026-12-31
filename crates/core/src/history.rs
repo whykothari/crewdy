@@ -1,7 +1,7 @@
 //! Every turn of every chat, with its tool calls, in crewdy.db. Text goes through `redact` before it is saved, so
 //! the file holds no known key or token.
 
-use crate::{Result, files, outside};
+use crate::{Result, files, ideas, outside};
 use crate::db::Db;
 use crate::redact::redact;
 use crate::state::now;
@@ -24,7 +24,7 @@ const COLUMNS: &str =
 /// These are not talk: a line from Crewdy, and a run of a routine that had nothing to report.
 const SILENT: &str = "('note', 'quiet')";
 /// A turn that can still change. After a restart none of these runs any more.
-const OPEN: &str = "('queued', 'working', 'waiting', 'paused')";
+pub const OPEN: &str = "('queued', 'working', 'waiting', 'paused')";
 
 /// What an agent's own session knows about a chat.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -102,8 +102,11 @@ pub fn cut(text: &str, limit: usize) -> String {
     }
 }
 
-/// Who wrote a prompt when it was not the person: another bot, or an agent outside Crewdy.
+/// Who wrote a prompt when it was not the person: this bot, another bot, or an agent outside Crewdy.
 pub fn author(origin: &str, name_of: impl Fn(&str) -> String) -> Option<String> {
+    if origin == ideas::ORIGIN {
+        return Some(ideas::AUTHOR.into());
+    }
     let bot = origin.strip_prefix("bot:").map(name_of);
     bot.or_else(|| origin.strip_prefix(outside::ORIGIN).map(|name| format!("{name} (outside Crewdy)")))
 }

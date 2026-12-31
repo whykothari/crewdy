@@ -198,6 +198,17 @@ const STEPS: &[&str] = &["
 ", "
     ALTER TABLE routines ADD COLUMN steps TEXT NOT NULL DEFAULT '';
 ", "
+    -- The Telegram bot that brings the messages of the person, in one row at most. Its key is a secret, so it is not here.
+    CREATE TABLE phone (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        name TEXT NOT NULL,
+        person INTEGER NOT NULL DEFAULT 0,
+        person_name TEXT NOT NULL DEFAULT '',
+        seen INTEGER NOT NULL DEFAULT 0,
+        bot TEXT NOT NULL DEFAULT '',
+        notices INTEGER NOT NULL DEFAULT 0
+    );
+", "
     -- The files of a turn. `made` is 0 for a file that the person attached, and 1 for one that the bot made or changed.
     -- `path` starts in the work folder of the bot.
     CREATE TABLE files (
@@ -211,6 +222,20 @@ const STEPS: &[&str] = &["
         time INTEGER NOT NULL,
         UNIQUE (turn, made, path)
     );
+", "
+    -- An idea that the person turned down stays, so the bot does not bring it again.
+    CREATE TABLE ideas (
+        id INTEGER PRIMARY KEY, bot TEXT NOT NULL, title TEXT NOT NULL, why TEXT NOT NULL, prompt TEXT NOT NULL,
+        state TEXT NOT NULL, created INTEGER NOT NULL
+    );
+    CREATE TABLE idea_bots (bot TEXT PRIMARY KEY, is_on INTEGER NOT NULL, asked TEXT NOT NULL DEFAULT '');
+    CREATE TABLE comments (
+        id INTEGER PRIMARY KEY, page INTEGER NOT NULL REFERENCES pages (id) ON DELETE CASCADE, quote TEXT NOT NULL,
+        place INTEGER NOT NULL, text TEXT NOT NULL, turn INTEGER NOT NULL, created INTEGER NOT NULL
+    );
+    CREATE INDEX comments_page ON comments (page);
+    -- The bots that a bot made. A row stays when its bot goes, so the limit for a day holds.
+    CREATE TABLE made_bots (bot TEXT NOT NULL, author TEXT NOT NULL, created INTEGER NOT NULL);
 "];
 
 pub struct Db(Mutex<Connection>);

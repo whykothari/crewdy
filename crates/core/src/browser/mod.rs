@@ -526,7 +526,7 @@ impl Crewdy {
         let on_list = || self.walls_of(bot).is_ok_and(|walls| walls.reaches(&address.host) || walls.reaches(site));
         match level {
             Some("never") => false,
-            Some("allow") => true,
+            Some("allow") if !self.is_strict() => true,
             // A question at each visit still ends with the page open.
             Some(_) => seen.lock().unwrap().sites.contains(site),
             None => seen.lock().unwrap().sites.contains(site) || on_list(),

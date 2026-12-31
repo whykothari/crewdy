@@ -101,7 +101,10 @@ impl Drafts {
     pub fn get(&self, ids: &[String]) -> Result<Vec<Waiting>> {
         few(ids.len())?;
         let drafts = self.0.lock().unwrap();
-        let find = |id: &String| Ok((drafts_dir().join(id), drafts.get(id).ok_or("Attach the file again")?.clone()));
+        let find = |id: &String| {
+            let name = drafts.get(id).ok_or("Attach the file again")?.clone();
+            Ok((drafts_dir().canonicalize()?.join(id), name))
+        };
         ids.iter().map(find).collect()
     }
 
@@ -138,7 +141,8 @@ pub fn put(folder: &Path, drafts: &[Waiting]) -> Result<Vec<BotFile>> {
     }
     let copy = |(from, name): &Waiting| {
         let path = files::free_name(&place, name);
-        let from = File::open(from)?;
+        // An old file is in the folder of a bot, which could put a link in its place now.
+        let from = files::open(from.parent().ok_or("This file has no folder")?, &from.file_name().unwrap_or_default().to_string_lossy())?;
         // An old file that goes again is in the folder of a bot, which can make it larger.
         if from.metadata()?.len() > SIZE_LIMIT as u64 {
             return Err(format!("{name} is larger than 10 MB").into());
@@ -336,6 +340,8 @@ mod tests {
         assert!(taken.is_empty() && note.contains("attached/huge.png (this file changed"), "{note}");
         let again = put(&folder, &[(folder.join("attached/huge.png"), "huge.png".into())]).unwrap_err().to_string();
         assert_eq!(again, "huge.png is larger than 10 MB");
+        std::os::unix::fs::symlink("/etc/hosts", folder.join("attached/link.md")).unwrap();
+        assert!(put(&folder, &[(folder.join("attached/link.md"), "link.md".into())]).is_err());
 
         let (taken, note) = for_agent(&folder, &files, agent("codex"));
         assert_eq!(taken.iter().map(|file| (file.media, file.path.clone())).collect::<Vec<_>>(), [("image/png", folder.join("attached/a.png"))]);

@@ -2,12 +2,12 @@
 //! changes something, and gives the bot the result as marked data.
 
 use crate::api::Crewdy;
-use crate::approvals::{self, Ask, Choice, Verdict};
+use crate::approvals::{self, AWAY_SECONDS, Ask, Choice, Verdict};
 use crate::apps::{self, READ, Usable};
 use crate::sandbox::Walls;
 use crate::state::State;
 use crate::turns::{FILES, Job, block, without};
-use crate::{Result, audit, bot_dir, browser, data_dir, forms, history, state_path};
+use crate::{Result, audit, bot_dir, browser, forms, harness, history, state_path};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -117,12 +117,19 @@ impl Crewdy {
     /// Shows an action to the person and waits for the yes. Text that the bot read can be behind the action, so the bot's
     /// word is not enough for something that stays.
     pub(crate) fn ask_person_first(&'static self, job: &Job, ask: &Ask, kind: Option<&str>, wait: Duration) -> Result<()> {
+        let state = State::load(&state_path())?;
+        let bot = state.bot(&job.bot).ok_or("This bot is not in the crew any more")?;
+        // A second call costs a request of the plan, which is a lot when the person is away for hours.
+        let waits = self.is_strict() && harness::find(&bot.harness).is_some_and(harness::Harness::waits_in_gateway);
+        let wait = if waits { Duration::from_secs(AWAY_SECONDS) } else { wait };
         let approval = match self.approvals.same(job.turn, ask) {
             Some(approval) => approval,
             None => {
                 let approval = self.approvals.add(&job.chat, &job.bot, job.turn, ask, kind, &bot_dir(&job.bot).join(FILES));
-                let state = State::load(&state_path())?;
-                self.announce(job, state.bot(&job.bot).ok_or("This bot is not in the crew any more")?, &approval);
+                if self.is_strict() {
+                    self.approvals.wait_longer();
+                }
+                self.announce(job, bot, &approval);
                 approval
             }
         };
@@ -200,7 +207,7 @@ impl Crewdy {
 
     /// Returns when a rule, the class of the action, or the person allows it.
     pub(crate) fn permit(&'static self, job: &Job, ask: &Ask, wait: Duration) -> Result<()> {
-        match approvals::judge(&self.db, &job.bot, ask, &data_dir(), &bot_dir(&job.bot).join(FILES), &Walls::default())? {
+        match self.judge(&job.bot, ask, &Walls::default())? {
             Verdict::Allow => self.decided(job, ask, "rule", true),
             Verdict::Pass => Ok(()),
             Verdict::Refuse => self.decided(job, ask, "rule", false),

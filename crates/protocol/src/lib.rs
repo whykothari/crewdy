@@ -13,6 +13,9 @@ pub const TRAINING: &str = "training";
 /// The backend sends this event with a menu command ID, such as "back".
 pub const MENU: &str = "menu";
 
+/// The backend sends this event with an `Island` when the mouse comes to the notch or leaves it, and when the screen changes.
+pub const ISLAND: &str = "island";
+
 /// The number of status lines in `View::lines`.
 pub const LINES: usize = 4;
 
@@ -40,7 +43,7 @@ pub struct Exchange {
     /// Why the turn failed, or what stopped it.
     pub error: String,
     /// Who sent the prompt: "user", "routine:<id>", "bot:<id>" for a bot that asked, or "interview" and "hello" when a bot
-    /// speaks first.
+    /// speaks first, and "idea" for work that the bot suggested and the person started.
     pub origin: String,
     /// The name of the harness that answered.
     pub harness: String,
@@ -467,6 +470,60 @@ pub struct Page {
     pub chat: String,
 }
 
+/// What the person wrote about a part of a page.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Comment {
+    pub id: i64,
+    pub page: i64,
+    /// The words that the person selected, as the page showed them.
+    pub quote: String,
+    /// Which one it is when the page has the same words more than once. 0 is the first.
+    pub place: u32,
+    pub text: String,
+    /// "sent", "answered", "failed", or "gone" when its message is not in the history any more.
+    pub state: String,
+    /// The turn that answers it, and the chat of that turn.
+    pub turn: i64,
+    pub chat: String,
+    pub created: u64,
+}
+
+/// Work that a bot suggests. It starts only when the person says so.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Idea {
+    pub id: i64,
+    pub bot: String,
+    pub title: String,
+    pub why: String,
+    /// The exact prompt that Start sends.
+    pub prompt: String,
+    pub created: u64,
+}
+
+/// A turn that ended while the person was away.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Finished {
+    pub turn: i64,
+    pub chat: String,
+    pub bot: String,
+    /// The start of the prompt, or of the reply when the bot spoke first.
+    pub title: String,
+    pub failed: bool,
+}
+
+/// What the person finds when they are back.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Back {
+    /// When they left.
+    pub since: u64,
+    /// The newest first.
+    pub finished: Vec<Finished>,
+}
+
 /// Instructions that the person runs by name.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -723,6 +780,24 @@ pub struct BotView {
     pub breaks_quiet: bool,
     /// The preset of the limits that hold for this bot: "strict", "standard", or "open".
     pub sandbox: String,
+    /// Crewdy asks this bot once a day for work that it could do.
+    pub suggests: bool,
+}
+
+/// The Telegram bot that brings the messages from the phone of the person.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Phone {
+    /// The name of the Telegram bot. Empty when none is connected.
+    pub name: String,
+    /// The first name of the account that can write. Empty before it sent the code.
+    pub person: String,
+    /// The code that the person must send now, or empty.
+    pub code: String,
+    /// Why messages do not come or go now, or empty.
+    pub problem: String,
+    /// Reminders, notices, and actions that wait also go to the phone.
+    pub notices: bool,
 }
 
 /// Everything that the window shows.
@@ -757,6 +832,10 @@ pub struct View {
     pub speaking: Option<String>,
     /// The chat that can be answered now with no wake name, after its bot spoke.
     pub answering: Option<String>,
+    /// The person holds the key to speak a text in any app.
+    pub typing: bool,
+    /// A picture of the screen waits for the quick chat, which gets it with `take_picture`.
+    pub picture: bool,
     /// Crewdy stopped with an error the last time, and the person can report it.
     pub crashed: bool,
     pub approvals: Vec<Approval>,
@@ -766,6 +845,10 @@ pub struct View {
     pub proposals: Vec<Memory>,
     /// Approvals and tasks that wait for the person, in all chats.
     pub needs: usize,
+    /// The person said that they are away.
+    pub away: bool,
+    /// What happened while the person was away, until they close it.
+    pub back: Option<Back>,
 }
 
 /// How far the download of the speech models is.
@@ -817,6 +900,15 @@ pub struct Settings {
     pub sandbox: Sandbox,
     /// Crewdy offers to send a report after an error.
     pub bug_reports: bool,
+    /// The bots show at the notch while they work. macOS only.
+    pub island: bool,
+    /// The keys that open the quick chat from any app, such as "ctrl+option+space", or empty. With Shift they also pick a part
+    /// of the screen. macOS only.
+    pub quick_keys: String,
+    /// The key to hold and speak a text in any app: "fn", "right_option", or empty. macOS only.
+    pub hold_key: String,
+    /// While the person is away, more actions ask and no bot starts new scheduled work.
+    pub stricter_away: bool,
 }
 
 impl Default for Settings {
@@ -843,6 +935,10 @@ impl Default for Settings {
             setup_servers: false,
             sandbox: Sandbox::default(),
             bug_reports: true,
+            island: true,
+            quick_keys: "ctrl+option+space".into(),
+            hold_key: String::new(),
+            stricter_away: false,
         }
     }
 }
@@ -851,6 +947,26 @@ impl Default for Settings {
 pub struct About {
     pub version: String,
     pub data_folder: String,
+    /// Crewdy can show the island, take keys from any app, and type in other apps.
+    pub desk: bool,
+}
+
+/// The island at the notch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Island {
+    /// The mouse is on it, so it shows its list.
+    pub open: bool,
+    /// The size of the notch in points. 0 on a screen with none.
+    pub notch_width: f64,
+    pub notch_height: f64,
+}
+
+/// A picture of a part of the screen.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Picture {
+    pub name: String,
+    /// The PNG in Base64.
+    pub data: String,
 }
 
 /// The path of the WebSocket on the Crewdy server.

@@ -8,8 +8,8 @@ use crate::approvals::Ask;
 use crate::memory::{self, New};
 use crate::outside;
 use crate::state::State;
-use crate::turns::{Job, Lane, NOTIFY};
-use crate::{apps, browser, data_dir, hash, history, only_mine, pages, routines, state_path, tasks};
+use crate::turns::{Job, Lane, NOTIFY, USER};
+use crate::{apps, browser, data_dir, hash, history, ideas, only_mine, pages, routines, state_path, tasks};
 use crewdy_protocol::{OutsideAgent, Page, Routine};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -303,6 +303,36 @@ fn tools() -> Vec<Value> {
             &[("reason", "string", "Why you need it, in one short sentence.")],
             &["reason"],
         ),
+        tool(
+            "create_skill",
+            "Save instructions that the person can run later as /name in this chat. Use it only when they ask for it. They see the full text and say yes first. A skill that exists cannot change.",
+            &[
+                ("name", "string", "Lowercase letters, digits, and hyphens, such as weekly-report."),
+                ("description", "string", "What it does, in one line."),
+                ("instructions", "string", "What to do each time, in full, so that it is clear with no other context."),
+            ],
+            &["name", "description", "instructions"],
+        ),
+        tool(
+            "create_bot",
+            "Add a new bot to the person's crew, for work that needs its own chat and role. Use it only when they ask for it. They see the full text and say yes first. The new bot has strict limits and no apps.",
+            &[
+                ("name", "string", "2 to 20 English letters or spaces. It is also the word that wakes the bot."),
+                ("role", "string", "Its job in one line."),
+                ("instructions", "string", "How it works, in full. It does not know this chat."),
+            ],
+            &["name", "role", "instructions"],
+        ),
+        tool(
+            ideas::SUGGEST,
+            "Suggest work that you could do for the person. It works only when Crewdy asks you for ideas. The person sees it in Tasks and starts it or not.",
+            &[
+                ("title", "string", "The work in a few words."),
+                ("why", "string", "One sentence with what you saw that makes it useful now."),
+                ("prompt", "string", "The exact prompt that you get when the person starts it."),
+            ],
+            &["title", "why", "prompt"],
+        ),
         tool("pause_routine", "Pause or resume one of your routines when the person asks for it.", &[("id", "integer", "The number of the routine."), ("on", "boolean", "False pauses it. True resumes it.")], &["id", "on"]),
     ]
 }
@@ -333,6 +363,11 @@ impl Crewdy {
     /// The tools of the agent that works on a turn.
     fn tools_of(&self, job: &Job) -> Result<Vec<Value>> {
         let mut tools = tools();
+        if job.ideas_after.is_some() {
+            tools.retain(|tool| ideas::may_use(tool["name"].as_str().unwrap_or_default()));
+            return Ok(tools);
+        }
+        tools.retain(|tool| tool["name"] != ideas::SUGGEST);
         if self.group_of(job)?.is_none() {
             tools.retain(|tool| !GROUP_TOOLS.contains(&tool["name"].as_str().unwrap_or_default()));
         }
@@ -384,21 +419,30 @@ impl Crewdy {
         Ok(Some(json!({"jsonrpc": "2.0", "id": id, "result": result})))
     }
 
-    /// Only the person's words in the chat can change what stays. This stops a page that tells the bot to do it.
+    /// Only the person's words in the chat can change what stays. This stops a page that tells the bot to do it. The words of a
+    /// message from the phone count for that message alone, and what they ask for waits for a yes in Crewdy.
     fn needs_words(&self, job: &Job, input: &Value) -> Result<()> {
-        if memory::person_said(&self.db, &job.chat, text(input, "evidence"))? {
+        let evidence = text(input, "evidence");
+        let from_phone = || -> Result<bool> {
+            Ok(self.is_from_phone(job.turn) && memory::is_quote(evidence, [history::turn(&self.db, job.turn)?.1.prompt.as_str()].into_iter()))
+        };
+        if memory::person_said(&self.db, &job.chat, evidence)? || from_phone()? {
             return Ok(());
         }
         Err("The evidence is not in the person's own messages in this chat. Copy their exact words, or do not do this.".into())
     }
 
     fn run_tool(&'static self, job: &Job, name: &str, input: &Value) -> Result<String> {
+        if job.ideas_after.is_some() && !ideas::may_use(name) {
+            return Err(format!("You can only read and call {} in this turn", ideas::SUGGEST).into());
+        }
         match name {
             "remember" => {
                 self.only_for_person(job)?;
                 self.needs_words(job, input)?;
-                // "Remember that…" is the person's yes. Any other fact waits for it.
-                let confirmed = memory::is_order(&job.text, text(input, "text"));
+                // "Remember that…" is the person's yes, when they write it at the computer. Any other fact waits for it. The bot
+                // wrote the prompt of an idea.
+                let confirmed = history::origin(&self.db, job.turn)? == USER && memory::is_order(&job.text, text(input, "text"));
                 let only_me = input["only_me"] == true;
                 let id = memory::add(&self.db, &New {
                     text: text(input, "text"),
@@ -524,11 +568,21 @@ impl Crewdy {
                 }
                 routine.on = input["on"] == true;
                 if routine.on {
+                    self.starts_work()?;
                     self.ask_first(job, name, &routine_card(&routine))?;
                 }
                 routines::save(&self.db, &routine)?;
                 Ok(if routine.on { "It runs again." } else { "Paused." }.into())
             }
+            "create_skill" => {
+                self.only_for_person(job)?;
+                self.make_skill(job, name, text(input, "name"), text(input, "description"), text(input, "instructions"))
+            }
+            "create_bot" => {
+                self.only_for_person(job)?;
+                self.make_bot(job, name, text(input, "name"), text(input, "role"), text(input, "instructions"))
+            }
+            ideas::SUGGEST => self.suggest_work(job, text(input, "title"), text(input, "why"), text(input, "prompt")),
             browser::OPEN | browser::READ | browser::ACT | browser::LOGIN => self.use_browser(job, name, input),
             _ if apps::is_app_tool(name) => self.call_app(job, name, input),
             _ => Err(format!("Crewdy has no tool {name}").into()),
@@ -536,6 +590,7 @@ impl Crewdy {
     }
 
     fn add_routine(&'static self, job: &Job, tool: &str, routine: &Routine) -> Result<String> {
+        self.starts_work()?;
         routines::check(&self.db, routine)?;
         self.ask_first(job, tool, &routine_card(routine))?;
         let id = routines::save(&self.db, routine)?;
@@ -554,12 +609,12 @@ impl Crewdy {
     }
 
     /// Asks the person before a tool of Crewdy does something that stays.
-    fn ask_first(&'static self, job: &Job, tool: &str, detail: &str) -> Result<()> {
+    pub(crate) fn ask_first(&'static self, job: &Job, tool: &str, detail: &str) -> Result<()> {
         let ask = Ask { tool: tool.into(), input: detail.into(), own: true, ..Ask::default() };
         self.ask_person_first(job, &ask, None, WAIT)
     }
 
-    /// A routine or another bot must not make more routines, because the person did not ask for them.
+    /// A routine or another bot must not make routines, skills, or bots, because the person did not ask for them.
     fn only_for_person(&self, job: &Job) -> Result<()> {
         if job.lane == Lane::Person { Ok(()) } else { Err("Only the person can ask for this, in a chat".into()) }
     }

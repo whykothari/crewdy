@@ -3,7 +3,7 @@ const COLORS = [["charcoal", "#322F2B"], ["moss", "#51592C"], ["terracotta", "#C
   ["slate", "#50667C"], ["cobalt", "#4767BC"], ["ice-blue", "#9BBFD7"], ["deep-teal", "#327871"], ["sage", "#8AA88B"], ["ochre", "#C69C46"],
   ["peach", "#E7A58E"], ["rose", "#BB7888"], ["berry", "#934862"], ["plum", "#765A91"]];
 const newBot = (id, name, change = {}) => ({ id, name, color: "cobalt", harness: "claude", harness_name: "Claude Code", role: "", model: "", effort: "", avatar: null, voice: null, speed: 1,
-  name_problem: null, has_word: false, primary: false, pinned: false, hidden: false, unread: false, breaks_quiet: false, ...change });
+  name_problem: null, has_word: false, primary: false, pinned: false, hidden: false, unread: false, breaks_quiet: false, suggests: false, ...change });
 const views = {
   page: "NOVA",
   bots: [newBot("NOVA", "Nova", { has_word: true }), newBot("GROK", "Grok", { color: "terracotta" })],
@@ -23,10 +23,12 @@ const views = {
     { harness: "Claude Code", model: "claude-opus-5-6", tokens: { input: 1200, output: 80 }, time: 1762880400, prompt: "What is the weather", answer: "Sunny and 18 degrees.", choices: [], answered: 1762880412 },
     { time: 1762884000, prompt: "What is on my calendar today", answer: "You have two meetings: design review at 10 and a call with Sam at 2.", choices: [], answered: 1762884019 } ] },
   approvals: [],
+  away: false,
+  back: null,
 };
 window.calls = [];
 const mockSettings = { launch_at_login: false, menu_bar: true, appearance: "system", voice: null, speed: 1, speak_replies: true, listening: true, wake_sound: true, audit_days: 90, history_days: 0, learn_memories: true,
-  quiet_from: "", quiet_to: "", spoken_per_hour: 6 };
+  quiet_from: "", quiet_to: "", spoken_per_hour: 6, stricter_away: false };
 window.mockSettings = () => mockSettings;
 const profiles = {};
 let rules = [];

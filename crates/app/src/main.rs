@@ -2,6 +2,11 @@
 //! `crewdy_core::api`, and the window reaches them through the server in crates/server, the same way a browser
 //! and the tests do. This crate adds only what needs Tauri: the window, the tray, the menu, and the clipboard.
 
+mod desk;
+#[cfg(target_os = "macos")]
+mod mac;
+
+use crate::desk::{Desk, QUICK};
 use crewdy_core::api::{self, Crewdy, Host, STATUS};
 use crewdy_core::platform::{self, Sound};
 use crewdy_core::speech::{Engine, SENTENCE};
@@ -17,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
@@ -82,19 +87,57 @@ impl Host for AppHost {
         if let Some(tray) = self.app.tray_by_id(TRAY) {
             let _ = tray.set_visible(settings.menu_bar);
         }
-        if let Some(window) = self.app.get_webview_window(WINDOW) {
-            let _ = window.set_theme(match settings.appearance.as_str() {
-                "light" => Some(tauri::Theme::Light),
-                "dark" => Some(tauri::Theme::Dark),
-                _ => None,
-            });
+        for window in [WINDOW, QUICK].iter().filter_map(|label| self.app.get_webview_window(label)) {
+            let _ = window.set_theme(desk::theme(settings));
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(desk) = self.app.try_state::<Desk>() {
+            desk.apply(&self.app, settings);
         }
     }
 
     fn page_in_view(&self) -> bool {
-        self.app
-            .get_webview_window(WINDOW)
-            .is_some_and(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false))
+        desk::page_in_view(&self.app)
+    }
+
+    fn pick_screen(&self) -> Result<Option<Vec<u8>>> {
+        desk::pick_screen(&self.app)
+    }
+
+    fn show_app(&self) {
+        desk::close_quick(&self.app);
+        show_window(&self.app);
+    }
+
+    fn hide_quick(&self) {
+        desk::hide_quick(&self.app);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn has_desk(&self) -> bool {
+        true
+    }
+
+    #[cfg(target_os = "macos")]
+    fn can_type(&self) -> bool {
+        mac::can_type(false)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn ask_to_type(&self) {
+        mac::can_type(true);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn type_text(&self, text: &str) -> Result<()> {
+        Ok(mac::type_text(text)?)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn island_shape(&self, width: f64, height: f64) {
+        if let Some(desk) = self.app.try_state::<Desk>() {
+            desk.set_shape(width, height);
+        }
     }
 }
 
@@ -170,6 +213,24 @@ impl Host for TestHost {
 
     fn opens_local_pages(&self) -> bool {
         true
+    }
+
+    fn has_desk(&self) -> bool {
+        true
+    }
+
+    /// The icon of Crewdy stands for the part that the person picked.
+    fn pick_screen(&self) -> Result<Option<Vec<u8>>> {
+        Ok(Some(include_bytes!("../icons/icon.png").to_vec()))
+    }
+
+    fn show_app(&self) {
+        eprintln!("show the main window");
+    }
+
+    /// The tests start a Telegram of their own.
+    fn telegram(&self) -> String {
+        std::env::var("CREWDY_TEST_TELEGRAM").unwrap_or_else(|_| "http://127.0.0.1:1".into())
     }
 }
 
@@ -320,6 +381,7 @@ fn tray(handle: &AppHandle, crewdy: &'static Crewdy) -> Result<()> {
     menu.append_items(&[
         &PredefinedMenuItem::separator(handle)?,
         &item("open", "Open Crewdy")?,
+        &item(QUICK, "Quick Chat")?,
         &talk,
         &listen_toggle,
         &PredefinedMenuItem::separator(handle)?,
@@ -338,9 +400,16 @@ fn tray(handle: &AppHandle, crewdy: &'static Crewdy) -> Result<()> {
         .icon_as_template(mac)
         .tooltip("Crewdy")
         .menu(&menu)
-        .show_menu_on_left_click(true)
+        // On macOS a click opens the quick chat, and a right click opens the menu. Linux sends no clicks.
+        .show_menu_on_left_click(!mac)
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                desk::toggle_quick(tray.app_handle());
+            }
+        })
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "open" => show_window(app),
+            QUICK => desk::toggle_quick(app),
             "talk" => {
                 if !crewdy.talk() {
                     show_window(app);
@@ -358,7 +427,7 @@ fn tray(handle: &AppHandle, crewdy: &'static Crewdy) -> Result<()> {
     Ok(())
 }
 
-fn start(app: &mut tauri::App, starts: Option<UnixListener>) -> Result<()> {
+fn start(app: &mut tauri::App, starts: Option<UnixListener>, quick: bool) -> Result<()> {
     let handle = app.handle().clone();
     let events = Events::default();
     let host = AppHost { app: handle.clone(), events: events.clone() };
@@ -375,7 +444,7 @@ fn start(app: &mut tauri::App, starts: Option<UnixListener>) -> Result<()> {
     });
 
     #[cfg(target_os = "macos")]
-    app_menu(&handle, events)?;
+    app_menu(&handle, events.clone())?;
 
     // Crewdy opens on the primary bot, as a messages app opens on its main chat.
     let path = state_path();
@@ -399,7 +468,7 @@ fn start(app: &mut tauri::App, starts: Option<UnixListener>) -> Result<()> {
         .disable_drag_drop_handler()
         // The script above gives the token to each page that opens here, so only the own page can open. A file that the
         // person drops can be a page too.
-        .on_navigation(|url| url.scheme() == "tauri")
+        .on_navigation(desk::is_own_page)
         .inner_size(1180.0, 720.0)
         .min_inner_size(820.0, 520.0);
     // On macOS the page draws its own top bar under the window buttons.
@@ -409,12 +478,15 @@ fn start(app: &mut tauri::App, starts: Option<UnixListener>) -> Result<()> {
         .hidden_title(true)
         .traffic_light_position(tauri::LogicalPosition::new(16.0, 19.0));
     window.build()?;
+    handle.manage(Desk::new(crewdy, events, connect));
+    #[cfg(target_os = "macos")]
+    desk::watch(&handle);
     crewdy.apply_settings(&settings::load());
-    show_window(&handle);
+    if quick { desk::toggle_quick(&handle) } else { show_window(&handle) }
     if let Some(starts) = starts {
         thread::spawn(move || {
-            while starts.accept().is_ok() {
-                show_window(&handle);
+            while let Ok((other, _)) = starts.accept() {
+                if platform::wants_quick(other) { desk::toggle_quick(&handle) } else { show_window(&handle) }
             }
         });
     }
@@ -426,10 +498,10 @@ fn can_come_back() -> bool {
     cfg!(target_os = "macos") || (settings::load().menu_bar && !platform::is_gnome())
 }
 
-/// Runs the app. When Crewdy runs already, that one shows its window and this one ends.
-fn run_app() -> Result<()> {
+/// Runs the app. When Crewdy runs already, that one shows its window or the quick chat, and this one ends.
+fn run_app(quick: bool) -> Result<()> {
     std::fs::create_dir_all(data_dir())?;
-    let starts = match platform::claim(&data_dir().join("crewdy.sock")) {
+    let starts = match platform::claim(&data_dir().join("crewdy.sock"), quick) {
         Ok(None) => return Ok(()),
         Ok(starts) => starts,
         Err(error) => {
@@ -440,12 +512,16 @@ fn run_app() -> Result<()> {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
         // The page calls no Tauri command. It sends every command over the server's WebSocket.
-        .setup(|app| start(app, starts).map_err(|error| error as Box<dyn std::error::Error>))
+        .setup(move |app| start(app, starts, quick).map_err(|error| error as Box<dyn std::error::Error>))
         .on_window_event(|window, event| {
             // Closing the window keeps Crewdy listening in the menu bar.
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = if can_come_back() { window.hide() } else { window.minimize() };
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    let _ = if can_come_back() || window.label() == QUICK { window.hide() } else { window.minimize() };
+                }
+                WindowEvent::Focused(false) if window.label() == QUICK => desk::left_quick(window.app_handle()),
+                _ => {}
             }
         })
         .build(tauri::generate_context!())?;
@@ -462,21 +538,24 @@ fn run_app() -> Result<()> {
     Ok(())
 }
 
+fn start_app(quick: bool) -> Result<()> {
+    crewdy_core::move_old_data()?;
+    crewdy_core::watch_crashes();
+    run_app(quick)
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.split_first() {
         Some((command, rest)) if command == "serve" => serve(rest),
         Some((command, [])) if command == "fetch-models" => crewdy_core::models::fetch_in_terminal(),
         Some((command, [])) if command == "mcp" => crewdy_core::outside::pass_on(),
-        None => {
-            crewdy_core::move_old_data()?;
-            crewdy_core::watch_crashes();
-            run_app()
-        }
+        Some((command, [])) if command == "quick" => start_app(true),
+        None => start_app(false),
         Some((command, name)) if command == "add" && !name.is_empty() => {
             crewdy_core::move_old_data()?;
             add_word(&name.join(" "))
         }
-        _ => Err("usage: crewdy [add <name> | fetch-models | mcp | serve --test [--port <port>] [--site <folder>]]".into()),
+        _ => Err("usage: crewdy [quick | add <name> | fetch-models | mcp | serve --test [--port <port>] [--site <folder>]]".into()),
     }
 }

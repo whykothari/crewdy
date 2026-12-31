@@ -83,13 +83,24 @@ pub fn list(db: &Db) -> Result<Vec<Skill>> {
     Ok(names.iter().filter_map(|name| read(db, name).ok()).collect())
 }
 
-pub fn save(db: &Db, skill: &Skill) -> Result<()> {
+/// True when something has this name on disk, also a file that Crewdy cannot read.
+pub fn exists(name: &str) -> bool {
+    folder().join(name).exists()
+}
+
+pub fn check(skill: &Skill) -> Result<()> {
     check_name(&skill.name)?;
-    let about = skill.description.split_whitespace().collect::<Vec<_>>().join(" ");
-    let text = skill.instructions.trim();
-    if text.is_empty() || text.chars().count() > TEXT_LIMIT {
+    let length = skill.instructions.trim().chars().count();
+    if length == 0 || length > TEXT_LIMIT {
         return Err(format!("Use 1 to {TEXT_LIMIT} characters for the instructions").into());
     }
+    Ok(())
+}
+
+pub fn save(db: &Db, skill: &Skill) -> Result<()> {
+    check(skill)?;
+    let about = skill.description.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = skill.instructions.trim();
     let place = folder().join(&skill.name);
     std::fs::create_dir_all(&place)?;
     let path = place.join("SKILL.md");

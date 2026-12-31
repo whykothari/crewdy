@@ -10,7 +10,7 @@ use crate::platform::Sound;
 use crate::sandbox::{self, Walls};
 use crate::state::{Bot, State};
 use crate::delegate::{self, Thread};
-use crate::{Result, attached, audit, bot_dir, chats, data_dir, files, made, memory, only_mine, profile, routines, settings, setup, skills, state_path, tasks};
+use crate::{Result, attached, audit, bot_dir, chats, comments, files, ideas, made, memory, only_mine, phone, profile, routines, settings, setup, skills, state_path, tasks};
 use crewdy_protocol::{Approval, BotFile, Exchange, NOTICE, Notice, STREAM, Stream, Tokens};
 use serde_json::json;
 use std::collections::{HashMap, VecDeque};
@@ -35,6 +35,8 @@ const CHOICE_END: &str = "]]";
 const CHOICES: usize = 6;
 /// The origin of the turn where a new bot speaks first.
 const INTERVIEW: &str = "interview";
+/// The origin of a prompt that the person wrote.
+pub const USER: &str = "user";
 const INTERVIEW_PROMPT: &str = "\
 This is your first talk with the person, and they did not write this message. You speak first. Greet them in one line \
 with your name and your role. Then ask three short questions, in one message, about them and what they want from you. \
@@ -77,12 +79,14 @@ pub struct Job {
     /// The bots that wait for this turn, the first one first.
     pub chain: Vec<String>,
     pub thread: Arc<Thread>,
+    /// Set in a round of ideas, which can only read: the last idea before it.
+    pub ideas_after: Option<i64>,
 }
 
 impl Job {
     pub fn new(turn: i64, chat: &str, bot: &str, text: String, lane: Lane) -> Self {
         let (chat, bot) = (chat.into(), bot.into());
-        Self { turn, chat, bot, text, lane, paused: false, urgent: false, chain: Vec::new(), thread: Arc::default() }
+        Self { turn, chat, bot, text, lane, paused: false, urgent: false, chain: Vec::new(), thread: Arc::default(), ideas_after: None }
     }
 
     /// The chat that the agent's session belongs to. A bot that answers another bot gets only the request and not the
@@ -263,7 +267,7 @@ pub fn block(name: &str, text: &str) -> String {
 }
 
 /// The turns that the session of `bot` has not seen: the newest in full, the older ones as short lines.
-fn handoff(turns: &[Exchange], bot: &str, name_of: impl Fn(&str) -> String) -> String {
+pub(crate) fn handoff(turns: &[Exchange], bot: &str, name_of: impl Fn(&str) -> String) -> String {
     let (mut parts, mut length) = (Vec::new(), 0);
     for turn in turns.iter().rev() {
         let name = name_of(&turn.bot);
@@ -394,6 +398,9 @@ impl Live<'_> {
     fn ask_person(&self, ask: &Ask, kind: Option<&str>) -> Decision {
         let folder = bot_dir(&self.job.bot).join(FILES);
         let approval = self.crewdy.approvals.add(&self.job.chat, &self.job.bot, self.job.turn, ask, kind, &folder);
+        if self.crewdy.is_strict() {
+            self.crewdy.approvals.wait_longer();
+        }
         self.save(history::set_status(&self.crewdy.db, self.job.turn, "waiting"));
         self.crewdy.announce(self.job, self.bot, &approval);
         let choice = self.crewdy.approvals.wait(&approval, self.stop);
@@ -453,10 +460,14 @@ impl Listen for Live<'_> {
 
     fn ask(&self, ask: Ask) -> Decision {
         if ask.own {
+            // An agent calls a tool of the gateway again and again while the person decides. With a person who is away for
+            // hours, that would use up the plan. An agent that does not ask here waits in the gateway.
+            if self.crewdy.is_strict() {
+                self.crewdy.approvals.hold(self.job.turn, &ask.tool, self.stop);
+            }
             return self.decided(&ask, "Crewdy", true);
         }
-        let folder = bot_dir(&self.job.bot).join(FILES);
-        match approvals::judge(&self.crewdy.db, &self.job.bot, &ask, &data_dir(), &folder, &Walls::new(&sandbox::of(self.bot))) {
+        match self.crewdy.judge(&self.job.bot, &ask, &Walls::new(&sandbox::of(self.bot))) {
             Ok(Verdict::Allow) => self.decided(&ask, "rule", true),
             Ok(Verdict::Pass) => Decision::Pass,
             Ok(Verdict::Refuse) => self.decided(&ask, "rule", false),
@@ -481,7 +492,9 @@ impl Crewdy {
     pub(crate) fn queue_prompt(&'static self, chat: &str, bot: &str, shown: &str, text: String, origin: &str, attached: &[BotFile]) -> Result<i64> {
         let turn = history::add(&self.db, chat, bot, origin, shown, "queued")?;
         files::add(&self.db, turn, false, attached)?;
-        tasks::answered(&self.db, bot, chat, turn)?;
+        if [USER, phone::ORIGIN].contains(&origin) {
+            tasks::answered(&self.db, bot, chat, turn)?;
+        }
         self.queue_job(Job::new(turn, chat, bot, text, Lane::Person));
         Ok(turn)
     }
@@ -626,6 +639,7 @@ impl Crewdy {
                 files: &files,
                 model: &bot.model,
                 effort: &bot.effort,
+                only_reads: false,
             };
             match harness.run(&turn, live, live.stop) {
                 Err(Halt::NoSession) if session.is_some() => {
@@ -677,6 +691,8 @@ impl Crewdy {
                 self.show(REPLY, format!("{}: {answer}", bot.name));
                 self.show_idle();
                 match job.lane {
+                    // The person reads it on the phone, and nobody may be at the computer.
+                    Lane::Person if self.is_from_phone(job.turn) => {}
                     Lane::Person => {
                         self.notify(&job.chat, &bot.name, &answer, "info");
                         // The last part is the answer. The parts before a tool are only what the bot did.
@@ -701,7 +717,7 @@ impl Crewdy {
                 }
             }
             "failed" => {
-                if job.lane != Lane::Background || !self.is_quiet() {
+                if (job.lane != Lane::Background || !self.is_quiet()) && !self.is_from_phone(job.turn) {
                     self.host.play(Sound::Refused);
                 }
                 self.show(STATUS, format!("{}: {error}", bot.name));
@@ -725,7 +741,8 @@ impl Crewdy {
         let line = format!("{} asks: {}", bot.name, approval.title.to_lowercase());
         self.show(STATUS, line.clone());
         self.notify(&job.chat, &line, &approval.detail, "urgent");
-        if job.lane != Lane::Background {
+        self.ask_on_phone(job.turn, &bot.name, approval.sensitive.as_deref());
+        if job.lane != Lane::Background && !self.is_from_phone(job.turn) {
             self.host.play(Sound::Wake);
             let answer = if approval.sensitive.is_some() || approval.has_file {
                 "Click to decide.".into()
@@ -755,6 +772,9 @@ impl Crewdy {
     /// A message that a bot starts. "info" only marks the chat, "notice" also shows it with a tone, and "urgent" says it.
     pub(crate) fn tell(&'static self, chat: &str, bot: &Bot, text: &str, level: &str) {
         self.mark_message(chat, true);
+        if level != "info" {
+            self.notice_on_phone(&bot.name, text);
+        }
         let quiet = self.is_quiet();
         if level == "urgent" || (level == "notice" && !quiet) {
             self.notify(chat, &bot.name, text, level);
@@ -803,6 +823,7 @@ impl Crewdy {
         if let Err(error) = saved {
             self.show(STATUS, error.to_string());
         }
+        self.answer_phone(turn, ending.answer, ending.error);
     }
 
     /// Ends each turn that `matches`, running or not.
@@ -832,8 +853,12 @@ impl Crewdy {
             return self.start_routine(&routine, "Tried again", &before, Some(turn));
         }
         // The words of a bot or of an outside agent do not become the person's words when the person tries again.
-        let (lane, text) = if history::author(&old.origin, |id| id.into()).is_some() {
+        let (lane, text) = if old.origin == ideas::ORIGIN {
+            (Lane::Person, ideas::request(&old.prompt))
+        } else if history::author(&old.origin, |id| id.into()).is_some() {
             (Lane::Bot, delegate::request(&old.origin, &old.prompt, |id| self.name_of(id)))
+        } else if let Some(comment) = comments::again(&self.db, turn, &old.prompt)? {
+            (Lane::Person, comment)
         } else {
             (Lane::Person, skills::expand(&self.skills_for(&old.prompt)?, &old.bot, &old.prompt)?)
         };
@@ -841,6 +866,7 @@ impl Crewdy {
         let new = history::add(&self.db, &chat, &old.bot, &history::origin(&self.db, turn)?, &old.prompt, "queued")?;
         files::add(&self.db, new, false, &old.attached)?;
         tasks::move_turn(&self.db, turn, new)?;
+        comments::move_turn(&self.db, turn, new)?;
         self.queue_job(Job::new(new, &chat, &old.bot, before + &text, lane));
         Ok(())
     }
