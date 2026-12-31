@@ -317,6 +317,7 @@ const PROMPT_LINES = 8;
 const drafts = new Map();
 let chatBot = null;
 let sending = false;
+let sent = Promise.resolve();
 
 function duration(seconds) {
   if (seconds < 60) return `${Math.max(1, seconds)}s`;
@@ -1265,7 +1266,9 @@ async function send(assistant, text, extra = {}) {
   stickToEnd = true;
   redraw();
   try {
-    await invoke("send_prompt", { bot: assistant.id, text, ...extra });
+    const asked = invoke("send_prompt", { bot: assistant.id, text, ...extra });
+    sent = asked.catch(() => {});
+    await asked;
     return true;
   } catch (error) {
     toast(String(error));
@@ -1300,6 +1303,8 @@ async function sendTyped() {
   drawSuggestions();
   if (btwOf(typed) !== null && !lists.has(listName("list_skills", ""))) await loadList("list_skills", "", {});
   const question = hasBtwSkill(assistant) ? null : btwOf(typed);
+  // A person can type the next message before Crewdy has the last one.
+  while (question === null && sending) await sent;
   if (!(await (question === null ? send(assistant, ...withFiles(typed, files)) : askBtw(assistant.id, question)))) {
     box.value = typed;
     attached.files = files;

@@ -271,6 +271,19 @@ await test("Configure voice and Configure wake collapse and keep their state", a
   assert.equal(await page.evaluate(() => document.querySelector("[data-group=wake]").open), false);
 });
 
+await test("two messages that the person sends fast both go out, in their order", async (page) => {
+  const sent = await page.evaluate(async () => {
+    const box = document.getElementById("prompt");
+    for (const text of ["first", "second", "third"]) {
+      box.value = text;
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    }
+    await new Promise((done) => setTimeout(done, 200));
+    return { texts: calls.filter(([cmd]) => cmd === "send_prompt").map(([, { text }]) => text), left: box.value };
+  });
+  assert.deepEqual(sent, { texts: ["first", "second", "third"], left: "" });
+});
+
 await test("a bot is asleep between prompts and working while a prompt waits", async (page) => {
   await page.waitForFunction(() => document.querySelector(".status-card")?.textContent.includes("Asleep"));
   assert.equal(await page.$$eval(".status-art .zz", (nodes) => nodes.length), 2);
