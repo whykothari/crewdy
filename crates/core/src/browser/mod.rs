@@ -43,8 +43,8 @@ const CALL_LIMIT: Duration = Duration::from_secs(48);
 const ASK_LIMIT: Duration = Duration::from_secs(40);
 /// One command of the browser itself.
 const COMMAND: Duration = Duration::from_secs(15);
-/// A browser has this long to start.
-const START_LIMIT: Duration = Duration::from_secs(20);
+/// A browser has this long to start. The first start on a slow computer takes the most.
+const START_LIMIT: Duration = Duration::from_secs(30);
 /// A page has this long to load. The bot can go on with a page that still loads.
 const LOAD: Duration = Duration::from_secs(20);
 /// An action has this long to start a new page.
@@ -907,9 +907,9 @@ fn prepare(browser: &Browser) -> Result<()> {
     let _limit = browser.limit(start + START_LIMIT);
     // A new tab waits until Crewdy closes it, so it loads nothing.
     let attach = json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true, "filter": [{"type": "page"}]});
-    browser.pipe.call("", "Target.setAutoAttach", &attach, COMMAND)?;
+    browser.pipe.call("", "Target.setAutoAttach", &attach, START_LIMIT)?;
     while browser.seen().session.is_empty() {
-        if start.elapsed() > COMMAND {
+        if start.elapsed() > START_LIMIT {
             return Err("it has no tab".into());
         }
         thread::sleep(TICK);
