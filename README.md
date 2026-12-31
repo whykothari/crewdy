@@ -322,6 +322,8 @@ Run every layer and write one report page, `target/test-report/index.html`, with
 ./scripts/test-all.sh
 ```
 
+To run some layers only, name their groups: `rust`, `server-chromium`, `server-webkit`, or `page`. GitHub runs the four groups at the same time.
+
 Unit tests of all crates:
 
 ```bash
@@ -355,7 +357,7 @@ A Linux build check on Debian in Docker, to find Linux build errors from a Mac. 
 ## Roadmap
 
 - An agent for Grok Build.
-- Signed releases with updates, and an `.rpm` package.
+- Signed releases with updates.
 - Remote access, with its own sign-in first.
 
 ## Contributing

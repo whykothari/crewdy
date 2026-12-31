@@ -24,8 +24,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-26]
+        # The groups of test-all.sh. Each one runs on a computer of its own.
+        group: [rust, server-chromium, server-webkit, page]
+    name: ${{ matrix.group }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,8 +39,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev
           npx --yes playwright@1.66.1 install-deps chromium webkit
+      # The page tests use a fake core, so they need no Rust.
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: matrix.group != 'page'
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        if: matrix.group != 'page'
         with:
           path: |
             ~/.cargo/registry
@@ -46,16 +53,27 @@ jobs:
           key: ${{ matrix.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
       # The build script of the speech library downloads it, and that download can fail for a moment.
       - run: for n in 1 2 3; do cargo check -p crewdy-core && exit; sleep 20; done; exit 1
+        if: matrix.group != 'page'
       # Speech tests need the macOS voice and the models, so test-all.sh leaves them out.
       # A test that hangs must stop before the job does, so that the next steps can still show the logs.
-      - run: ./scripts/test-all.sh
-        timeout-minutes: 25
+      - run: ./scripts/test-all.sh ${{ matrix.group }}
+        timeout-minutes: 20
       - name: Show the end of each log
         if: failure()
         run: tail -n 80 target/test-report/logs/*.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: test-report-${{ matrix.os }}
+          name: test-report-${{ matrix.os }}-${{ matrix.group }}
           path: target/test-report
           retention-days: 14
+      # Each pull request can read the cache of main, and all caches share 10 GB. So only main saves one, from the group that
+      # builds everything.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && matrix.group == 'rust' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+            !target/test-report
+          key: ${{ steps.cache.outputs.cache-primary-key }}
