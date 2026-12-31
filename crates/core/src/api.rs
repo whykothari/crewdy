@@ -4,6 +4,7 @@
 
 use crate::approvals::{self, Approvals};
 use crate::apps;
+use crate::away::Away;
 use crate::browser::{Browsers, Logins};
 use crate::calls::Calls;
 use crate::connect::Connections;
@@ -12,13 +13,13 @@ use crate::platform::{self, Sound};
 use crate::speech::{ANSWER_MATCH, Engine, Event, Listener, SENTENCE, VOICE_MATCH, VOICE_MODEL_SIZE, voice_model};
 use crate::state::{self, Bot, State};
 use crate::talk::{self, Conversation, Next, Talk, Talks};
-use crate::turns::{Lane, Queue};
+use crate::turns::{Lane, Queue, USER};
 use crate::gateway::Gateway;
 use crate::harness::Stop;
 use crate::memory::{self, New};
 use crate::outside::{self, Limits};
 use crate::{
-    Result, audit, avatars_dir, bot_dir, browser, bugs, catalog, chats, data_dir, harness, history, mascot, models_dir, only_mine, pages, profile,
+    Result, audit, avatars_dir, bot_dir, browser, bugs, catalog, chats, comments, data_dir, harness, history, ideas, mascot, models_dir, only_mine, pages, profile,
     routines, sandbox, settings, setup, skills, state_path, tasks,
 };
 use crewdy_protocol::{
@@ -134,6 +135,9 @@ pub struct Crewdy {
     pub(crate) limits: Limits,
     pub(crate) browsers: Browsers,
     pub(crate) logins: Logins,
+    pub(crate) away: Away,
+    /// Holds the rounds of ideas to one at a time.
+    pub(crate) rounds: Mutex<()>,
     /// Ends the quiet work, such as finding new memories, when Crewdy quits.
     pub(crate) quiet: Stop,
     /// The agents as the last check found them.
@@ -255,6 +259,7 @@ fn bot_view(state: &State, bot: &Bot) -> BotView {
         state: bot_state(false, 0, None),
         needs: 0,
         breaks_quiet: bot.breaks_quiet,
+        suggests: false,
         sandbox: sandbox::of(bot).preset,
     }
 }
@@ -302,6 +307,8 @@ impl Crewdy {
             limits: Limits::default(),
             browsers: Browsers::default(),
             logins: Logins::default(),
+            away: Away::default(),
+            rounds: Mutex::default(),
             quiet: Stop::default(),
             harnesses: Mutex::new(harness::unchecked()),
             files: Mutex::default(),
@@ -388,6 +395,36 @@ impl Crewdy {
                 Ok(json!(revision))
             }
             "page_versions" => Ok(serde_json::to_value(pages::revisions(&self.db, arg(args, "id")?)?)?),
+            "comment_page" => {
+                let (quote, text): (String, String) = (arg(args, "quote")?, arg(args, "text")?);
+                Ok(json!(self.comment(arg(args, "page")?, &quote, arg(args, "place")?, &text)?))
+            }
+            "page_comments" => Ok(serde_json::to_value(comments::list(&self.db, arg(args, "page")?)?)?),
+            "delete_comment" => {
+                comments::delete(&self.db, arg(args, "id")?)?;
+                self.changed();
+                done()
+            }
+            "list_ideas" => Ok(serde_json::to_value(ideas::open(&self.db)?)?),
+            "set_suggests" => {
+                let bot: String = arg(args, "bot")?;
+                State::load(&state_path())?.bot(&bot).ok_or("This bot is not in your crew")?;
+                ideas::set_on(&self.db, &bot, arg(args, "on")?)?;
+                self.changed();
+                done()
+            }
+            "ask_for_ideas" => Ok(json!(self.ask_for_ideas(&arg::<String>(args, "bot")?)?)),
+            "start_idea" => Ok(json!(self.start_idea(arg(args, "id")?)?)),
+            "drop_idea" => {
+                ideas::take(&self.db, arg(args, "id")?, "dropped")?;
+                self.changed();
+                done()
+            }
+            "set_away" => self.set_away(arg(args, "on")?).and_then(|()| done()),
+            "close_back" => {
+                self.close_back();
+                done()
+            }
             "delete_page" => {
                 pages::delete(&self.db, arg(args, "id")?)?;
                 self.changed();
@@ -757,12 +794,14 @@ impl Crewdy {
             HashMap::new()
         });
         let voice = voice_model(&models_dir());
+        let suggest = ideas::bots(&self.db).unwrap_or_default();
         View {
             bots: state
                 .sidebar_order()
                 .into_iter()
                 .map(|bot| {
                     let mut view = bot_view(&state, bot);
+                    view.suggests = suggest.contains(&view.id);
                     view.needs = needs.iter().filter(|(bot, _)| *bot == view.id).count();
                     let asks = asks.iter().filter(|(bot, _)| *bot == view.id).count();
                     let last = history.get(&view.id).and_then(|turns| turns.last());
@@ -800,6 +839,8 @@ impl Crewdy {
             answering: self.answering.lock().unwrap().clone().filter(|_| self.listening()),
             crashed: bugs::crashed(),
             needs: needs.len(),
+            away: self.chose_away(),
+            back: self.back(),
             approvals,
             logins,
             proposals: memory::list(&self.db, None).unwrap_or_default().into_iter().filter(|memory| !memory.confirmed).collect(),
@@ -1031,6 +1072,7 @@ impl Crewdy {
             })?;
         }
         tasks::delete_of(&self.db, bot)?;
+        ideas::delete_of(&self.db, bot)?;
         pages::keep_of(&self.db, bot)?;
         approvals::remove_rules_of(&self.db, bot)?;
         self.leave_setup(bot)?;
@@ -1152,6 +1194,7 @@ impl Crewdy {
     /// another thread, so the caller does not wait.
     fn deliver(&'static self, chat: &str, text: &str) -> Result<()> {
         let receivers = self.receivers(chat, text)?;
+        self.person_is_here();
         if memory::plain(text) == MEMORIES_OK {
             memory::confirm_interview(&self.db, chat)?;
         }
@@ -1169,7 +1212,7 @@ impl Crewdy {
         self.show(WEEK, week_line(count));
         self.host.play(Sound::Sent);
         for (bot, prompt) in receivers {
-            self.queue_prompt(chat, &bot, text, prompt, Lane::Person, "user")?;
+            self.queue_prompt(chat, &bot, text, prompt, Lane::Person, USER)?;
         }
         Ok(())
     }

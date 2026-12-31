@@ -18,6 +18,8 @@ use std::time::Duration;
 
 /// How long an approval waits for the person.
 const WAIT_SECONDS: u64 = 30 * 60;
+/// How long it waits when the person is away and wants the stricter rules.
+pub const AWAY_SECONDS: u64 = 12 * 60 * 60;
 const TICK: Duration = Duration::from_millis(100);
 pub const LEVELS: [&str; 3] = ["allow", "ask", "never"];
 
@@ -144,6 +146,8 @@ fn title(ask: &Ask) -> String {
         "create_tracker" => "Watch a page".into(),
         "pause_routine" => "Resume a routine".into(),
         "forget" => "Forget a memory".into(),
+        "create_skill" => "Save a skill".into(),
+        "create_bot" => "Make a new bot".into(),
         tool => format!("Use {tool}"),
     }
 }
@@ -310,7 +314,7 @@ impl Approvals {
             let Some(at) = waiting.iter().position(|w| w.approval.id == approval.id) else {
                 return Some(Choice::NoAnswer);
             };
-            let late = now() >= approval.expires;
+            let late = now() >= waiting[at].approval.expires;
             if let Some(choice) = waiting[at].choice.or(late.then_some(Choice::NoAnswer)) {
                 waiting.remove(at);
                 return Some(choice);
@@ -318,6 +322,22 @@ impl Approvals {
             if enough() {
                 return None;
             }
+            waiting = self.decided.wait_timeout(waiting, TICK).unwrap().0;
+        }
+    }
+
+    /// Everything that waits now also waits for a person who is away.
+    pub fn wait_longer(&self) {
+        for w in self.waiting.lock().unwrap().iter_mut() {
+            w.approval.expires = w.approval.created + AWAY_SECONDS;
+        }
+    }
+
+    /// Waits as long as the question of a turn about a tool has no answer.
+    pub fn hold(&self, turn: i64, tool: &str, stop: &Stop) {
+        let open = |w: &Waiting| w.approval.exchange == turn && w.approval.tool == tool && w.choice.is_none() && now() < w.approval.expires;
+        let mut waiting = self.waiting.lock().unwrap();
+        while waiting.iter().any(open) && stop.check().is_ok() {
             waiting = self.decided.wait_timeout(waiting, TICK).unwrap().0;
         }
     }
@@ -469,7 +489,8 @@ mod tests {
         assert!(approvals.decide(&first.id, "once").is_err());
         assert_eq!(approvals.wait(&first, &Stop::default()), Choice::Once);
         assert_eq!(approvals.list().len(), 1);
-        assert_eq!(approvals.wait(&Approval { expires: now(), ..second.clone() }, &Stop::default()), Choice::NoAnswer);
+        approvals.waiting.lock().unwrap()[0].approval.expires = now();
+        assert_eq!(approvals.wait(&second, &Stop::default()), Choice::NoAnswer);
         assert!(approvals.decide(&second.id, "once").is_err());
         let mail = approvals.add("b1", "b1", 1, &shell("mail -s 'Card 4111 1111 1111 1111' sam@example.com"), Some("message"), folder);
         assert!(mail.warnings[0].contains("1111") && !mail.detail.contains("4111"));
@@ -480,6 +501,10 @@ mod tests {
         assert_eq!(approvals.wait_until(&third, || true), None);
         assert_eq!(approvals.same(2, &shell("rm c")), Some(third.clone()));
         assert!(approvals.same(1, &shell("rm c")).is_none());
+        let left = |approvals: &Approvals| approvals.list().iter().find(|one| one.id == third.id).unwrap().expires - third.created;
+        assert_eq!(left(&approvals), WAIT_SECONDS);
+        approvals.wait_longer();
+        assert_eq!(left(&approvals), AWAY_SECONDS);
         approvals.drop_turn(2);
         assert_eq!(approvals.wait_until(&third, || true), Some(Choice::NoAnswer));
     }

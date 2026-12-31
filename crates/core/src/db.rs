@@ -197,6 +197,20 @@ const STEPS: &[&str] = &["
     CREATE TABLE setup (key TEXT PRIMARY KEY, bots TEXT NOT NULL);
 ", "
     ALTER TABLE routines ADD COLUMN steps TEXT NOT NULL DEFAULT '';
+", "
+    -- An idea that the person turned down stays, so the bot does not bring it again.
+    CREATE TABLE ideas (
+        id INTEGER PRIMARY KEY, bot TEXT NOT NULL, title TEXT NOT NULL, why TEXT NOT NULL, prompt TEXT NOT NULL,
+        state TEXT NOT NULL, created INTEGER NOT NULL
+    );
+    CREATE TABLE idea_bots (bot TEXT PRIMARY KEY, is_on INTEGER NOT NULL, asked TEXT NOT NULL DEFAULT '');
+    CREATE TABLE comments (
+        id INTEGER PRIMARY KEY, page INTEGER NOT NULL REFERENCES pages (id) ON DELETE CASCADE, quote TEXT NOT NULL,
+        place INTEGER NOT NULL, text TEXT NOT NULL, turn INTEGER NOT NULL, created INTEGER NOT NULL
+    );
+    CREATE INDEX comments_page ON comments (page);
+    -- The bots that a bot made. A row stays when its bot goes, so the limit for a day holds.
+    CREATE TABLE made_bots (bot TEXT NOT NULL, author TEXT NOT NULL, created INTEGER NOT NULL);
 "];
 
 pub struct Db(Mutex<Connection>);

@@ -63,8 +63,9 @@ fn new_messages(db: &Db, bot: &str) -> Result<(Vec<String>, i64)> {
     let rows: Vec<(i64, String)> =
         query.query_map(params![bot, done], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     let last = rows.last().map_or(done, |row| row.0);
-    let typed = rows.iter().map(|(_, prompt)| memory::typed(prompt).trim()).filter(|text| !text.is_empty());
-    let mut messages: Vec<String> = typed.map(|text| text.chars().take(MESSAGE_LIMIT).collect()).collect();
+    let mut messages: Vec<String> =
+        rows.iter().map(|(_, prompt)| memory::own_words(prompt).trim().chars().take(MESSAGE_LIMIT).collect()).collect();
+    messages.retain(|text| !text.is_empty());
     messages.drain(..messages.len().saturating_sub(NEWEST));
     Ok((messages, last))
 }
@@ -159,6 +160,7 @@ mod tests {
         history::add(&db, "b1", "b1", "user", "one", "done").unwrap();
         history::add(&db, "b1", "b1", "routine:1", "not me", "done").unwrap();
         history::add(&db, "b1", "b1", "user", "Attached file a.txt:\n```\nI like tea\n```", "done").unwrap();
+        history::add(&db, "b1", "b1", "user", "> I like coffee", "done").unwrap();
         let (messages, last) = new_messages(&db, "b1").unwrap();
         assert_eq!(messages, ["one"]);
         db.conn().execute("INSERT INTO learned (bot, turn) VALUES ('b1', ?)", [last]).unwrap();

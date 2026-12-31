@@ -183,6 +183,6 @@ mod tests {
             let turn = Exchange { prompt: "Hi".into(), status: "done".into(), origin: origin.into(), ..Exchange::default() };
             clean(vec![turn], |id| if id == "b2" { "Rex".into() } else { "Ada".into() }).remove(0).author
         };
-        assert_eq!(["user", "routine:4", "bot:b2", "outside:Desk"].map(author), ["Person", "Routine", "Rex", "Desk (outside Crewdy)"]);
+        assert_eq!(["user", "routine:4", "bot:b2", "outside:Desk", "idea"].map(author), ["Person", "Routine", "Rex", "Desk (outside Crewdy)", "Idea of the bot, which the person started"]);
     }
 }

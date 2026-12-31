@@ -3,7 +3,7 @@
 
 use super::process::Stop;
 use super::{Decision, Halt, Harness, Listen, READY, Turn, Update, info};
-use crate::{DATA_DIR_VAR, gateway};
+use crate::{DATA_DIR_VAR, gateway, ideas};
 use crate::approvals::{Ask, SHELL};
 use crewdy_protocol::{Harness as HarnessInfo, Limit, Tokens, Usage};
 use serde_json::{Value, json};
@@ -59,8 +59,22 @@ impl Harness for Stub {
         }
         listen.update(Update::Session(turn.session.unwrap_or("test-session").into()));
         listen.update(Update::Model("test-model".into()));
-        // A handoff can come before the prompt, and the prompt is always last.
-        let prompt = turn.prompt.lines().last().unwrap_or_default();
+        if turn.prompt.starts_with(ideas::ROUND) {
+            // A test writes what the bot tries in a round in its instructions.
+            for line in turn.instructions.lines().filter(|line| line.starts_with("tool ") || line.starts_with("run ")) {
+                Self::answer(turn, line, listen, stop)?;
+            }
+        } else {
+            // A handoff can come before the prompt, and the prompt is always last.
+            Self::answer(turn, turn.prompt.lines().last().unwrap_or_default(), listen, stop)?;
+        }
+        listen.update(Update::Tokens(Tokens { input: 10, output: 5 }));
+        Ok(())
+    }
+}
+
+impl Stub {
+    fn answer(turn: &Turn, prompt: &str, listen: &dyn Listen, stop: &Stop) -> Result<(), Halt> {
         let say = |text: &str| listen.update(Update::Text(text.into()));
         match prompt.split_once(' ').unwrap_or((prompt, "")) {
             ("run", command) => {
@@ -100,7 +114,6 @@ impl Harness for Stub {
             ("fail", _) => return Err(Halt::Failed("The test agent failed on purpose".into())),
             _ => say(&format!("I am {}, a test agent. You said: {prompt}", turn.bot)),
         }
-        listen.update(Update::Tokens(Tokens { input: 10, output: 5 }));
         Ok(())
     }
 }

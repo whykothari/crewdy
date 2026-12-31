@@ -7,7 +7,7 @@ use crate::apps::{self, READ, Usable};
 use crate::sandbox::Walls;
 use crate::state::State;
 use crate::turns::{FILES, Job, block, without};
-use crate::{Result, audit, bot_dir, browser, data_dir, history, state_path};
+use crate::{Result, audit, bot_dir, browser, history, state_path};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -121,6 +121,9 @@ impl Crewdy {
             Some(approval) => approval,
             None => {
                 let approval = self.approvals.add(&job.chat, &job.bot, job.turn, ask, kind, &bot_dir(&job.bot).join(FILES));
+                if self.is_strict() {
+                    self.approvals.wait_longer();
+                }
                 let state = State::load(&state_path())?;
                 self.announce(job, state.bot(&job.bot).ok_or("This bot is not in the crew any more")?, &approval);
                 approval
@@ -197,7 +200,7 @@ impl Crewdy {
 
     /// Returns when a rule, the class of the action, or the person allows it.
     pub(crate) fn permit(&'static self, job: &Job, ask: &Ask, wait: Duration) -> Result<()> {
-        match approvals::judge(&self.db, &job.bot, ask, &data_dir(), &bot_dir(&job.bot).join(FILES), &Walls::default())? {
+        match self.judge(&job.bot, ask, &Walls::default())? {
             Verdict::Allow => self.decided(job, ask, "rule", true),
             Verdict::Pass => Ok(()),
             Verdict::Refuse => self.decided(job, ask, "rule", false),

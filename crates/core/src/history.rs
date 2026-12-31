@@ -1,7 +1,7 @@
 //! Every turn of every chat, with its tool calls, in crewdy.db. Text goes through `redact` before it is saved, so
 //! the file holds no known key or token.
 
-use crate::{Result, outside};
+use crate::{Result, ideas, outside};
 use crate::db::Db;
 use crate::redact::redact;
 use crate::state::now;
@@ -100,8 +100,11 @@ pub fn cut(text: &str, limit: usize) -> String {
     }
 }
 
-/// Who wrote a prompt when it was not the person: another bot, or an agent outside Crewdy.
+/// Who wrote a prompt when it was not the person: this bot, another bot, or an agent outside Crewdy.
 pub fn author(origin: &str, name_of: impl Fn(&str) -> String) -> Option<String> {
+    if origin == ideas::ORIGIN {
+        return Some(ideas::AUTHOR.into());
+    }
     let bot = origin.strip_prefix("bot:").map(name_of);
     bot.or_else(|| origin.strip_prefix(outside::ORIGIN).map(|name| format!("{name} (outside Crewdy)")))
 }

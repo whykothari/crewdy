@@ -476,6 +476,13 @@ pub fn is_plain(text: &str, folder: &Path) -> bool {
         })
 }
 
+/// True when a line only reads in the folder.
+pub fn only_reads(text: &str, folder: &Path) -> bool {
+    let line = read(text, 0);
+    // One of these files can be a write, and the parts do not say which one.
+    line.files.is_empty() && !line.empties && !line.runs.iter().any(|words| ["mkdir", "touch"].contains(&words[0].as_str())) && is_plain(text, folder)
+}
+
 /// The real places that a path in a command can mean, when it runs in `folder`. The system follows a link before `..`, and
 /// many programs take `..` out of the text first.
 fn places(word: &str, folder: &Path) -> [PathBuf; 2] {
@@ -703,6 +710,17 @@ mod tests {
             assert_eq!(unwrap(command), wanted);
         }
         assert_eq!(kind(inner), Some("delete"));
+    }
+
+    #[test]
+    fn a_line_that_only_reads_writes_and_makes_nothing() {
+        let folder = std::env::temp_dir();
+        for line in ["ls -la", "cat a.md | head -5", "cd notes && grep -n tea b.md"] {
+            assert!(only_reads(line, &folder), "{line}");
+        }
+        for line in ["echo x > a.md", ": > a.md", "touch a", "ls && mkdir b", "rm a", "python3 a.py", "cat ../a", ""] {
+            assert!(!only_reads(line, &folder), "{line}");
+        }
     }
 
     #[test]
