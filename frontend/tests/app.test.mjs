@@ -561,10 +561,14 @@ await test("Make Primary Bot puts the bot first with a star, and Replace moves t
 
 await test("a reply that comes while the mouse is down does not take the click away", async (page) => {
   await page.hover("nav button[data-bot=GROK]");
+  // The clock of the page stands still, so a slow computer cannot reach the limit of a press here.
+  await page.clock.install();
+  await page.clock.pauseAt(Date.now() + 60_000);
   await page.mouse.down();
   await page.evaluate(() => mockReply("GROK", "Your order is here."));
   await page.waitForTimeout(150);
   await page.mouse.up();
+  await page.clock.resume();
   await page.waitForSelector("#messages >> text=Your order is here.");
   // A press with no end, as on a scroll bar, holds new data for a moment only.
   await page.evaluate(() => { document.dispatchEvent(new PointerEvent("pointerdown")); mockReply("GROK", "It left Oslo."); });
