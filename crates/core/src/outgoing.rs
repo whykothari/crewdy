@@ -14,8 +14,11 @@ const HEALTH_WORDS: [&str; 10] = [
 /// A longer attachment is not a note or a form.
 const FILE_LIMIT: u64 = 2 * 1024 * 1024;
 
-/// The check digit of a card number, by Luhn.
-fn is_card(digits: &[u8]) -> bool {
+/// The check digit of a card number, by Luhn. One of ten other long numbers has a right one too, such as a time in
+/// milliseconds or the name of a folder. So the first digit of a short one, and the groups, must also fit a card.
+fn is_card(digits: &[u8], groups: &[usize]) -> bool {
+    let is_time = digits.len() == 13 && digits[0] == 1;
+    let fits = groups.len() == 1 || groups.iter().all(|group| *group <= 6) || groups == [6, 13];
     let sum: u32 = digits
         .iter()
         .rev()
@@ -25,7 +28,7 @@ fn is_card(digits: &[u8]) -> bool {
             if digit > 9 { digit - 9 } else { digit }
         })
         .sum();
-    CARD.contains(&digits.len()) && sum.is_multiple_of(10) && digits.iter().any(|digit| *digit != digits[0])
+    CARD.contains(&digits.len()) && !is_time && fits && sum.is_multiple_of(10) && digits.iter().any(|digit| *digit != digits[0])
 }
 
 /// Runs of digits, with single spaces or hyphens between them: the byte range, the digits, and the group sizes.
@@ -63,7 +66,7 @@ fn has_word(text: &str, word: &str) -> bool {
 fn check(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     for (_, digits, groups) in numbers(text) {
-        if is_card(&digits) {
+        if is_card(&digits, &groups) {
             let last: String = digits[digits.len() - 4..].iter().map(ToString::to_string).collect();
             found.push(format!("Card number that ends in {last}"));
         } else if groups == SSN {
@@ -115,7 +118,7 @@ pub fn warnings(text: &str, folder: &Path) -> Vec<String> {
 pub fn mask(text: &str) -> String {
     let mut out = text.to_string();
     for (range, digits, groups) in numbers(text).into_iter().rev() {
-        if !is_card(&digits) && groups != SSN {
+        if !is_card(&digits, &groups) && groups != SSN {
             continue;
         }
         let mut left = digits.len();
@@ -143,8 +146,9 @@ mod tests {
         let text = "Hi Sam, use 4111 1111 1111 1111 please";
         assert_eq!(check(text), ["Card number that ends in 1111"]);
         assert_eq!(mask(text), "Hi Sam, use •••• •••• •••• 1111 please");
+        assert_eq!(mask("3782-822463-10005 or 4222222222222"), "••••-••••••-•0005 or •••••••••2222");
         assert_eq!(mask("SSN 078-05-1120"), "SSN •••-••-1120");
-        for fine in ["Call 555 123 4567", "Order 4111111111111112", "Meet at 10:30 on 2026-12-30", "0000 0000 0000 0000"] {
+        for fine in ["Call 555 123 4567", "Order 4111111111111112", "Meet at 10:30 on 2026-12-30", "0000 0000 0000 0000", "at 1798698398920", "/tmp/crewdy-test-4111-1111111114/files"] {
             assert!(check(fine).is_empty(), "{fine}");
             assert_eq!(mask(fine), fine);
         }

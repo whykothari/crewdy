@@ -213,9 +213,9 @@ await test("with the stricter rules an always allow rule asks while the person i
   await until(() => turns(server, nova), (list) => list.length > before && ended(list));
   await stricter(server);
   before = await run();
-  const { approvals: [approval] } = await until(() => call(server, "view"), (view) => view.approvals.length === 1);
-  const hours = (approval.expires - Date.now() / 1000) / 3600;
-  assert.ok(hours > 11.9 && hours <= 12, `${hours} hours`);
+  // An approval starts with 30 minutes, and gets the 12 hours a moment later.
+  const { approvals: [approval] } = await until(() => call(server, "view"), ({ approvals: [one] }) => one?.expires - one?.created > 3600);
+  assert.equal(approval.expires - approval.created, 12 * 3600);
   await page.waitForSelector(".approval >> text=Expires in 12 h");
   await page.waitForSelector("#away >> text=You are away");
   await shot(page, "ideas-away-strict");
