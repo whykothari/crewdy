@@ -267,7 +267,7 @@ impl Crewdy {
         self.db.conn().execute("UPDATE phone SET person = 0, person_name = ''", [])?;
         *self.phone.pairing.lock().unwrap() = Some(Pairing { code: new_code()?, made: Instant::now(), time: now(), wrong: 0 });
         self.cut_phone()?;
-        self.phone.problems.lock().unwrap().read.clear();
+        *self.phone.problems.lock().unwrap() = Problems::default();
         self.changed();
         Ok(())
     }
@@ -313,6 +313,7 @@ impl Crewdy {
             };
             // The person changed the link while Crewdy asked, so the answer means nothing.
             if self.phone.stop.lock().unwrap().is_stopped() {
+                thread::sleep(IDLE);
                 continue;
             }
             let failed = !problem.is_empty();

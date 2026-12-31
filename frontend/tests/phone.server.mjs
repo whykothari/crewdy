@@ -137,6 +137,9 @@ await test("wrong codes end the code, and Remove ends the access and deletes the
   for (let n = 0; n < 5; n += 1) write("AAAA-AAAA");
   const { problem } = await until(() => call(core, "phone"), (phone) => phone.code === "" && phone.problem);
   assert.match(problem, /too many wrong codes/);
+  await call(core, "new_phone_code");
+  const fresh = await call(core, "phone");
+  assert.deepEqual([fresh.code.length > 0, fresh.problem], [true, ""]);
   await linked(core);
   await call(core, "send_prompt", { bot: nova, text: "typed here" });
   await until(() => turns(core, nova), (list) => list.length === 1 && ended(list));
