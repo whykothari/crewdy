@@ -58,6 +58,7 @@ Wake words, speech-to-text, and voice match run on your computer. Crewdy keeps a
 - **Apps.** Connect any MCP server, such as your calendar or your notes, and choose which bots use which tools. Crewdy keeps the sign-in, and a tool asks you until you mark it as safe.
 - **Your own setup.** Bots can use the skills, memory files, and MCP servers that you already have in Claude Code or Codex. This is off until you turn it on.
 - **Bots for other agents.** Ask a bot a question from Claude Code or another agent on your computer. You choose the bots it can reach.
+- **Your phone.** Write to your bots from Telegram, with a bot of your own that only you can use.
 - **Quiet hours.** Bots make no sound at night, and you set how much they may say aloud before you ask.
 - **Limits for commands.** Strict, Standard, or Open says which folders and web sites the commands of a bot can reach. Common places for keys and passwords stay closed.
 - **A browser for each bot.** A bot opens a web page, reads it, and uses it, in a browser apart from yours. You see the page live and can take the control. You type a password in a box that the bot never sees.
@@ -196,6 +197,12 @@ An app source is a folder or a Git repository with apps in the open [Agent Plugi
 ### Ask a bot from another agent
 
 Open Settings, then Outside agents. Add an agent, choose what it can do and its bots, and copy the setup line that Crewdy shows. The agent then has the tools `list_bots` and `bot_status`, and with "Can give tasks" also `ask_bot`. It never speaks for you: an action that needs a yes still asks you in Crewdy. `codex exec` cannot ask you anything, so there Codex can only look at your bots.
+
+### Write to your bots from your phone
+
+Open Settings, then Phone. In Telegram, @BotFather makes a bot for you and gives you its key. Paste the key in Crewdy, then send the code that Crewdy shows to your new bot. From then on, your messages go to your bots, and the answers come back. Start a message with a name to choose the bot.
+
+Your computer must be awake, and Crewdy must be open. Only your Telegram account can write. A step that needs your yes waits in Crewdy. Telegram can read these messages, so do not send passwords.
 
 ### Bring bots from another app
 

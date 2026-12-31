@@ -704,6 +704,7 @@ function turnParts(assistant, turn, { label, final, approvals, again }) {
       element("div", { className: "acts" },
         actionButton("copy", "Copy", (button) => copyText(turn.prompt, button)),
         actionButton("again", "Send again", () => send(assistant, turn.prompt)))));
+    if (isFromPhone(turn)) parts.push(element("p", { className: "from-phone" }, "From your phone"));
   }
   const open = isOpen(turn);
   const took = !open && turn.prompt && turn.answer && turn.answered >= turn.time ? `Replied in ${duration(turn.answered - turn.time)}` : "";
@@ -3375,7 +3376,7 @@ add.name.addEventListener("input", () => addError(""));
 
 // Settings, in the sections that the Claude, Codex, and Grok desktop apps use and that apply to Crewdy.
 // Each other file adds its panes as { name: { body, load } }. load is optional, and runs when the pane opens.
-const PANES = { ...APPS_PANES, ...SETUP_PANES };
+const PANES = { ...APPS_PANES, ...SETUP_PANES, ...PHONE_PANES };
 const SECTIONS = ["General", "Appearance", "Voice", "Listening", "Notices", "Skills", ...Object.keys(PANES), "Rules", "Activity log", "Privacy"];
 const settingsSheet = { dialog: document.getElementById("settings"), section: "General", values: null };
 
@@ -3992,6 +3993,6 @@ listen("stream", ({ payload }) => showStream(payload));
 listen("notice", ({ payload }) => showNotice(payload));
 listen("menu", (event) => COMMANDS[event.payload]?.());
 if (zoom !== 1) setZoom(zoom);
-listen("changed", () => { refresh(); loadTab(); });
+listen("changed", () => { refresh(); loadTab(); if (settingsShows("Phone")) loadPhone(); });
 setInterval(refresh, REFRESH_MS);
 refresh();

@@ -658,6 +658,8 @@ impl Crewdy {
                 self.show(REPLY, format!("{}: {answer}", bot.name));
                 self.show_idle();
                 match job.lane {
+                    // The person reads it on the phone, and nobody may be at the computer.
+                    Lane::Person if self.is_from_phone(job.turn) => {}
                     Lane::Person => {
                         self.notify(&job.chat, &bot.name, &answer, "info");
                         // The last part is the answer. The parts before a tool are only what the bot did.
@@ -706,7 +708,8 @@ impl Crewdy {
         let line = format!("{} asks: {}", bot.name, approval.title.to_lowercase());
         self.show(STATUS, line.clone());
         self.notify(&job.chat, &line, &approval.detail, "urgent");
-        if job.lane != Lane::Background {
+        self.ask_on_phone(job.turn, &bot.name, &approval.title);
+        if job.lane != Lane::Background && !self.is_from_phone(job.turn) {
             self.host.play(Sound::Wake);
             let answer = match approval.sensitive {
                 Some(_) => "Click to decide.".into(),
@@ -735,6 +738,9 @@ impl Crewdy {
     /// A message that a bot starts. "info" only marks the chat, "notice" also shows it with a tone, and "urgent" says it.
     pub(crate) fn tell(&'static self, chat: &str, bot: &Bot, text: &str, level: &str) {
         self.mark_message(chat, true);
+        if level != "info" {
+            self.notice_on_phone(&bot.name, text);
+        }
         let quiet = self.is_quiet();
         if level == "urgent" || (level == "notice" && !quiet) {
             self.notify(chat, &bot.name, text, level);
@@ -783,6 +789,7 @@ impl Crewdy {
         if let Err(error) = saved {
             self.show(STATUS, error.to_string());
         }
+        self.answer_phone(turn, ending.answer, ending.error);
     }
 
     /// Ends each turn that `matches`, running or not.

@@ -166,6 +166,11 @@ impl Host for TestHost {
     fn opens_local_pages(&self) -> bool {
         true
     }
+
+    /// The tests start a Telegram of their own.
+    fn telegram(&self) -> String {
+        std::env::var("CREWDY_TEST_TELEGRAM").unwrap_or_else(|_| "http://127.0.0.1:1".into())
+    }
 }
 
 /// Teaches a wake word from the command line: `crewdy add <name>`.

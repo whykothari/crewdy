@@ -197,6 +197,17 @@ const STEPS: &[&str] = &["
     CREATE TABLE setup (key TEXT PRIMARY KEY, bots TEXT NOT NULL);
 ", "
     ALTER TABLE routines ADD COLUMN steps TEXT NOT NULL DEFAULT '';
+", "
+    -- The Telegram bot that brings the messages of the person, in one row at most. Its key is a secret, so it is not here.
+    CREATE TABLE phone (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        name TEXT NOT NULL,
+        person INTEGER NOT NULL DEFAULT 0,
+        person_name TEXT NOT NULL DEFAULT '',
+        seen INTEGER NOT NULL DEFAULT 0,
+        bot TEXT NOT NULL DEFAULT '',
+        notices INTEGER NOT NULL DEFAULT 0
+    );
 "];
 
 pub struct Db(Mutex<Connection>);
