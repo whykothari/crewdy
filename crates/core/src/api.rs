@@ -221,6 +221,7 @@ pub fn listen_label(listening: bool) -> &'static str {
 }
 
 /// The status line when no prompt waits. It says whether Crewdy hears wake names.
+/// The window knows these two texts, as `IDLE_LINES` in app.js.
 fn idle_status(listening: bool) -> String {
     (if listening {
         "Say a bot’s name to talk"

@@ -155,9 +155,12 @@ function toast(text, ms = TOAST_MS) {
   const node = document.getElementById("toast");
   node.textContent = text;
   node.hidden = false;
-  // An open sheet covers the chat column, so the toast goes above the sheet.
-  node.popover = node.showPopover && document.querySelector("dialog:modal") ? "manual" : null;
-  if (node.popover) node.showPopover();
+  // An open sheet covers the chat column, so the toast goes above the sheet. A popover that shows cannot show again.
+  node.popover = null;
+  if (node.showPopover && document.querySelector("dialog:modal")) {
+    node.popover = "manual";
+    node.showPopover();
+  }
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => { node.hidden = true; }, ms);
 }
@@ -757,9 +760,10 @@ function errorNode(assistant, turn, retry) {
     // The person can have signed in since the last look at the agent.
     if (agentFix(assistant)) await checkAgents();
     try { await invoke("retry", { turn: turn.id }); } catch (error) { toast(String(error)); }
+    await retry();
+    // With a new turn on its way, the button is gone by now.
     retrying.delete(turn.id);
     for (const button of document.querySelectorAll(`[data-key="again-${turn.id}"]`)) button.disabled = false;
-    await retry();
   }) : "";
   if (again) Object.assign(again, { disabled: retrying.has(turn.id) }).dataset.key = `again-${turn.id}`;
   return element("div", { className: `turn-error${fix ? " is-wait" : ""}` }, icon("alert"),
@@ -2142,7 +2146,7 @@ function memoryCard(assistant, memory) {
     element("div", { className: "item-acts" }, linkButton("Edit", edit, `Edit: ${memory.text}`), linkButton("Delete…", () => deleteMemory(memory), `Delete: ${memory.text}`)));
 }
 
-const memorySignature = (assistant) => JSON.stringify([lists.get(listName("list_memories", assistant.id))?.json, editing.id, [...view.bots, ...view.chats].map((item) => item.name)]);
+const memorySignature = (assistant) => JSON.stringify([lists.get(listName("list_memories", assistant.id))?.json, editing.id, isReadBack(lastTurn(assistant)), [...view.bots, ...view.chats].map((item) => item.name)]);
 
 // The questions of a bot about new memories stand at the end of its chat.
 function focusProposals() {

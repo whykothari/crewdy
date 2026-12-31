@@ -175,6 +175,11 @@ await test("a toast stays in view above an open sheet", async (page) => {
   assert.ok(await page.evaluate(() => document.getElementById("toast").matches(":popover-open")), "it is in the top layer");
   assert.ok((await page.locator("#toast").boundingBox()).y < 20);
   await shot(page, "toast-sheet");
+  await page.waitForFunction(() => document.getElementById("toast").hidden);
+  for (const text of ["Copied again", "And again"]) await page.evaluate((words) => toast(words), text);
+  assert.equal(await page.textContent("#toast"), "And again");
+  assert.ok(await page.isVisible("#toast"));
+  await page.waitForFunction(() => document.getElementById("toast").hidden);
 });
 
 await test("the details panel lists the agents with their state, and a click changes the agent", async (page) => {
@@ -1488,6 +1493,16 @@ await test("an answer to the interview closes the bar, and the bot can then chec
   // The chat was at its end, so the question below the open call stays in view.
   await page.waitForFunction(() => { const box = document.getElementById("messages"); return box.scrollHeight - box.scrollTop - box.clientHeight < 2; });
   await shot(page, "interview-facts");
+});
+
+await test("the Memories tab has a card for each proposal that one question of the chat covers", async (page) => {
+  await tab(page, "Memories");
+  await page.evaluate(() => { mockMemory({ text: "Makes desk lamps", author: "NOVA", source: "NOVA", confirmed: false }); mockEmit("changed"); });
+  await page.waitForSelector("[data-key=asked-in-chat]");
+  await ask(page, "I make desk lamps");
+  await page.evaluate(() => mockReply("NOVA", "You make desk lamps. Is this right?", ["Sounds right", "Something's off"]));
+  await page.waitForSelector("#profile .proposal >> text=Makes desk lamps");
+  assert.equal(await page.locator("[data-key=asked-in-chat]").count(), 0);
 });
 
 await test("Memories: add, see why, edit, turn off for one bot, and delete", async (page) => {

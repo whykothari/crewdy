@@ -192,7 +192,7 @@ To type by voice in any app, open Settings, then Desktop, and choose a key to ho
 
 ### Ask on the side
 
-Type `/btw` and a question, or open the chat menu and choose Ask on the side. The bot knows the main chat so far, and answers also while it works. It can read your files there, but it changes none. Nothing of a side chat goes in the main chat or in the memories. Send to the main chat puts an answer in your text box. Old Side Chats in the same menu has the ones from before.
+Type `/btw` and a question, or open the chat menu and choose Ask on the side. The bot knows the main chat so far, and answers also while it works. It can read your files there, but it changes none. Nothing of a side chat goes in the main chat or in the memories. Send to the main chat puts an answer in your text box. Past side chats in the same menu has the ones from before.
 
 ### Get a reminder
 
