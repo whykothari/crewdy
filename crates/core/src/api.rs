@@ -60,7 +60,6 @@ const TYPED_LIMIT: usize = 20_000;
 const TASK_PROMPT: &str = "Learn this task. When I ask for it by name later, do it the same way, \
     and ask me about any step that is not clear. The task: ";
 const IMAGE_LIMIT: usize = 2 * 1024 * 1024;
-const MODEL_LENGTH: usize = 100;
 const PNG_START: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// Support links. Replace them when the Crewdy site is live.
 const LINKS: [(&str, &str); 2] = [("help", "https://crewdy.example/help"), ("privacy", "https://crewdy.example/privacy")];
@@ -983,11 +982,7 @@ impl Crewdy {
     }
 
     fn set_model(&self, bot: &str, model: &str, effort: &str) -> Result<()> {
-        // Both go in a command line, where a text that starts with a hyphen is an option of the program.
-        let good = |text: &str| {
-            text.len() <= MODEL_LENGTH && !text.starts_with('-') && text.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:/@[]".contains(c))
-        };
-        if !good(model) || !good(effort) {
+        if !harness::is_name(model) || !harness::is_name(effort) {
             return Err("This is not the name of a model".into());
         }
         self.change_bot(bot, |bot| (bot.model, bot.effort) = (model.into(), effort.into()))

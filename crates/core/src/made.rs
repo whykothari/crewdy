@@ -32,7 +32,7 @@ pub struct Look {
     at: i128,
 }
 
-/// The files of a folder. It follows no link, and it reads the folders near the top first.
+/// The files of a folder. It leaves out a name with a line break, which could look like more than one name in a prompt. It follows no link, and it reads the folders near the top first.
 pub fn look(folder: &Path) -> Look {
     let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_nanos() as i128);
     let (mut files, mut seen, mut waiting) = (HashMap::new(), 0, VecDeque::from([String::new()]));
@@ -45,7 +45,7 @@ pub fn look(folder: &Path) -> Look {
             if seen > ENTRIES {
                 return Look { files, cut: true, at };
             }
-            let Some(name) = entry.file_name().to_str().filter(|name| !name.starts_with('.')).map(String::from) else {
+            let Some(name) = entry.file_name().to_str().filter(|name| !name.starts_with('.') && !name.contains(char::is_control)).map(String::from) else {
                 continue;
             };
             let path = if place.is_empty() { name.clone() } else { format!("{place}/{name}") };
@@ -108,7 +108,7 @@ mod tests {
         let before = look(&folder);
         write("plan.md", "one and two");
         write("site/index.html", "<p>");
-        for skipped in [".cache/a", ".DS_Store", "node_modules/a.js", "target/a", "attached/a.png", "site/node_modules/b.js"] {
+        for skipped in [".cache/a", ".DS_Store", "node_modules/a.js", "target/a", "attached/a.png", "site/node_modules/b.js", "two\nnames"] {
             write(skipped, "x");
         }
         write("site/attached/c.md", "a folder of the bot");

@@ -397,6 +397,9 @@ fn start(app: &mut tauri::App, starts: Option<UnixListener>) -> Result<()> {
         .initialization_script(&connect)
         // With this handler of Tauri on, a dropped file never reaches the page.
         .disable_drag_drop_handler()
+        // The script above gives the token to each page that opens here, so only the own page can open. A file that the
+        // person drops can be a page too.
+        .on_navigation(|url| url.scheme() == "tauri")
         .inner_size(1180.0, 720.0)
         .min_inner_size(820.0, 520.0);
     // On macOS the page draws its own top bar under the window buttons.

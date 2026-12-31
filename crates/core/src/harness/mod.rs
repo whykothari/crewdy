@@ -157,6 +157,9 @@ pub fn find(id: &str) -> Option<&'static dyn Harness> {
     ALL.iter().copied().find(|harness| harness.id() == id)
 }
 
+/// The letters in the name of a model.
+const NAME_LIMIT: usize = 100;
+
 /// The agents that a person can pick. The test agent is only for tests.
 fn offered() -> impl Iterator<Item = &'static dyn Harness> {
     ALL.iter().copied().filter(|harness| harness.id() != DEFAULT || stub::testing())
@@ -165,6 +168,12 @@ fn offered() -> impl Iterator<Item = &'static dyn Harness> {
 /// The agents before the first check.
 pub fn unchecked() -> Vec<HarnessInfo> {
     offered().map(|harness| info(harness, UNKNOWN, "", "")).collect()
+}
+
+/// True for a text that can be the name of a model or an effort. Both go in a command line, where a text that starts with a
+/// hyphen is an option of the program.
+pub fn is_name(text: &str) -> bool {
+    text.len() <= NAME_LIMIT && !text.starts_with('-') && text.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:/@[]".contains(c))
 }
 
 /// Stops a turn whose model or effort the agent does not offer any more. An agent can take another one with no word.
