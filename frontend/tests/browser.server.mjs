@@ -323,7 +323,8 @@ await chrome("the window shows the live page, takes the control, and signs in", 
   await use(server, bot, "browser_open", { url: `${base}/big` });
   const group = '#profile [data-group="computer"]';
   await page.waitForSelector(`${group} .computer-picture:not([hidden])`);
-  await page.locator(group).scrollIntoViewIfNeeded();
+  // The page draws this part again with each new picture, so a node that Playwright waits for can go away.
+  await page.evaluate((group) => document.querySelector(group).scrollIntoView({ block: "nearest" }), group);
   await shot(page, "computer");
   await page.click(`${group} >> text=Take control`);
   await page.waitForFunction(() => document.querySelector("#computer-page img")?.naturalWidth === 1280);
